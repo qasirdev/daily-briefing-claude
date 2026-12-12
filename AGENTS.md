@@ -9,6 +9,7 @@ Personal daily-briefing app, built with the `fde-harness` Claude Code plugin
 - `specs/`: one spec per feature; `specs/000-standing-rules.md` applies to all
 - `.claude/rules/`: path-scoped rules (Python, GitHub Actions)
 - `.github/workflows/ci.yml`: check, secrets, supply-chain jobs
+- `.github/workflows/claude-review.yml`: fresh-context Claude review on every PR
 
 ## Commands
 - `make check` is the only test command (lint, typecheck, test, context, pinned)
@@ -21,6 +22,7 @@ Personal daily-briefing app, built with the `fde-harness` Claude Code plugin
 - Every feature keeps the standing rules in `specs/000-standing-rules.md`; reviewers cite them by number
 - One pull request does one thing
 - Commits carry no AI attribution trailers
+- Commit messages that mention `.env` are blocked by the env guard: refer to `.env.example` or use `-F <file>`
 
 ## Build loop
 1. Interview to a spec in `specs/`

@@ -12,6 +12,7 @@ ROOT_LIMIT = 80
 NESTED_AGENTS_LIMIT = 60
 NESTED_CLAUDE_LIMIT = 5
 RULES_LIMIT = 40
+MISSING_IMPORT = "missing @AGENTS.md import"
 
 
 @dataclass(frozen=True)
@@ -55,7 +56,7 @@ def find_violations(root: Path) -> list[Violation]:
             and (path.parent / "AGENTS.md").exists()
             and "@AGENTS.md" not in text
         ):
-            violations.append(Violation(path, lines, limit, "missing @AGENTS.md import"))
+            violations.append(Violation(path, lines, limit, MISSING_IMPORT))
     return sorted(violations, key=lambda v: v.path)
 
 
@@ -63,6 +64,9 @@ def main(argv: list[str]) -> int:
     root = Path(argv[1]) if len(argv) > 1 else Path.cwd()
     violations = find_violations(root)
     for v in violations:
+        if v.reason == MISSING_IMPORT:
+            print(f"{v.path}: {MISSING_IMPORT}")
+            continue
         print(f"{v.path}: {v.lines} lines > {v.limit} ({v.reason})")
     return 1 if violations else 0
 

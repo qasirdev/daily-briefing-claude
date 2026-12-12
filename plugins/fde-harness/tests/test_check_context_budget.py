@@ -78,3 +78,15 @@ def test_cli_exit_codes(tmp_path: Path) -> None:
     )
     assert bad.returncode == 1
     assert "81 lines > 80" in bad.stdout
+
+
+def test_cli_missing_import_message(tmp_path: Path) -> None:
+    (tmp_path / "f").mkdir()
+    (tmp_path / "f/AGENTS.md").write_text("x\n")
+    (tmp_path / "f/CLAUDE.md").write_text("x\n")
+    bad = subprocess.run(
+        [sys.executable, str(SCRIPT), str(tmp_path)], capture_output=True, text=True, timeout=30
+    )
+    assert bad.returncode == 1
+    assert f"{tmp_path / 'f/CLAUDE.md'}: missing @AGENTS.md import" in bad.stdout
+    assert "lines >" not in bad.stdout

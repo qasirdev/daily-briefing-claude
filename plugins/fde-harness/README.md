@@ -28,6 +28,12 @@ Scripts: `scaffold.py` (numbering and feature folders), `check_context_budget.py
 2. Install gitleaks: `brew install gitleaks`.
 3. Start Claude with `make claude` (auto mode).
 
+Notes:
+- `make setup` sets `core.hooksPath`, which replaces any existing `.git/hooks`.
+- Commits from your own IDE or terminal also run the pre-commit hook, so they need gitleaks installed too.
+- `.claude/fde-harness.json` sets the Stop gate's command (`test_command`; default `make check`).
+- Disable the gate with `FDE_HARNESS_TEST_GATE=off` (used in CI review).
+
 ## The loop
 
 interview -> spec -> scaffold -> build -> review -> PR
@@ -52,6 +58,7 @@ Commit guard (a miss only lets an agent skip the local hook, not get a secret pa
 - Code run through things it does not model: scripts written to disk, `su -c`, `script -c`, `env -S`, `python -c` without a pipe, `find -exec sh -c`, `--exec-path`, edits to `.git/config` with a file tool.
 - A quoted `;` in commit args (`git commit -m x ';' -n`) cannot be told from a real one, and a spoofed heredoc can hide text as data.
 - False positives (it blocks, never allows): `-mnice`-style flag clusters, `'$(git commit -n)'` in single quotes, piping anything mentioning "git" and "commit" to an interpreter, `git config core.hooksPath` read without a flag, and aliases for a `-C` directory that does not exist yet.
+- Piping commit text into a shell through wrappers with options (`timeout 5 bash`, `sudo -u x bash`, `env -i bash`, `nice bash`) is not caught.
 - The hook's worst case is 45 s against a 60 s timeout; if Claude Code killed it, it would fail open.
 
 Env guard:
