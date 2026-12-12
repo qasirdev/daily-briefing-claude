@@ -22,8 +22,16 @@ def require_user(request: Request) -> str:
 
 
 def same_origin(request: Request) -> None:
-    """Reject requests whose Origin (else Referer) host differs from the Host header."""
+    """Origin (else Referer) must be http(s), an allowed host, and match the Host header."""
     source = request.headers.get("origin") or request.headers.get("referer")
     host = request.headers.get("host")
-    if not source or not host or urlsplit(source).netloc != host:
+    if not source or not host:
+        raise HTTPException(status_code=403, detail="Cross-origin request rejected")
+    parts = urlsplit(source)
+    allowed = {h.lower() for h in request.app.state.allowed_hosts}
+    if (
+        parts.scheme.lower() not in ("http", "https")
+        or (parts.hostname or "").lower() not in allowed
+        or parts.netloc.lower() != host.lower()
+    ):
         raise HTTPException(status_code=403, detail="Cross-origin request rejected")

@@ -13,6 +13,7 @@ static files. Other features add routes and templates. Spec: `specs/004-web.md`.
 ## Contracts
 - `create_app(settings, sessionmaker | None) -> FastAPI`; raises `RuntimeError` without
   `APP_ACCESS_TOKEN` and `SESSION_SECRET`. Sessionmaker is on `app.state.sessionmaker`.
+- Secrets: token >= 16 chars, session secret >= 32; `ALLOWED_HOSTS` gates Host and Origin.
 - `require_user`: `/api/*` gets 401, other paths a 303 to `/login`.
 - `same_origin`: put it on every non-GET route; Origin, else Referer, host must match `Host`.
 - `templates` (autoescape on); call `add_template_dir(path)` to register a feature's templates.

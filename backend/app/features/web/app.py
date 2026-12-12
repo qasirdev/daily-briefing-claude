@@ -12,6 +12,7 @@ from fastapi.templating import Jinja2Templates
 from jinja2 import ChoiceLoader, Environment, FileSystemLoader
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.middleware.sessions import SessionMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from backend.app.features.config.settings import Settings
 from backend.app.features.web.auth import (
@@ -23,6 +24,9 @@ from backend.app.features.web.auth import (
 )
 
 WEB_DIR = Path(__file__).parent
+REQUIRED_MSG = "APP_ACCESS_TOKEN and SESSION_SECRET are required"
+MIN_TOKEN_LEN = 16
+MIN_SECRET_LEN = 32
 SESSION_MAX_AGE_S = 7 * 24 * 60 * 60
 
 _loaders: list[FileSystemLoader] = [FileSystemLoader(WEB_DIR / "templates")]
@@ -45,19 +49,25 @@ async def get_session(request: Request) -> AsyncIterator[AsyncSession]:
 def create_app(
     settings: Settings, sessionmaker: async_sessionmaker[AsyncSession] | None
 ) -> FastAPI:
-    if settings.app_access_token is None or settings.session_secret is None:
-        raise RuntimeError("APP_ACCESS_TOKEN and SESSION_SECRET are required")
-    access_token = settings.app_access_token.get_secret_value().encode()
+    token = settings.app_access_token.get_secret_value() if settings.app_access_token else ""
+    secret = settings.session_secret.get_secret_value() if settings.session_secret else ""
+    if len(token) < MIN_TOKEN_LEN:
+        raise RuntimeError(f"{REQUIRED_MSG}: APP_ACCESS_TOKEN needs {MIN_TOKEN_LEN}+ characters")
+    if len(secret) < MIN_SECRET_LEN:
+        raise RuntimeError(f"{REQUIRED_MSG}: SESSION_SECRET needs {MIN_SECRET_LEN}+ characters")
+    access_token = token.encode()
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.sessionmaker = sessionmaker
+    app.state.allowed_hosts = list(settings.allowed_hosts)
     app.add_middleware(
         SessionMiddleware,
-        secret_key=settings.session_secret.get_secret_value(),
+        secret_key=secret,
         same_site="strict",
         https_only=False,
         max_age=SESSION_MAX_AGE_S,
     )
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
     app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
 
     @app.exception_handler(NotAuthenticated)
@@ -69,7 +79,7 @@ def create_app(
         return templates.TemplateResponse(request, "login.html", {"error": None})
 
     @app.post("/login", dependencies=[Depends(same_origin)])
-    async def login(request: Request, token: Annotated[str, Form()] = "") -> Response:
+    async def login(request: Request, token: Annotated[str, Form()]) -> Response:
         if not hmac.compare_digest(token.encode(), access_token):
             return templates.TemplateResponse(
                 request, "login.html", {"error": "Wrong token"}, status_code=401

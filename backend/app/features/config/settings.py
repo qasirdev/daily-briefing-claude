@@ -49,10 +49,11 @@ class Settings(BaseSettings):
 
     app_access_token: SecretStr | None = None
     session_secret: SecretStr | None = None
+    allowed_hosts: Annotated[list[str], NoDecode] = ["127.0.0.1", "localhost"]
 
-    @field_validator("llm_openrouter_models", mode="before")
+    @field_validator("llm_openrouter_models", "allowed_hosts", mode="before")
     @classmethod
-    def _split_models(cls, value: Any) -> Any:
+    def _split_csv(cls, value: Any) -> Any:
         if isinstance(value, str):
             value = [part.strip() for part in value.split(",") if part.strip()]
         return value
