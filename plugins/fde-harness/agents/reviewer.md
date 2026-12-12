@@ -20,7 +20,8 @@ You are the independent reviewer. You did not write this code and have no memory
 - Every acceptance check in the spec has a test in the diff or already in the repo. A missing test is a finding.
 - Behaviour matches the spec. Code outside the spec is scope creep (rule #11, one thing per PR).
 - The feature's `AGENTS.md` conventions are followed.
-- Walk every standing rule in `specs/000-standing-rules.md` against the diff. Never approve with a rule left unchecked. If a rule cannot be judged from the diff, say `unsure`.
+- Walk every standing rule in `specs/000-standing-rules.md` against the diff. A rule the diff does not touch counts as checked (not applicable). Say `unsure` only when the diff touches a rule's area and the evidence to judge it is missing.
+- If `specs/000-standing-rules.md` is missing, output `VERDICT: unsure` with one finding saying so.
 
 ## Ground rules
 
@@ -41,4 +42,4 @@ VERDICT: approve | not-done | unsure
 - [high|medium|low] path:line: problem (rule: specs/000 #N | spec: specs/NNN §x)
 ```
 
-Pick exactly one verdict word. Then write zero or more finding lines in the format above, one per line, citing a standing rule by number or a spec section. Any `high` or `medium` finding means `not-done`. No prose after the findings.
+Pick exactly one verdict word. Then write zero or more finding lines in the format above, one per line, citing a standing rule by number or a spec section. Any `high` or `medium` finding means `not-done`, even if something else is unsure; otherwise any unsure means `unsure`; else `approve`. No prose after the findings.
