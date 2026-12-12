@@ -18,4 +18,4 @@ Every feature must keep these; reviewers cite them by number.
     - Real credentials never sit in plain text where an agent can read them.
     - Tokens stay in the tool layer and never enter the model's context.
     - Calendar access is a read-only, per-run, short-lived token from a test Google account in dev.
-    - Dev and CI use separate, spend-capped Anthropic keys.
+    - Dev and CI use separate, spend-capped model-provider keys (OpenRouter).

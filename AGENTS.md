@@ -34,7 +34,7 @@ Personal daily-briefing app, built with the `fde-harness` Claude Code plugin
 ## Secrets
 - `.env` holds only `keychain:<service>` references; real values live in macOS Keychain
 - Agents never read `.env` or `.envrc` and never query the keychain (standing rule #12)
-- Pushes, PRs and repo secrets are done or approved by the human
+- Pushes, PRs and merges follow the merge gate (`plugins/fde-harness/scripts/merge_gate.py`); repo secrets are set by the human.
 
 ## Off-limits
 - `docs/assets/**`: private, gitignored
