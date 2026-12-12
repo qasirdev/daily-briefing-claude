@@ -24,6 +24,7 @@ two inputs.
 8. `test_form_add_redirects_and_lists`: `POST /tasks` returns 303 to `/tasks` and the row shows `id="task-<uuid>"`.
 9. `test_task_text_is_escaped`: a title `<script>x</script>` renders as `&lt;script&gt;`.
 10. `test_api_requires_login`: `/api/tasks` returns 401 without a session.
+11. `test_form_missing_title_shows_error`: `POST /tasks` with a missing or blank title re-renders the page with 422 and a generic message.
 
 ## Out of scope
 - Recurring tasks, tags, search, pagination.

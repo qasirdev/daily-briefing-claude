@@ -34,12 +34,17 @@ async def create_task(session: AsyncSession, data: TaskIn) -> TaskOut:
     return TaskOut.model_validate(task)
 
 
-async def update_task(session: AsyncSession, task_id: uuid.UUID, data: TaskIn) -> TaskOut | None:
+async def update_task(
+    session: AsyncSession, task_id: uuid.UUID, data: TaskIn, status: Status | None = None
+) -> TaskOut | None:
+    """Replace the editable fields; set `status` too when given, in one commit."""
     task = await session.get(Task, task_id)
     if task is None:
         return None
     for field, value in data.model_dump().items():
         setattr(task, field, value)
+    if status is not None:
+        task.status = status
     await session.commit()
     return TaskOut.model_validate(task)
 

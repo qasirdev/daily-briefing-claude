@@ -17,7 +17,10 @@ from backend.app.features.web.auth import require_user, same_origin
 router = APIRouter(dependencies=[Depends(require_user)])
 write = [Depends(same_origin)]
 Session = Annotated[AsyncSession, Depends(get_session)]
-NOT_FOUND = HTTPException(status_code=404, detail="Task not found")
+
+
+def not_found() -> HTTPException:
+    return HTTPException(status_code=404, detail="Task not found")
 
 
 @router.get("/api/tasks")
@@ -32,18 +35,17 @@ async def api_create(data: TaskIn, session: Session) -> TaskOut:
 
 @router.patch("/api/tasks/{task_id}", dependencies=write)
 async def api_update(task_id: uuid.UUID, data: TaskUpdate, session: Session) -> TaskOut:
-    task = await repo.update_task(session, task_id, TaskIn.model_validate(data.model_dump()))
-    if task is not None and data.status is not None:
-        task = await repo.set_status(session, task_id, data.status)
+    fields = TaskIn.model_construct(**data.model_dump(exclude={"status"}))
+    task = await repo.update_task(session, task_id, fields, data.status)
     if task is None:
-        raise NOT_FOUND
+        raise not_found()
     return task
 
 
 @router.delete("/api/tasks/{task_id}", status_code=204, dependencies=write)
 async def api_delete(task_id: uuid.UUID, session: Session) -> Response:
     if not await repo.delete_task(session, task_id):
-        raise NOT_FOUND
+        raise not_found()
     return Response(status_code=204)
 
 
@@ -66,7 +68,7 @@ async def page(request: Request, session: Session) -> Response:
 async def page_add(
     request: Request,
     session: Session,
-    title: Annotated[str, Form()],
+    title: Annotated[str, Form()] = "",
     notes: Annotated[str, Form()] = "",
     due_date: Annotated[str, Form()] = "",
     priority: Annotated[int, Form()] = 2,
@@ -87,12 +89,12 @@ async def page_add(
 @router.post("/tasks/{task_id}/done", dependencies=write)
 async def page_done(task_id: uuid.UUID, session: Session) -> Response:
     if await repo.set_status(session, task_id, "done") is None:
-        raise NOT_FOUND
+        raise not_found()
     return RedirectResponse("/tasks", status_code=303)
 
 
 @router.post("/tasks/{task_id}/delete", dependencies=write)
 async def page_delete(task_id: uuid.UUID, session: Session) -> Response:
     if not await repo.delete_task(session, task_id):
-        raise NOT_FOUND
+        raise not_found()
     return RedirectResponse("/tasks", status_code=303)
