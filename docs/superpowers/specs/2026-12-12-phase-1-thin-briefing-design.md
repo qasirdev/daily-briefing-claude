@@ -38,7 +38,7 @@ calendar data in the repo, CI, logs or demo; README claims CI does not prove; ca
 | Schedule | 09:00 Mon–Fri, local time (`next_run_at(..., at=time(9, 0))` from spec 001) |
 | Orchestration | **LangGraph** (`StateGraph` + Postgres checkpointer); user's choice over a hand-written loop |
 | Models | **OpenRouter**, mirroring the old app: `LLM_OPENROUTER_MODELS=openai/gpt-oss-120b:free,openai/gpt-4o-mini`, `LLM_OPENROUTER_ROUTE=fallback`, `LLM_PRIMARY_MODEL` when the list is empty, optional local `LLM_FALLBACK_MODEL` (Mac only, never CI) |
-| Judge / classifier | separate settings `LLM_JUDGE_MODEL`, `LLM_CLASSIFIER_MODEL`; the judge must not be a model in the briefing chain (spec §8 "a different model judges") |
+| Judge | setting `LLM_JUDGE_MODEL`; it must not be a model in the briefing chain (spec §8 "a different model judges"). The classifier tier (`LLM_CLASSIFIER_MODEL`) arrives with Phase 2 guardrails |
 | Calendar | test Google account during development; my real account only in final testing, by me |
 | Database | own Postgres; dev = Docker Postgres 17; production `DATABASE_URL` (e.g. Supabase) set by me at final testing |
 | Permission mode | Claude Code **auto mode** (not skip-permissions) |
@@ -161,8 +161,9 @@ the existing supply-chain job.
   an invalid reply goes to `repair` (max 2), never straight to the page.
 - **Calendar window:** today 00:00–24:00 in the configured timezone; all-day events included.
 - **Tasks fields:** title, notes, due date (optional), priority 1–3, status open/done.
-- **Web server:** binds `127.0.0.1` only, no login in Phase 1 (single user, local); task forms use a
-  same-origin check. Runs under a second launchd agent (`briefing serve`, kept alive).
+- **Web server:** binds `127.0.0.1` only and still requires login (standing rule #1): a form checks
+  `APP_ACCESS_TOKEN` (keychain reference) and sets a signed, HttpOnly, SameSite=strict session cookie;
+  POST routes also check same origin. Runs under a second launchd agent (`briefing serve`, kept alive).
 - **`make check` stays offline:** DB integration tests are marked `db` and run when
   `TEST_DATABASE_URL` is set; CI's `check` job gets a `postgres:17` service and sets it.
 - **Judge default:** a model outside the briefing chain, chosen from OpenRouter's current list at
