@@ -58,7 +58,7 @@ One Python service (FastAPI) plus a CLI entry point. Features live in `backend/a
 each with `AGENTS.md` + `CLAUDE.md` (scaffolded with the harness) and tests beside the code.
 
 ```
-launchd 09:00 Mon–Fri ─▶ `briefing run`  (CLI, uv)            browser ─▶ FastAPI ─▶ /  (today's briefing)
+launchd 09:00 Mon–Fri ─▶ `cli run` (uv)            browser ─▶ FastAPI ─▶ /  (today's briefing)
                               │                                                    └▶ /tasks (add/edit tasks)
                               ▼
           LangGraph StateGraph  (checkpointer: PostgresSaver, thread_id = run id)
@@ -73,11 +73,11 @@ the controller from this design):
 | Feature | Responsibility |
 |---|---|
 | `config` | `pydantic-settings` `Settings`; reads env; values may be `keychain:<service>` references |
-| `secrets` | resolve `keychain:<service>` → value via `security find-generic-password -s <service> -w` (list argv, timeout) **inside the app process at runtime**; never logged; a fake resolver for tests. Claude never runs the real command (rule #12; settings deny it). |
+| `config` (keychain) | resolve `keychain:<service>` → value via `security find-generic-password -s <service> -w` (list argv, timeout) **inside the app process at runtime**; never logged; a fake resolver for tests. Claude never runs the real command (rule #12; settings deny it). |
 | `db` | SQLAlchemy 2 (async, `asyncpg`) + Alembic migrations; tables `tasks`, `runs`, `run_steps`, `briefings`, `briefing_items`; LangGraph checkpoint tables via `PostgresSaver.setup()` |
 | `tasks` | task model + CRUD API + a minimal server-rendered page; ids are UUIDs |
 | `calendar` | `CalendarSource` protocol; `GoogleCalendarSource` (OAuth refresh token → short-lived access token **per run**, scope `calendar.events.readonly`, token held only inside the tool, never in graph state or prompts); `FixtureCalendarSource` for dev/CI/demo |
-| `llm` | OpenRouter chat client (OpenAI-compatible `base_url`), model chain + fallback route from settings, optional local fallback, usage/cost captured from the response; provider-privacy setting configurable |
+| `llm` | OpenRouter chat client (OpenAI-compatible `base_url`), model chain + fallback route from settings, optional local fallback, usage/cost captured from the response; provider privacy via `OPENROUTER_DATA_COLLECTION` (default `deny`, sent as OpenRouter `provider.data_collection`; free endpoints that log prompts are then skipped and the paid fallback answers) |
 | `briefing` | the LangGraph graph, prompts (versioned files), structured output schema, validation rules, persistence |
 | `screening` | rule-based screen of untrusted task/event text before any model call (rule #4): wrap as data, strip control chars, cap lengths, flag instruction-like patterns; Phase 2 adds classifier + judge tiers |
 | `runs` | run record: status, steps, model used, tokens, cost, verdict, timings (rule #6); OpenTelemetry spans per node (exporter optional; Langfuse in Phase 3) |
@@ -102,7 +102,7 @@ masked in logs and traces (rule #2).
 ### Reliability
 
 - `thread_id` = run id; each node's output checkpointed by `PostgresSaver`.
-- `briefing run --resume <run-id>` (and an automatic retry on the next CLI start for a run left
+- `python -m backend.app.cli run --resume <run-id>` (and an automatic retry on the next CLI start for a run left
   `in_progress` today) calls `graph.invoke(None, config)`; finished nodes are not re-run.
 - Every external call (OpenRouter, Google) has a timeout and a bounded retry (rule #7). Persisting a
   briefing is idempotent: unique `(run_id)` and upsert by date.
@@ -113,7 +113,7 @@ masked in logs and traces (rule #2).
 `GOOGLE_CLIENT_SECRET=keychain:daily-briefing-google-client-secret`,
 `GOOGLE_REFRESH_TOKEN=keychain:daily-briefing-google-refresh-token`,
 `DATABASE_URL=keychain:daily-briefing-database-url` (or a plain local dev URL). CI uses repo secrets
-(`OPENROUTER_API_KEY`) and fixtures (no Google in CI). A one-off `briefing google-auth` command (run by
+(`OPENROUTER_API_KEY`) and fixtures (no Google in CI). A one-off `python -m backend.app.cli google-auth` command (run by
 me) performs the OAuth consent in the browser and prints the refresh token once so I can store it in
 the keychain; it never writes it to disk.
 
@@ -163,7 +163,7 @@ the existing supply-chain job.
 - **Tasks fields:** title, notes, due date (optional), priority 1–3, status open/done.
 - **Web server:** binds `127.0.0.1` only and still requires login (standing rule #1): a form checks
   `APP_ACCESS_TOKEN` (keychain reference) and sets a signed, HttpOnly, SameSite=strict session cookie;
-  POST routes also check same origin. Runs under a second launchd agent (`briefing serve`, kept alive).
+  POST routes also check same origin. Runs under a second launchd agent (`python -m backend.app.cli serve`, kept alive).
 - **`make check` stays offline:** DB integration tests are marked `db` and run when
   `TEST_DATABASE_URL` is set; CI's `check` job gets a `postgres:17` service and sets it.
 - **Judge default:** a model outside the briefing chain, chosen from OpenRouter's current list at
@@ -179,7 +179,17 @@ which deterministic checks become judge rubric items; OpenTelemetry attribute na
 
 ## 9. Final-testing steps for the user (collected at the end of the project)
 
-Google Cloud project + OAuth client + consent screen (test user), `briefing google-auth` with the test
+Google Cloud project + OAuth client + consent screen (test user), `python -m backend.app.cli google-auth` with the test
 account and later the real one; OpenRouter key(s) with spend limits into the keychain and the
 `OPENROUTER_API_KEY` repo secret; switch to paid no-training models before using the real calendar;
 production `DATABASE_URL`; install the launchd job; one week of real weekday runs.
+
+## 10. Review decisions (PR #3 review, 2026-12-12)
+
+- Agents never run commands that resolve keychain references; live runs and smoke tests are human-only,
+  and eval recordings come from the CI live run's artifact.
+- FastAPI docs/OpenAPI routes are disabled; only `/login` and `/static` are reachable without login;
+  POSTs without Origin and Referer are rejected.
+- One `run` at a time via a Postgres advisory lock; checkpoints older than 14 days are deleted.
+- PRs carry one capability each; the briefing agent is split into "core" (runs, contract) and
+  "agent" (graph, CLI, pages).
