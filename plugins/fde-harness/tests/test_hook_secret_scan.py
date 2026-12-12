@@ -7,7 +7,6 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-import hook_secret_scan
 import pytest
 from hook_secret_scan import is_commit_command, main
 
@@ -29,6 +28,8 @@ BYPASSES = [
     "if true; then git commit; fi",
     'bash -c "git commit -m x"',
     "git commit -m 'unbalanced",
+    "echo `git commit -m x`",
+    "echo $(git commit -m x)",
 ]
 
 
@@ -51,7 +52,16 @@ def test_detects_commit(cmd: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "cmd", ["git status", "git log --grep commit", "git commit-tree abc", "echo commit"]
+    "cmd",
+    [
+        "git status",
+        "git log --grep commit",
+        "git commit-tree abc",
+        "echo commit",
+        'echo "it\'s done"',
+        'gh pr create --body "I can\'t reproduce this"',
+        'grep -r "user\'s name" .',
+    ],
 )
 def test_ignores_non_commit(cmd: str) -> None:
     assert not is_commit_command(cmd)
@@ -80,54 +90,49 @@ def payload(command: str, tool: str = "Bash") -> io.StringIO:
     return io.StringIO(json.dumps(data))
 
 
-def test_non_commit_allowed_without_running_gitleaks() -> None:
+class Env:
+    """Fake git: answers config/rev-parse queries; records calls."""
+
+    def __init__(self, hooks_path: str | None, top: Path) -> None:
+        self.hooks_path = hooks_path
+        self.top = top
+        self.calls: list[list[str]] = []
+
+    def __call__(
+        self, argv: Sequence[str], cwd: Path, timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        self.calls.append(list(argv))
+        if "config" in argv:
+            if self.hooks_path is None:
+                return cp(1)
+            return cp(0, out=self.hooks_path + "\n")
+        if "rev-parse" in argv:
+            return cp(0, out=str(self.top) + "\n")
+        raise AssertionError(argv)
+
+
+def run(command: str, runner: Any, tool: str = "Bash") -> tuple[int, str]:
+    err = io.StringIO()
+    return main(payload(command, tool), err, runner), err.getvalue()
+
+
+@pytest.fixture
+def hooks(tmp_path: Path) -> Path:
+    d = tmp_path / "githooks"
+    d.mkdir()
+    (d / "pre-commit").write_text("#!/bin/sh\n")
+    return d
+
+
+def test_non_commit_allowed_without_running_anything() -> None:
     runner = FakeRunner(cp(0))
-    assert main(payload("git status"), io.StringIO(), runner) == 0
+    assert run("git status", runner) == (0, "")
     assert runner.calls == []
-
-
-def test_clean_scan_allows(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(hook_secret_scan, "resolve_tool", lambda name, cwd, **kw: "/bin/gitleaks")
-    runner = FakeRunner(cp(0))
-    assert main(payload("git commit -m x"), io.StringIO(), runner) == 0
-    assert runner.calls[0][0] == [
-        "/bin/gitleaks",
-        "git",
-        "--pre-commit",
-        "--staged",
-        "--redact",
-        "--no-banner",
-    ]
-
-
-def test_leak_blocks_with_output(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(hook_secret_scan, "resolve_tool", lambda name, cwd, **kw: "/bin/gitleaks")
-    err = io.StringIO()
-    runner = FakeRunner(cp(1, out="Finding: AKIA..."))
-    assert main(payload("git commit -m x"), err, runner) == 2
-    assert "Finding" in err.getvalue()
-
-
-def test_missing_gitleaks_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(hook_secret_scan, "resolve_tool", lambda name, cwd, **kw: None)
-    err = io.StringIO()
-    runner = FakeRunner(cp(0))
-    assert main(payload("git commit -m x"), err, runner) == 2
-    assert "brew install gitleaks" in err.getvalue()
-    assert runner.calls == []
-
-
-def test_timeout_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(hook_secret_scan, "resolve_tool", lambda name, cwd, **kw: "/bin/gitleaks")
-    err = io.StringIO()
-    runner = FakeRunner(subprocess.TimeoutExpired("gitleaks", 60))
-    assert main(payload("git commit -m x"), err, runner) == 2
-    assert "secret scan timed out" in err.getvalue()
 
 
 def test_non_bash_tool_allowed() -> None:
     runner = FakeRunner(cp(0))
-    assert main(payload("git commit -m x", tool="Edit"), io.StringIO(), runner) == 0
+    assert run("git commit -m x", runner, tool="Edit")[0] == 0
     assert runner.calls == []
 
 
@@ -135,54 +140,79 @@ def test_malformed_stdin_allowed() -> None:
     assert main(io.StringIO("not json"), io.StringIO(), FakeRunner(cp(0))) == 0
 
 
-def test_runner_oserror_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(hook_secret_scan, "resolve_tool", lambda name, cwd, **kw: "/bin/gitleaks")
-    err = io.StringIO()
-    assert main(payload("git commit -m x"), err, FakeRunner(OSError("boom"))) == 2
-    assert "boom" in err.getvalue()
+def test_never_runs_gitleaks(hooks: Path, tmp_path: Path) -> None:
+    env = Env(str(hooks), tmp_path)
+    assert run("git commit -m x", env)[0] == 0
+    assert all("gitleaks" not in a for c in env.calls for a in c)
 
 
-def test_add_and_commit_in_one_command_blocked() -> None:
-    runner = FakeRunner(cp(0))
-    err = io.StringIO()
-    assert main(payload("git add . && git commit -m x"), err, runner) == 2
-    assert "separate commands" in err.getvalue()
-    assert runner.calls == []
+def test_allows_with_absolute_hooks_path(hooks: Path, tmp_path: Path) -> None:
+    assert run("git commit -am x", Env(str(hooks), tmp_path))[0] == 0
 
 
-def test_scans_staged_and_unstaged(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(hook_secret_scan, "resolve_tool", lambda name, cwd, **kw: "/bin/gitleaks")
-    runner = FakeRunner(cp(0))
-    assert main(payload("git commit -am x"), io.StringIO(), runner) == 0
-    argvs = [c[0] for c in runner.calls]
-    assert len(argvs) == 2
-    assert "--staged" in argvs[0]
-    assert "--staged" not in argvs[1]
+def test_allows_with_relative_hooks_path(hooks: Path, tmp_path: Path) -> None:
+    assert run("git commit -m x", Env("githooks", tmp_path))[0] == 0
 
 
-def test_unstaged_leak_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(hook_secret_scan, "resolve_tool", lambda name, cwd, **kw: "/bin/gitleaks")
-    results = iter([cp(0), cp(1, out="Finding: x")])
-
-    def runner(argv: Sequence[str], cwd: Path, timeout: float) -> subprocess.CompletedProcess[str]:
-        return next(results)
-
-    assert main(payload("git commit -a"), io.StringIO(), runner) == 2
+def test_blocks_when_hooks_path_unset(tmp_path: Path) -> None:
+    code, err = run("git commit -m x", Env(None, tmp_path))
+    assert code == 2
+    assert "make setup" in err
 
 
-def test_scan_dir_follows_cd_and_dash_c(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(hook_secret_scan, "resolve_tool", lambda name, cwd, **kw: "/bin/gitleaks")
-    runner = FakeRunner(cp(0))
-    main(payload("cd sub && git -C inner commit -m x"), io.StringIO(), runner)
-    assert {c[1] for c in runner.calls} == {Path(".") / "sub" / "inner"}
+def test_blocks_when_hook_file_missing(tmp_path: Path) -> None:
+    code, err = run("git commit -m x", Env(str(tmp_path / "nowhere"), tmp_path))
+    assert code == 2
+    assert "make setup" in err
 
 
-def test_gitleaks_resolved_without_local(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: dict[str, Any] = {}
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "git commit --no-verify -m x",
+        "git commit -n -m x",
+        "git commit -an",
+        "git commit -m x --no-verify",
+    ],
+)
+def test_blocks_no_verify(cmd: str, hooks: Path, tmp_path: Path) -> None:
+    code, err = run(cmd, Env(str(hooks), tmp_path))
+    assert code == 2
+    assert "no-verify" in err
 
-    def fake(name: str, cwd: Path, **kw: Any) -> None:
-        seen.update(kw)
 
-    monkeypatch.setattr(hook_secret_scan, "resolve_tool", fake)
-    main(payload("git commit -m x"), io.StringIO(), FakeRunner(cp(0)))
-    assert seen == {"allow_local": False}
+def test_amend_not_mistaken_for_no_verify(hooks: Path, tmp_path: Path) -> None:
+    assert run("git commit --amend --no-edit -m x", Env(str(hooks), tmp_path))[0] == 0
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "git -c core.hooksPath=/dev/null commit -m x",
+        "git -c core.hookspath=/x commit",
+        "git config core.hooksPath /x && git commit -m x",
+        "git --git-dir=/other/.git commit -m x",
+        "git --work-tree /w commit -m x",
+        "GIT_DIR=/x git commit -m x",
+        "GIT_WORK_TREE=/x git commit -m x",
+    ],
+)
+def test_blocks_hook_bypass(cmd: str, hooks: Path, tmp_path: Path) -> None:
+    assert run(cmd, Env(str(hooks), tmp_path))[0] == 2
+
+
+def test_checks_repo_from_cd_and_dash_c(hooks: Path, tmp_path: Path) -> None:
+    env = Env(str(hooks), tmp_path)
+    run("cd sub && git -C inner commit -m x", env)
+    cfg = [c for c in env.calls if "config" in c]
+    assert cfg[0][2] == str(Path(".") / "sub" / "inner")
+
+
+def test_git_timeout_fails_closed() -> None:
+    code, err = run("git commit -m x", FakeRunner(subprocess.TimeoutExpired("git", 10)))
+    assert code == 2
+    assert "timed out" in err
+
+
+def test_git_oserror_fails_closed() -> None:
+    assert run("git commit -m x", FakeRunner(OSError("boom")))[0] == 2

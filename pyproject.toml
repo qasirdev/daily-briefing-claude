@@ -19,10 +19,12 @@ files = ["backend", "plugins/fde-harness/scripts"]
 target-version = "py310"
 line-length = 100
 extend-exclude = ["**/*.md"]
+extend-include = ["plugins/fde-harness/githooks/pre-commit"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "S"]
 
 [tool.ruff.lint.per-file-ignores]
 "plugins/fde-harness/scripts/*" = ["S603", "S607"]
+"plugins/fde-harness/githooks/*" = ["S603", "S607"]
 "**/tests/*" = ["S101", "S603", "S607"]

@@ -35,7 +35,7 @@ def test_hook_commands_point_to_existing_scripts() -> None:
         assert (PLUGIN / found.group()).exists()
 
 
-def test_secret_scan_timeout_covers_two_scans() -> None:
+def test_secret_scan_guard_has_timeout() -> None:
     data = json.loads(HOOKS.read_text())
     hook = data["hooks"]["PreToolUse"][0]["hooks"][0]
-    assert hook["timeout"] >= 150
+    assert hook["timeout"] >= 30

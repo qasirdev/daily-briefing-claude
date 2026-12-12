@@ -1,4 +1,4 @@
-.PHONY: check lint typecheck test context pinned claude
+.PHONY: check lint typecheck test context pinned claude setup
 
 check: lint typecheck test context pinned
 
@@ -20,3 +20,6 @@ pinned:
 
 claude:
 	claude --plugin-dir plugins/fde-harness --permission-mode auto
+
+setup:
+	git config core.hooksPath plugins/fde-harness/githooks
