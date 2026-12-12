@@ -46,6 +46,10 @@ interview -> spec -> scaffold -> build -> review -> PR
 
 Skills never commit or push. You do that.
 
+## Merge gate
+
+`scripts/merge_gate.py <pr> --repo <owner/name> --reviewer <login> [--merge]` decides whether a PR may be merged. It passes only when the PR is open, not a draft and mergeable, at least one check ran, every check finished green (skipped and neutral count as green), and the reviewer's latest verdict comment is `VERDICT: approve` with a `Reviewed-Head:` footer equal to the PR's current head commit. A new push changes the head, so an older approve stops counting, and `--merge` passes `--match-head-commit` so the merge fails if the head moved. Residual: the review comment is posted from the same GitHub account as the author, so the footer records that a fresh-context subagent reviewed the head; the gate proves the head was reviewed, not who reviewed it.
+
 ## Trust model
 
 Use this plugin only in workspaces you trust. The format hook prefers the project's own `.venv` and `node_modules` tools, and the Stop gate runs the project's own `make check`, so a hostile repo could run code through them. Claude Code's workspace trust must be granted before project hooks run. The hooks are defence in depth; CI (including gitleaks over everything pushed) is the authoritative gate.
