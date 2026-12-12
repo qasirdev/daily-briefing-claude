@@ -1,0 +1,89 @@
+"""Typed app settings. Secrets arrive as `keychain:<service>` references (rule 12)."""
+
+from datetime import time
+from typing import Annotated, Any, Literal
+
+from pydantic import SecretStr, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+from backend.app.features.config.keychain import (
+    REF_PREFIX,
+    KeychainResolver,
+    SecretNotFoundError,
+    SecretResolver,
+    is_ref,
+)
+
+MAX_CHAIN_MODELS = 3
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    database_url: str = "postgresql+psycopg://briefing:briefing@localhost:54329/briefing"
+
+    openrouter_api_key: SecretStr | None = None
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    llm_openrouter_models: Annotated[list[str], NoDecode] = [
+        "openai/gpt-oss-120b",
+        "openai/gpt-4o-mini",
+    ]
+    llm_openrouter_route: str = "fallback"
+    llm_primary_model: str = "openai/gpt-oss-120b"
+    local_llm_enabled: bool = False
+    local_llm_base_url: str = "http://localhost:8080/v1"
+    llm_fallback_model: str = "local/llama-3-8b"
+    llm_judge_model: str = "anthropic/claude-haiku-5.5"
+    llm_timeout_s: float = 60.0
+    openrouter_data_collection: Literal["allow", "deny"] = "deny"
+
+    google_client_id: str | None = None
+    google_client_secret: SecretStr | None = None
+    google_refresh_token: SecretStr | None = None
+    calendar_id: str = "primary"
+    calendar_source: Literal["google", "fixture"] = "fixture"
+    calendar_fixture_path: str = "backend/app/features/calendar/fixtures/demo.yaml"
+
+    briefing_tz: str = "Europe/London"
+    briefing_at: time = time(9, 0)
+
+    app_access_token: SecretStr | None = None
+    session_secret: SecretStr | None = None
+
+    @field_validator("llm_openrouter_models", mode="before")
+    @classmethod
+    def _split_models(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            value = [part.strip() for part in value.split(",") if part.strip()]
+        return value
+
+    @field_validator("llm_openrouter_models")
+    @classmethod
+    def _cap_models(cls, value: list[str]) -> list[str]:
+        if len(value) > MAX_CHAIN_MODELS:
+            raise ValueError(f"at most {MAX_CHAIN_MODELS} models allowed")
+        return value
+
+    def models_chain(self) -> list[str]:
+        return list(self.llm_openrouter_models) or [self.llm_primary_model]
+
+
+def load_settings(resolver: SecretResolver | None = None, **overrides: Any) -> Settings:
+    """Build Settings, then replace every `keychain:` reference with its secret."""
+    active = resolver if resolver is not None else KeychainResolver()
+    settings = Settings(**overrides)
+    for name in Settings.model_fields:
+        value = getattr(settings, name)
+        is_secret = isinstance(value, SecretStr)
+        raw = value.get_secret_value() if isinstance(value, SecretStr) else value
+        if not (isinstance(raw, str) and is_ref(raw)):
+            continue
+        service = raw[len(REF_PREFIX) :]
+        try:
+            resolved = active.resolve(service)
+        except (ValueError, SecretNotFoundError) as exc:
+            raise SecretNotFoundError(
+                f"cannot resolve setting {name} from keychain service {service!r}"
+            ) from exc
+        setattr(settings, name, SecretStr(resolved) if is_secret else resolved)
+    return settings

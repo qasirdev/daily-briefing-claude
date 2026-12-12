@@ -2,14 +2,41 @@
 name = "daily-briefing-claude"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "alembic>=1.20.1",
+    "fastapi>=0.168.0",
+    "google-auth-oauthlib>=1.5.0",
+    "httpx>=0.29.0",
+    "itsdangerous>=2.2.0",
+    "jinja2>=3.1.6",
+    "langgraph>=1.3.3",
+    "langgraph-checkpoint-postgres>=3.3.0",
+    "openai>=3.68.0",
+    "opentelemetry-api>=1.46.1",
+    "opentelemetry-sdk>=1.46.1",
+    "psycopg[binary]>=3.3.10",
+    "pydantic-settings>=2.16.4",
+    "python-multipart>=0.0.34",
+    "pyyaml>=6.0.4",
+    "sqlalchemy[asyncio]>=2.1.10",
+    "uvicorn>=0.56.0",
+]
 
 [dependency-groups]
-dev = ["pytest", "ruff", "mypy"]
+dev = [
+    "pytest",
+    "ruff",
+    "mypy",
+    "pytest-asyncio>=1.5.0",
+    "types-pyyaml>=6.0.12.20261206",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["backend", "plugins/fde-harness/tests"]
 pythonpath = ["plugins/fde-harness/scripts", "."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["db: needs TEST_DATABASE_URL"]
 
 [tool.mypy]
 strict = true
