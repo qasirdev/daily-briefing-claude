@@ -1,0 +1,40 @@
+# daily-briefing-claude
+
+Personal daily-briefing app, built with the `fde-harness` Claude Code plugin
+(hooks, reviewer agents, skills: see `plugins/fde-harness/README.md`).
+
+## Repo map
+- `backend/app/features/<name>/`: one folder per feature, each with its own `AGENTS.md` + `CLAUDE.md`
+- `plugins/fde-harness/`: the harness (hooks, git pre-commit hook, agents, skills)
+- `specs/`: one spec per feature; `specs/000-standing-rules.md` applies to all
+- `.claude/rules/`: path-scoped rules (Python, GitHub Actions)
+- `.github/workflows/ci.yml`: check, secrets, supply-chain jobs
+
+## Commands
+- `make check` is the only test command (lint, typecheck, test, context, pinned)
+- `make claude`: start Claude Code with the harness plugin
+- `make setup`: run once; enables the git pre-commit secret scan (needs `brew install gitleaks`)
+
+## Conventions
+- Python 3.12 via uv; add dependencies with `uv add`, never edit `uv.lock` by hand
+- Tests sit beside the feature they cover
+- Every feature keeps the standing rules in `specs/000-standing-rules.md`; reviewers cite them by number
+- One pull request does one thing
+- Commits carry no AI attribution trailers
+
+## Build loop
+1. Interview to a spec in `specs/`
+2. Scaffold the feature folder
+3. Implement in small steps; `make check` must pass
+4. Independent review with fresh context; the author never reviews alone
+5. Write learnings back to the nearest `AGENTS.md`
+
+## Secrets
+- `.env` holds only `keychain:<service>` references; real values live in macOS Keychain
+- Agents never read `.env` or `.envrc` and never query the keychain (standing rule #12)
+- Pushes, PRs and repo secrets are done or approved by the human
+
+## Off-limits
+- `docs/assets/**`: private, gitignored
+- `uv.lock`: only changed through `uv`
+- `.claude/settings*.json` and `.claude/fde-harness.json`: human-owned
