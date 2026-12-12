@@ -37,8 +37,12 @@ case "${1:-}" in
   down)
     if docker_up; then
       docker compose down
-    elif [ -d "$DATA" ]; then
-      "$(pgbin pg_ctl)" -D "$DATA" stop -m fast >/dev/null 2>&1 || true
+    fi
+    if [ -d "$DATA" ]; then
+      PG_CTL="$(pgbin pg_ctl)"
+      if "$PG_CTL" -D "$DATA" status >/dev/null 2>&1; then
+        "$PG_CTL" -D "$DATA" stop -m fast >/dev/null
+      fi
     fi
     ;;
   *)

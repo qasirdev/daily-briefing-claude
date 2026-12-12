@@ -1,11 +1,16 @@
 from datetime import date
+from typing import Any
 
 import pytest
+import sqlalchemy as sa
+from alembic.autogenerate import compare_metadata
+from alembic.runtime.migration import MigrationContext
 from sqlalchemy import select
+from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from backend.app.features.db.models import Briefing, BriefingItem, Run, Task
+from backend.app.features.db.models import Base, Briefing, BriefingItem, Run, Task
 from backend.app.features.db.session import libpq_url
 
 Sessions = async_sessionmaker[AsyncSession]
@@ -32,7 +37,7 @@ async def test_task_roundtrip_and_defaults(db_sessionmaker: Sessions) -> None:
 async def test_priority_check_constraint(db_sessionmaker: Sessions) -> None:
     async with db_sessionmaker() as session:
         session.add(Task(title="Bad", priority=4))
-        with pytest.raises(IntegrityError):
+        with pytest.raises(IntegrityError, match="ck_tasks_priority"):
             await session.commit()
 
 
@@ -50,7 +55,7 @@ async def test_one_briefing_per_date(db_sessionmaker: Sessions) -> None:
         session.add(Briefing(run_id=first.id, briefing_date=date(2026, 12, 14)))
         await session.commit()
         session.add(Briefing(run_id=second.id, briefing_date=date(2026, 12, 14)))
-        with pytest.raises(IntegrityError):
+        with pytest.raises(IntegrityError, match="uq_briefings_briefing_date"):
             await session.commit()
 
 
@@ -64,6 +69,20 @@ async def test_items_cascade_with_briefing(db_sessionmaker: Sessions) -> None:
         )
         session.add(briefing)
         await session.commit()
-        await session.delete(briefing)
+        briefing_id = briefing.id
+    async with db_sessionmaker() as session:
+        await session.execute(sa.delete(Briefing).where(Briefing.id == briefing_id))
         await session.commit()
+    async with db_sessionmaker() as session:
         assert (await session.execute(select(BriefingItem))).scalars().all() == []
+
+
+@pytest.mark.db
+async def test_models_match_migrations(db_sessionmaker: Sessions) -> None:
+    def diff(sync_conn: Connection) -> list[Any]:
+        result: list[Any] = compare_metadata(MigrationContext.configure(sync_conn), Base.metadata)
+        return result
+
+    async with db_sessionmaker() as session:
+        conn = await session.connection()
+        assert await conn.run_sync(diff) == []
