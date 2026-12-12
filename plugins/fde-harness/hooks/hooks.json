@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "timeout": 30,
+            "timeout": 60,
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_secret_scan.py\""
           }
         ]
