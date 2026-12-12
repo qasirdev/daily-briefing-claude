@@ -172,6 +172,35 @@ def test_blocks_when_hooks_path_is_another_dir_with_stub(tmp_path: Path) -> None
     assert "make setup" in err
 
 
+def test_blocks_when_pre_commit_not_executable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hooks_dir = tmp_path / "githooks"
+    hooks_dir.mkdir()
+    (hooks_dir / "pre-commit").write_text("#!/bin/sh\nexit 0\n")
+    (hooks_dir / "pre-commit").chmod(0o644)
+    monkeypatch.setattr(hook_secret_scan, "HOOKS_DIR", hooks_dir)
+    code, err = run("git commit -m x", Env(str(hooks_dir), tmp_path))
+    assert code == 2
+    assert "make setup" in err
+
+
+def test_blocks_when_pre_commit_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    hooks_dir = tmp_path / "githooks"
+    hooks_dir.mkdir()
+    monkeypatch.setattr(hook_secret_scan, "HOOKS_DIR", hooks_dir)
+    assert run("git commit -m x", Env(str(hooks_dir), tmp_path))[0] == 2
+
+
+def test_allows_when_pre_commit_executable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    hooks_dir = tmp_path / "githooks"
+    hooks_dir.mkdir()
+    (hooks_dir / "pre-commit").write_text("#!/bin/sh\nexit 0\n")
+    (hooks_dir / "pre-commit").chmod(0o755)
+    monkeypatch.setattr(hook_secret_scan, "HOOKS_DIR", hooks_dir)
+    assert run("git commit -m x", Env(str(hooks_dir), tmp_path))[0] == 0
+
+
 def test_relative_path_resolves_against_toplevel(hooks: Path) -> None:
     rel = os.path.relpath(hooks, hooks.parent.parent)
     assert run("git commit -m x", Env(rel, hooks.parent.parent))[0] == 0

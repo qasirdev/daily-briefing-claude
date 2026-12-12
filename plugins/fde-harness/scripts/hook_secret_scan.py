@@ -434,7 +434,7 @@ def _expand_alias(call: GitCall, exp: str) -> Parsed:
 
 
 def _hooks_configured(repo: Path, runner: Runner) -> str | None:
-    """None when core.hooksPath points at this plugin's githooks dir, else a reason."""
+    """None when core.hooksPath points at this plugin's githooks dir and its pre-commit runs."""
     cfg = runner(["git", "-C", str(repo), "config", "--get", "core.hooksPath"], repo, GIT_TIMEOUT_S)
     value = cfg.stdout.strip()
     if cfg.returncode != 0 or not value:
@@ -447,6 +447,9 @@ def _hooks_configured(repo: Path, runner: Runner) -> str | None:
         path = Path(top.stdout.strip()) / path
     if path.resolve() != HOOKS_DIR.resolve():
         return f"core.hooksPath ({value}) is not {HOOKS_DIR}."
+    hook = HOOKS_DIR / "pre-commit"
+    if not hook.is_file() or not os.access(hook, os.X_OK):
+        return f"{hook} is missing or not executable."
     return None
 
 
