@@ -24,14 +24,21 @@
       "Bash(security find-internet-password:*)",
       "Bash(security dump-keychain:*)",
       "Bash(security export:*)",
-      "Bash(op:*)"
+      "Bash(op:*)",
+      "Read(./**/.env)",
+      "Read(./**/.envrc)",
+      "Edit(./.mcp.json)",
+      "Write(./.mcp.json)",
+      "Edit(./**/.env)",
+      "Write(./**/.env)"
     ],
     "allow": [
       "Bash(make check)",
       "Bash(make test)",
       "Bash(uv run pytest:*)",
-      "Bash(git diff:*)",
-      "Bash(git status)"
+      "Bash(git status)",
+      "Bash(git diff)",
+      "Bash(git diff --stat)"
     ]
   }
 }
