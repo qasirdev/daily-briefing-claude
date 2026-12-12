@@ -10,6 +10,7 @@ This is a convenience gate; CI is the real one.
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -42,13 +43,20 @@ def load_test_command(cwd: Path) -> list[str]:
     return argv or list(DEFAULT_COMMAND)
 
 
-def has_changes(cwd: Path, runner: Runner) -> bool:
-    """True only when cwd is a git work tree with uncommitted changes; any git problem is False."""
+def repo_root(cwd: Path, runner: Runner) -> Path | None:
+    """Top of the git work tree containing cwd; None on any git problem."""
     try:
-        inside = runner(["git", "rev-parse", "--is-inside-work-tree"], cwd, GIT_TIMEOUT)
-        if inside.returncode != 0:
-            return False
-        status = runner(["git", "status", "--porcelain"], cwd, GIT_TIMEOUT)
+        top = runner(["git", "rev-parse", "--show-toplevel"], cwd, GIT_TIMEOUT)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    line = (top.stdout or "").strip()
+    return Path(line) if top.returncode == 0 and line else None
+
+
+def has_changes(root: Path, runner: Runner) -> bool:
+    """True only when the work tree at root has uncommitted changes; any git problem is False."""
+    try:
+        status = runner(["git", "status", "--porcelain"], root, GIT_TIMEOUT)
     except (subprocess.TimeoutExpired, OSError):
         return False
     return status.returncode == 0 and bool((status.stdout or "").strip())
@@ -58,15 +66,18 @@ def main(stdin: TextIO, err: TextIO, runner: Runner = default_runner) -> int:
     payload = read_payload(stdin)
     if payload.get("stop_hook_active") is True:
         return 0
-    cwd = payload_cwd(payload)
-    if not has_changes(cwd, runner):
+    if os.environ.get("FDE_HARNESS_TEST_GATE", "").strip().lower() == "off":
         return 0
+    root = repo_root(payload_cwd(payload), runner)
+    if root is None or not has_changes(root, runner):
+        return 0
+    cwd = root
     command = load_test_command(cwd)
     label = " ".join(command)
     try:
         result = runner(command, cwd, TEST_TIMEOUT)
     except subprocess.TimeoutExpired:
-        err.write("test gate timed out; run make check manually\n")
+        err.write(f"test gate timed out; run {label} manually\n")
         return 1
     except OSError as exc:
         err.write(f"test gate could not run {label}: {exc}\n")

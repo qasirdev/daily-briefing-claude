@@ -19,17 +19,26 @@ PRETTIER = "/fake/prettier"
 
 @pytest.fixture(autouse=True)
 def fake_tools(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(hook_format_on_edit, "resolve_tool", lambda name, cwd: f"/fake/{name}")
+    monkeypatch.setattr(
+        hook_format_on_edit, "resolve_tool", lambda name, cwd, **kw: f"/fake/{name}"
+    )
 
 
 class Recorder:
     def __init__(self, results: dict[str, tuple[int, str]] | None = None) -> None:
         self.calls: list[tuple[list[str], Path, float]] = []
         self.results = results or {}
+        self.git_calls: list[tuple[list[str], Path, float]] = []
+        self.root: Path | None = None
 
     def __call__(
         self, argv: Sequence[str], cwd: Path, timeout: float
     ) -> subprocess.CompletedProcess[str]:
+        if list(argv[:2]) == ["git", "rev-parse"]:
+            self.git_calls.append((list(argv), cwd, timeout))
+            if self.root is None:
+                return subprocess.CompletedProcess(list(argv), 128, "", "")
+            return subprocess.CompletedProcess(list(argv), 0, f"{self.root}\n", "")
         self.calls.append((list(argv), cwd, timeout))
         key = " ".join(argv[1:3])
         rc, out = self.results.get(key, (0, ""))
@@ -63,7 +72,7 @@ def test_markdown_has_no_formatter(tmp_path: Path) -> None:
 
 
 def test_missing_tool_skips(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(hook_format_on_edit, "resolve_tool", lambda name, cwd: None)
+    monkeypatch.setattr(hook_format_on_edit, "resolve_tool", lambda name, cwd, **kw: None)
     assert commands_for(Path("a.py"), tmp_path) == []
     runner = Recorder()
     assert run(tmp_path, "a.py", runner) == (0, "")
@@ -137,3 +146,38 @@ def test_deleted_file_runs_nothing(tmp_path: Path) -> None:
     runner = Recorder()
     assert run(tmp_path, "gone.py", runner, create=False) == (0, "")
     assert runner.calls == []
+
+
+def test_tools_resolve_from_repo_root_in_subdirectory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[Path] = []
+
+    def spy(name: str, cwd: Path, **kw: Any) -> str:
+        seen.append(cwd)
+        return f"/fake/{name}"
+
+    monkeypatch.setattr(hook_format_on_edit, "resolve_tool", spy)
+    sub = tmp_path / "pkg"
+    sub.mkdir()
+    runner = Recorder()
+    runner.root = tmp_path
+    code, _ = run(sub, "a.py", runner)
+    assert code == 0
+    assert seen and set(seen) == {tmp_path}
+    assert runner.git_calls == [(["git", "rev-parse", "--show-toplevel"], sub, 10)]
+    assert all(c[1] == sub for c in runner.calls)
+
+
+def test_git_failure_falls_back_to_payload_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[Path] = []
+
+    def spy(name: str, cwd: Path, **kw: Any) -> str:
+        seen.append(cwd)
+        return f"/fake/{name}"
+
+    monkeypatch.setattr(hook_format_on_edit, "resolve_tool", spy)
+    assert run(tmp_path, "a.py", Recorder())[0] == 0
+    assert set(seen) == {tmp_path}

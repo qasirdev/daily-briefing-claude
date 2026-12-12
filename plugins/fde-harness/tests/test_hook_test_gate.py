@@ -9,6 +9,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+import pytest
 from hook_test_gate import load_test_command, main
 
 TEST_CMD = ["make", "check"]
@@ -34,13 +35,14 @@ def cp(
 
 def make_runner(
     *,
+    root: Path,
     inside: bool = True,
     status: str = " M x.py\n",
     test: Callable[[list[str]], subprocess.CompletedProcess[str]] | None = None,
 ) -> FakeRunner:
     def handler(argv: list[str]) -> subprocess.CompletedProcess[str]:
         if argv[:2] == ["git", "rev-parse"]:
-            return cp(argv, 0 if inside else 128, "true\n" if inside else "")
+            return cp(argv, 0 if inside else 128, f"{root}\n" if inside else "")
         if argv[:2] == ["git", "status"]:
             return cp(argv, 0, status)
         if test is not None:
@@ -57,37 +59,37 @@ def run(cwd: Path, runner: FakeRunner, **payload: Any) -> tuple[int, str]:
 
 
 def test_stop_hook_active_exits_zero(tmp_path: Path) -> None:
-    runner = make_runner()
+    runner = make_runner(root=tmp_path)
     assert run(tmp_path, runner, stop_hook_active=True)[0] == 0
     assert runner.calls == []
 
 
 def test_truthy_string_stop_hook_active_does_not_short_circuit(tmp_path: Path) -> None:
-    runner = make_runner(test=lambda a: cp(a, 1, "boom"))
+    runner = make_runner(root=tmp_path, test=lambda a: cp(a, 1, "boom"))
     assert run(tmp_path, runner, stop_hook_active="true")[0] == 2
 
 
 def test_not_git_repo_exits_zero(tmp_path: Path) -> None:
-    runner = make_runner(inside=False)
+    runner = make_runner(root=tmp_path, inside=False)
     assert run(tmp_path, runner)[0] == 0
     assert all(c[0][0] == "git" for c in runner.calls)
 
 
 def test_clean_tree_exits_zero(tmp_path: Path) -> None:
-    runner = make_runner(status="")
+    runner = make_runner(root=tmp_path, status="")
     assert run(tmp_path, runner)[0] == 0
     assert not any(c[0] == TEST_CMD for c in runner.calls)
 
 
 def test_passing_tests_exit_zero(tmp_path: Path) -> None:
-    runner = make_runner()
+    runner = make_runner(root=tmp_path)
     assert run(tmp_path, runner)[0] == 0
     assert runner.calls[-1] == (TEST_CMD, tmp_path, 840)
 
 
 def test_failing_tests_exit_two_with_last_60_lines(tmp_path: Path) -> None:
     out = "\n".join(f"line{i}" for i in range(100))
-    runner = make_runner(test=lambda a: cp(a, 1, out, "stderr-tail"))
+    runner = make_runner(root=tmp_path, test=lambda a: cp(a, 1, out, "stderr-tail"))
     code, err = run(tmp_path, runner)
     assert code == 2
     assert err.startswith("Checks failed — fix before finishing:\n")
@@ -101,7 +103,7 @@ def test_test_timeout_exits_one(tmp_path: Path) -> None:
     def boom(argv: list[str]) -> subprocess.CompletedProcess[str]:
         raise subprocess.TimeoutExpired(argv, 840)
 
-    code, err = run(tmp_path, make_runner(test=boom))
+    code, err = run(tmp_path, make_runner(root=tmp_path, test=boom))
     assert code == 1
     assert "test gate timed out; run make check manually" in err
 
@@ -110,7 +112,7 @@ def test_test_command_oserror_exits_one(tmp_path: Path) -> None:
     def boom(argv: list[str]) -> subprocess.CompletedProcess[str]:
         raise FileNotFoundError("make")
 
-    code, err = run(tmp_path, make_runner(test=boom))
+    code, err = run(tmp_path, make_runner(root=tmp_path, test=boom))
     assert code == 1
     assert err.startswith("test gate could not run make check: ")
 
@@ -125,7 +127,7 @@ def test_git_failures_fail_open(tmp_path: Path) -> None:
     assert run(tmp_path, FakeRunner(timeout))[0] == 0
     assert run(tmp_path, FakeRunner(oserr))[0] == 0
     bad_status = FakeRunner(
-        lambda a: cp(a, 0, "true\n") if a[1] == "rev-parse" else cp(a, 128, "x")
+        lambda a: cp(a, 0, f"{tmp_path}\n") if a[1] == "rev-parse" else cp(a, 128, "x")
     )
     assert run(tmp_path, bad_status)[0] == 0
 
@@ -161,3 +163,42 @@ def test_odd_config_values_use_default(tmp_path: Path) -> None:
         assert load_test_command(tmp_path) == TEST_CMD
         (tmp_path / ".claude" / "fde-harness.json").unlink()
         (tmp_path / ".claude").rmdir()
+
+
+def test_subdirectory_cwd_uses_repo_root(tmp_path: Path) -> None:
+    sub = tmp_path / "pkg" / "deep"
+    sub.mkdir(parents=True)
+    write_config(tmp_path, json.dumps({"test_command": "uv run pytest -q"}))
+    runner = make_runner(root=tmp_path)
+    assert run(sub, runner)[0] == 0
+    assert runner.calls[0][0] == ["git", "rev-parse", "--show-toplevel"]
+    assert runner.calls[0][1:] == (sub, 10)
+    status = next(c for c in runner.calls if c[0][:2] == ["git", "status"])
+    assert status[1] == tmp_path
+    assert runner.calls[-1] == (["uv", "run", "pytest", "-q"], tmp_path, 840)
+
+
+def test_env_off_skips_everything(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runner = make_runner(root=tmp_path)
+    for value in ("off", "OFF", "Off"):
+        monkeypatch.setenv("FDE_HARNESS_TEST_GATE", value)
+        assert run(tmp_path, runner)[0] == 0
+    assert runner.calls == []
+
+
+def test_env_other_value_keeps_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FDE_HARNESS_TEST_GATE", "on")
+    runner = make_runner(root=tmp_path)
+    assert run(tmp_path, runner)[0] == 0
+    assert runner.calls
+
+
+def test_timeout_message_names_configured_command(tmp_path: Path) -> None:
+    write_config(tmp_path, json.dumps({"test_command": "uv run pytest -q"}))
+
+    def boom(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(argv, 840)
+
+    code, err = run(tmp_path, make_runner(root=tmp_path, test=boom))
+    assert code == 1
+    assert "test gate timed out; run uv run pytest -q manually" in err

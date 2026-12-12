@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from hooklib import Runner, default_runner, payload_cwd, read_payload, resolve_tool  # noqa: E402
 
 TIMEOUT = 30
+GIT_TIMEOUT = 10
 PRETTIER_SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".json", ".css"}
 
 
@@ -38,6 +39,16 @@ def commands_for(path: Path, cwd: Path) -> list[list[str]]:
     return []
 
 
+def repo_root(cwd: Path, runner: Runner) -> Path:
+    """Git top-level for cwd, or cwd itself when git cannot say."""
+    try:
+        top = runner(["git", "rev-parse", "--show-toplevel"], cwd, GIT_TIMEOUT)
+    except (subprocess.TimeoutExpired, OSError):
+        return cwd
+    line = (top.stdout or "").strip()
+    return Path(line) if top.returncode == 0 and line else cwd
+
+
 def main(stdin: TextIO, err: TextIO, runner: Runner = default_runner) -> int:
     payload = read_payload(stdin)
     tool_input = payload.get("tool_input")
@@ -48,7 +59,7 @@ def main(stdin: TextIO, err: TextIO, runner: Runner = default_runner) -> int:
     path = Path(file_path)
     if not (cwd / path).is_file():
         return 0
-    commands = commands_for(path, cwd)
+    commands = commands_for(path, repo_root(cwd, runner))
     for index, argv in enumerate(commands):
         label = " ".join(Path(argv[0]).name if i == 0 else a for i, a in enumerate(argv[:-1]))
         try:
