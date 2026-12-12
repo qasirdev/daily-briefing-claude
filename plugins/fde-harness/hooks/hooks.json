@@ -8,6 +8,21 @@
             "type": "command",
             "timeout": 60,
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_secret_scan.py\""
+          },
+          {
+            "type": "command",
+            "timeout": 10,
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_protect_env.py\""
+          }
+        ]
+      },
+      {
+        "matcher": "Read|Grep|Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 10,
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_protect_env.py\""
           }
         ]
       }
