@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Git pre-commit hook: scan staged changes with gitleaks. Fails closed."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import TextIO
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+
+from hooklib import Runner, default_runner, resolve_tool  # noqa: E402
+
+TIMEOUT_S = 120.0
+INSTALL_HINT = "gitleaks not found, cannot scan for secrets. Install it: brew install gitleaks"
+
+
+def run_precommit(runner: Runner, which: Callable[[str], str | None], err: TextIO) -> int:
+    gitleaks = which("gitleaks")
+    if gitleaks is None:
+        err.write(f"pre-commit: {INSTALL_HINT}\n")
+        return 1
+    try:
+        top = runner(["git", "rev-parse", "--show-toplevel"], Path.cwd(), 10.0)
+        if top.returncode != 0 or not top.stdout.strip():
+            err.write("pre-commit: cannot determine repository root.\n")
+            return 1
+        root = Path(top.stdout.strip())
+        result = runner(
+            [gitleaks, "git", "--pre-commit", "--staged", "--redact", "--no-banner"],
+            root,
+            TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired:
+        err.write("pre-commit: secret scan timed out.\n")
+        return 1
+    except OSError as exc:
+        err.write(f"pre-commit: secret scan failed to run: {exc}\n")
+        return 1
+    if result.returncode != 0:
+        err.write("pre-commit: gitleaks found potential secrets (or failed).\n")
+        err.write(result.stdout)
+        err.write(result.stderr)
+        return 1
+    return 0
+
+
+def main() -> int:
+    return run_precommit(
+        default_runner, lambda n: resolve_tool(n, Path.cwd(), allow_local=False), sys.stderr
+    )
+
+
+if __name__ == "__main__":
+    sys.exit(main())

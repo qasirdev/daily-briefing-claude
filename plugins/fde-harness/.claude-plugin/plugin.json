@@ -1,0 +1,6 @@
+{
+  "name": "fde-harness",
+  "version": "0.1.0",
+  "description": "Harness for building reliable agents with Claude Code: hooks, reviewers, spec skills.",
+  "author": {"name": "qasirdev"}
+}

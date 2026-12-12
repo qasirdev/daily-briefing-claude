@@ -1,0 +1,68 @@
+# fde-harness
+
+A Claude Code plugin that gives this repo a guarded, repeatable way of working with an agent.
+
+## What is in the plugin
+
+Hooks (`hooks/hooks.json`, scripts in `scripts/`):
+- `hook_secret_scan.py`: blocks `git commit` calls that would skip the pre-commit hook (`--no-verify`, `-n`, hook-path tricks).
+- `hook_protect_env.py`: blocks reading `.env`/`.envrc` and keychain or `op` queries.
+- `hook_format_on_edit.py`: formats each edited file with the project's own formatter.
+- `hook_test_gate.py`: on Stop, runs the project's `make check` and keeps the agent working if it fails.
+
+Git pre-commit hook (`githooks/pre-commit`): runs `gitleaks` on the staged diff.
+
+Agents (`agents/`): `reviewer` (correctness and design) and `security-reviewer` (secrets, injection, auth), both read-only and run in a fresh context.
+
+Skills (`skills/`):
+- `interview-to-spec`: interviews you, then writes `specs/<NNN>-<slug>.md`.
+- `feature-scaffold`: creates `backend/app/features/<name>/` and fills in its `AGENTS.md`.
+- `adr`: writes `docs/adr/<NNNN>-<slug>.md`.
+- `review`: runs both reviewers in parallel and prints a verdict for the PR body.
+
+Scripts: `scaffold.py` (numbering and feature folders), `check_context_budget.py` (line limits for `CLAUDE.md`, `AGENTS.md` and rules), `check_pinned_actions.py` (CI actions pinned to SHAs). Templates for specs, feature `AGENTS.md` and ADRs are in `templates/`.
+
+## Setup
+
+1. Run `make setup` once. It enables the git pre-commit hook.
+2. Install gitleaks: `brew install gitleaks`.
+3. Start Claude with `make claude` (auto mode).
+
+Notes:
+- `make setup` sets `core.hooksPath`, which replaces any existing `.git/hooks`.
+- Commits from your own IDE or terminal also run the pre-commit hook, so they need gitleaks installed too.
+- `.claude/fde-harness.json` sets the Stop gate's command (`test_command`; default `make check`).
+- Disable the gate with `FDE_HARNESS_TEST_GATE=off` (used in CI review).
+
+## The loop
+
+interview -> spec -> scaffold -> build -> review -> PR
+
+1. `interview-to-spec`: agree What, Constraints and numbered Acceptance checks.
+2. `feature-scaffold`: create the feature folder and its `AGENTS.md`.
+3. Build: one test per acceptance check, then the code. The Stop gate runs `make check`.
+4. `review`: independent verdict from both reviewers.
+5. Open the PR with the verdict in its body.
+
+Skills never commit or push. You do that.
+
+## Trust model
+
+Use this plugin only in workspaces you trust. The format hook prefers the project's own `.venv` and `node_modules` tools, and the Stop gate runs the project's own `make check`, so a hostile repo could run code through them. Claude Code's workspace trust must be granted before project hooks run. The hooks are defence in depth; CI (including gitleaks over everything pushed) is the authoritative gate.
+
+## Known limits
+
+Commit guard (a miss only lets an agent skip the local hook, not get a secret past CI):
+- Commits created without pre-commit: cherry-pick, revert, rebase, am, merge, commit-tree. `git push --no-verify` is out of scope.
+- Runtime values are not expanded: `git -C "$PWD"`, `cd $DIR`, `git $X -n`, or text built with `printf` or base64.
+- Code run through things it does not model: scripts written to disk, `su -c`, `script -c`, `env -S`, `python -c` without a pipe, `find -exec sh -c`, `--exec-path`, edits to `.git/config` with a file tool.
+- A quoted `;` in commit args (`git commit -m x ';' -n`) cannot be told from a real one, and a spoofed heredoc can hide text as data.
+- False positives (it blocks, never allows): `-mnice`-style flag clusters, `'$(git commit -n)'` in single quotes, piping anything mentioning "git" and "commit" to an interpreter, `git config core.hooksPath` read without a flag, and aliases for a `-C` directory that does not exist yet.
+- Piping commit text into a shell through wrappers with options (`timeout 5 bash`, `sudo -u x bash`, `env -i bash`, `nice bash`) is not caught.
+- The hook's worst case is 45 s against a 60 s timeout; if Claude Code killed it, it would fail open.
+
+Env guard:
+- Obfuscated names (`.e''nv`), variables and globs (`.e*`) get past it.
+- `op` behind wrappers that take flags (`sudo -u x op`) is not seen.
+- A `.env/` directory (for example a virtualenv) is blocked.
+- It may over-match a harmless command that merely names `.env`. The references-only `.env` and the settings deny rules are the other layers.

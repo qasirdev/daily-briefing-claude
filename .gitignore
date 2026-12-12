@@ -1,0 +1,19 @@
+# Private working notes
+docs/assets/
+
+# macOS
+.DS_Store
+
+# Python
+.venv/
+__pycache__/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+sbom.*.json
+
+# Secrets
+.env
+.env.*
+.envrc
+!.env.example
