@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from jinja2 import BaseLoader, ChoiceLoader
 from pydantic import SecretStr
 from starlette.requests import Request
+from starlette.routing import Mount
 
 from backend.app.features.config.settings import Settings
 from backend.app.features.web.app import add_template_dir, create_app, get_session, templates
@@ -128,21 +129,21 @@ def test_add_template_dir_extends_search_path(tmp_path: Path) -> None:
 
 def test_short_token_refused() -> None:
     for token in ("", "short-token"):
-        with pytest.raises(RuntimeError, match="APP_ACCESS_TOKEN") as exc:
+        with pytest.raises(RuntimeError, match="APP_ACCESS_TOKEN needs") as exc:
             create_app(make_settings(token=token), None)
         assert token not in str(exc.value) or token == ""
 
 
 def test_short_session_secret_refused() -> None:
     for secret in ("", "x" * 31):
-        with pytest.raises(RuntimeError, match="SESSION_SECRET") as exc:
+        with pytest.raises(RuntimeError, match="SESSION_SECRET needs") as exc:
             create_app(make_settings(secret=secret), None)
         assert secret not in str(exc.value) or secret == ""
 
 
 def test_missing_token_field_rejected(client: TestClient) -> None:
     response = client.post("/login", data={}, headers=SAME_ORIGIN)
-    assert response.status_code in (401, 422)
+    assert response.status_code == 422
     assert "set-cookie" not in response.headers
     assert client.get("/").status_code == 303
 
@@ -184,8 +185,9 @@ def test_every_route_requires_login_and_posts_check_origin(app: FastAPI) -> None
 
     checked = 0
     for route in app.routes:
-        if not isinstance(route, APIRoute):
+        if isinstance(route, Mount) and route.path == "/static":
             continue
+        assert isinstance(route, APIRoute), f"unguarded route type: {route!r}"
         checked += 1
         public = route.path == "/login" and (route.methods or set()) <= {"GET", "POST"}
         if not public:
@@ -204,3 +206,8 @@ async def test_get_session_without_sessionmaker_raises(app: FastAPI) -> None:
 def test_session_cookie_max_age_7_days(client: TestClient) -> None:
     response = client.post("/login", data={"token": TOKEN}, headers=SAME_ORIGIN)
     assert f"max-age={7 * 24 * 60 * 60}" in response.headers["set-cookie"].lower()
+
+
+def test_malformed_origin_rejected(client: TestClient) -> None:
+    response = client.post("/login", data={"token": TOKEN}, headers={"Origin": "http://["})
+    assert response.status_code == 403

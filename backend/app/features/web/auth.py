@@ -27,7 +27,10 @@ def same_origin(request: Request) -> None:
     host = request.headers.get("host")
     if not source or not host:
         raise HTTPException(status_code=403, detail="Cross-origin request rejected")
-    parts = urlsplit(source)
+    try:
+        parts = urlsplit(source)
+    except ValueError:
+        raise HTTPException(status_code=403, detail="Cross-origin request rejected") from None
     allowed = {h.lower() for h in request.app.state.allowed_hosts}
     if (
         parts.scheme.lower() not in ("http", "https")

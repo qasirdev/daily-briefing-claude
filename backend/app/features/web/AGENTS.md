@@ -15,7 +15,8 @@ static files. Other features add routes and templates. Spec: `specs/004-web.md`.
   `APP_ACCESS_TOKEN` and `SESSION_SECRET`. Sessionmaker is on `app.state.sessionmaker`.
 - Secrets: token >= 16 chars, session secret >= 32; `ALLOWED_HOSTS` gates Host and Origin.
 - `require_user`: `/api/*` gets 401, other paths a 303 to `/login`.
-- `same_origin`: put it on every non-GET route; Origin, else Referer, host must match `Host`.
+- `same_origin`: put it on every non-GET route; Origin, else Referer: http(s),
+  hostname in `ALLOWED_HOSTS`, netloc equals `Host`; malformed or missing gives 403.
 - `templates` (autoescape on); call `add_template_dir(path)` to register a feature's templates.
 - `get_session` yields an `AsyncSession`; `RuntimeError` if the app has no sessionmaker.
 

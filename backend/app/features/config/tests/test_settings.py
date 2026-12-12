@@ -28,6 +28,12 @@ def test_models_csv_parsed_and_capped(monkeypatch: pytest.MonkeyPatch) -> None:
         Settings(_env_file=None)  # type: ignore[call-arg]
 
 
+def test_allowed_hosts_csv_parsed(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert Settings(_env_file=None).allowed_hosts == ["127.0.0.1", "localhost"]  # type: ignore[call-arg]
+    monkeypatch.setenv("ALLOWED_HOSTS", "a.test, b.test ,")
+    assert Settings(_env_file=None).allowed_hosts == ["a.test", "b.test"]  # type: ignore[call-arg]
+
+
 def test_empty_models_uses_primary(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LLM_OPENROUTER_MODELS", "")
     s = Settings(_env_file=None)  # type: ignore[call-arg]
