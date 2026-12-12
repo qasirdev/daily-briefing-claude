@@ -1,9 +1,14 @@
 from __future__ import annotations
 
 import copy
+import json
+import subprocess
+import time
+from collections.abc import Callable
 from typing import Any
 
-from merge_gate import evaluate
+import pytest
+from merge_gate import evaluate, main
 
 HEAD = "a" * 40
 OLD = "b" * 40
@@ -115,3 +120,91 @@ def test_closed_blocks() -> None:
 
 def test_skipped_check_allowed() -> None:
     assert evaluate(pr(statusCheckRollup=[check("COMPLETED", "SKIPPED")]), REVIEWER).ok
+
+
+def test_pending_status_context_blocks() -> None:
+    p = pr(statusCheckRollup=[{"__typename": "StatusContext", "state": "PENDING"}])
+    result = evaluate(p, REVIEWER)
+    assert not result.ok
+    assert any("check pending" in r for r in result.reasons)
+
+
+def test_failed_status_context_blocks() -> None:
+    p = pr(statusCheckRollup=[{"__typename": "StatusContext", "state": "FAILURE"}])
+    result = evaluate(p, REVIEWER)
+    assert not result.ok
+    assert any("check failed" in r for r in result.reasons)
+
+
+MERGE_ARGV = ["gh", "pr", "merge", "1", "--repo", "o/r", "--merge", "--match-head-commit", HEAD]
+
+
+def fake_run(
+    calls: list[list[str]], payload: dict[str, Any], merge_rc: int = 0
+) -> Callable[..., subprocess.CompletedProcess[str]]:
+    def run(argv: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(argv)
+        if argv[:3] == ["gh", "pr", "view"]:
+            return subprocess.CompletedProcess(argv, 0, json.dumps(payload), "")
+        return subprocess.CompletedProcess(argv, merge_rc, "", "")
+
+    return run
+
+
+def test_main_merges_with_exact_argv_when_ok(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(subprocess, "run", fake_run(calls, pr()))
+    rc = main(["x", "1", "--repo", "o/r", "--reviewer", REVIEWER, "--merge"])
+    assert rc == 0
+    assert calls[-1] == MERGE_ARGV
+
+
+def test_main_without_merge_flag_does_not_merge(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(subprocess, "run", fake_run(calls, pr()))
+    assert main(["x", "1", "--repo", "o/r", "--reviewer", REVIEWER]) == 0
+    assert all(c[:3] != ["gh", "pr", "merge"] for c in calls)
+
+
+def test_main_does_not_merge_when_not_ok(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(subprocess, "run", fake_run(calls, pr(isDraft=True)))
+    assert main(["x", "1", "--repo", "o/r", "--reviewer", REVIEWER, "--merge"]) == 1
+    assert all(c[:3] != ["gh", "pr", "merge"] for c in calls)
+
+
+def test_main_gh_failure_exits_2_with_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def run(argv: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 1, "", "boom")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+    assert main(["x", "1", "--repo", "o/r", "--reviewer", REVIEWER, "--merge"]) == 2
+    assert len(calls) == 3
+
+
+def test_main_timeout_and_missing_gh_exit_2(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+
+    def timeout(argv: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(argv, 60)
+
+    def missing(argv: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        raise FileNotFoundError("gh")
+
+    args = ["x", "1", "--repo", "o/r", "--reviewer", REVIEWER]
+    monkeypatch.setattr(subprocess, "run", timeout)
+    assert main(args) == 2
+    monkeypatch.setattr(subprocess, "run", missing)
+    assert main(args) == 2
+
+
+def test_main_bad_json_exits_2(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+    monkeypatch.setattr(
+        subprocess, "run", lambda argv, **_: subprocess.CompletedProcess(argv, 0, "not json", "")
+    )
+    assert main(["x", "1", "--repo", "o/r", "--reviewer", REVIEWER]) == 2

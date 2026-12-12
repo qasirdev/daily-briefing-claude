@@ -8,9 +8,12 @@ import json
 import re
 import subprocess
 import sys
+import time
 from typing import Any, NamedTuple
 
 PR_FIELDS = "number,state,isDraft,mergeable,headRefOid,statusCheckRollup,comments"
+RETRIES = 2
+BACKOFF_SECONDS = 1.0
 OK_CONCLUSIONS = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 REVIEWED_HEAD = re.compile(r"^Reviewed-Head:\s*([0-9a-f]{40})\s*$")
 
@@ -92,6 +95,35 @@ def evaluate(pr: dict[str, Any], reviewer_login: str) -> GateResult:
     return GateResult(not reasons, reasons)
 
 
+def _fetch(number: str, repo: str) -> dict[str, Any] | None:
+    argv = ["gh", "pr", "view", number, "--repo", repo, "--json", PR_FIELDS]
+    reason = "unknown error"
+    for attempt in range(RETRIES + 1):
+        if attempt:
+            time.sleep(BACKOFF_SECONDS * attempt)
+        try:
+            view = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False)
+        except subprocess.TimeoutExpired:
+            reason = "gh pr view timed out"
+            continue
+        except FileNotFoundError:
+            print("merge gate: gh not found", file=sys.stderr)
+            return None
+        if view.returncode != 0:
+            reason = f"gh pr view exited {view.returncode}"
+            continue
+        try:
+            data = json.loads(view.stdout)
+        except json.JSONDecodeError:
+            reason = "gh pr view returned invalid JSON"
+            continue
+        if isinstance(data, dict):
+            return data
+        reason = "gh pr view returned unexpected JSON"
+    print(f"merge gate: {reason}", file=sys.stderr)
+    return None
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pr")
@@ -100,17 +132,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--merge", action="store_true")
     args = parser.parse_args(argv[1:])
 
-    view = subprocess.run(
-        ["gh", "pr", "view", args.pr, "--repo", args.repo, "--json", PR_FIELDS],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    if view.returncode != 0:
-        print("gh pr view failed", file=sys.stderr)
-        return 1
-    pr = json.loads(view.stdout)
+    pr = _fetch(args.pr, args.repo)
+    if pr is None:
+        return 2
     result = evaluate(pr, args.reviewer)
     if not result.ok:
         for reason in result.reasons:
