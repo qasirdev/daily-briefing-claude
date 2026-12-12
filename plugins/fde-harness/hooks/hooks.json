@@ -38,6 +38,17 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 900,
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/hook_test_gate.py\""
+          }
+        ]
+      }
     ]
   }
 }
