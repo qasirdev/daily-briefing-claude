@@ -33,9 +33,11 @@ def payload_cwd(payload: dict[str, Any]) -> Path:
     return Path(cwd) if isinstance(cwd, str) and cwd else Path.cwd()
 
 
-def resolve_tool(name: str, cwd: Path) -> str | None:
-    for rel in (Path(".venv") / "bin" / name, Path("node_modules") / ".bin" / name):
-        candidate = cwd / rel
-        if candidate.is_file():
-            return str(candidate)
+def resolve_tool(name: str, cwd: Path, *, allow_local: bool = True) -> str | None:
+    """Find an executable. With allow_local=False only PATH is trusted (not repo-planted)."""
+    if allow_local:
+        for rel in (Path(".venv") / "bin" / name, Path("node_modules") / ".bin" / name):
+            candidate = cwd / rel
+            if candidate.is_file():
+                return str(candidate)
     return shutil.which(name)

@@ -33,3 +33,9 @@ def test_hook_commands_point_to_existing_scripts() -> None:
         found = re.search(r"scripts/\w+\.py", cmd)
         assert found
         assert (PLUGIN / found.group()).exists()
+
+
+def test_secret_scan_timeout_covers_two_scans() -> None:
+    data = json.loads(HOOKS.read_text())
+    hook = data["hooks"]["PreToolUse"][0]["hooks"][0]
+    assert hook["timeout"] >= 150
