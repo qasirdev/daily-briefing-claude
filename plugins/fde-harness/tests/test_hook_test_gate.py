@@ -15,6 +15,11 @@ from hook_test_gate import load_test_command, main
 TEST_CMD = ["make", "check"]
 
 
+@pytest.fixture(autouse=True)
+def gate_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("FDE_HARNESS_TEST_GATE", raising=False)
+
+
 class FakeRunner:
     def __init__(self, handler: Callable[[list[str]], subprocess.CompletedProcess[str]]) -> None:
         self.handler = handler
