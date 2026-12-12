@@ -1,4 +1,4 @@
-.PHONY: check lint typecheck test context pinned claude setup
+.PHONY: check lint typecheck test context pinned claude setup db-up db-down migrate test-db
 
 check: lint typecheck test context pinned
 
@@ -23,3 +23,15 @@ claude:
 
 setup:
 	git config core.hooksPath plugins/fde-harness/githooks
+
+db-up:
+	scripts/dev_db.sh up
+
+db-down:
+	scripts/dev_db.sh down
+
+migrate:
+	uv run alembic upgrade head
+
+test-db:
+	TEST_DATABASE_URL=postgresql+psycopg://briefing:briefing@localhost:54329/briefing uv run pytest -m db

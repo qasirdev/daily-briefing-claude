@@ -1,0 +1,13 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: briefing
+      POSTGRES_PASSWORD: briefing  # dev-only credential, not a secret
+      POSTGRES_DB: briefing
+    ports:
+      - "127.0.0.1:54329:5432"
+    volumes:
+      - briefing-pgdata:/var/lib/postgresql/data
+volumes:
+  briefing-pgdata:

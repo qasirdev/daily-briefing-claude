@@ -17,3 +17,6 @@ sbom.*.json
 .env.*
 .envrc
 !.env.example
+
+# Dev Postgres cluster
+.devdb/

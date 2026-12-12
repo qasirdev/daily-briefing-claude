@@ -1,0 +1,31 @@
+# db
+
+## Purpose
+SQLAlchemy models, async session helpers and Alembic migrations for the daily-briefing Postgres
+database. Spec: `specs/003-db.md`.
+
+## Owns
+- `models.py`: `Base`, `Task`, `Run`, `RunStep`, `Briefing`, `BriefingItem`.
+- `session.py`: `make_engine`, `make_sessionmaker`, `libpq_url`.
+- `migrations/` (Alembic, config in `/alembic.ini`), `/docker-compose.yml`, `/scripts/dev_db.sh`.
+- Tables: `tasks`, `runs`, `run_steps`, `briefings`, `briefing_items`. No endpoints.
+
+## Contracts
+- `make_engine(url) -> AsyncEngine`; `make_sessionmaker(engine) -> async_sessionmaker`.
+- `libpq_url(url) -> str` drops `+psycopg` for LangGraph's checkpointer.
+- `backend/conftest.py` fixture `db_sessionmaker`: skips without `TEST_DATABASE_URL`, runs
+  `alembic upgrade head` once, truncates the app's tables after each test.
+- Alembic URL: `TEST_DATABASE_URL` if set, else `load_settings().database_url`.
+
+## Never
+- Change the schema without a new Alembic revision.
+- Truncate or drop tables not in `Base.metadata` (LangGraph checkpoint tables live alongside).
+- Run Alembic or db tests without `TEST_DATABASE_URL` set in agent sessions (it would resolve
+  keychain references).
+- Log or trace task text, titles or notes; log ids and counts only.
+
+## Test command
+`uv run pytest backend/app/features/db` (db tests also need `scripts/dev_db.sh up` and
+`TEST_DATABASE_URL=postgresql+psycopg://briefing:briefing@localhost:54329/briefing`).
+
+## Learnings
