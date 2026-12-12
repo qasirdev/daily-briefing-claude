@@ -38,6 +38,8 @@ never sit in plain text in `.env`, in the repo or in Claude's context.
     setting field and the service, never a secret.
 13. `test_plain_str_field_resolved_via_ref`: a plain `str` field such as `DATABASE_URL` also
     resolves a reference.
+14. `test_allowed_hosts_csv_parsed`: `ALLOWED_HOSTS` is split on commas and trimmed; the default is
+    `127.0.0.1` and `localhost`.
 
 ## Out of scope
 - Writing to the keychain (the human does that), token refresh, startup checks that require
