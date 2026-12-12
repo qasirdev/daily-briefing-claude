@@ -1,0 +1,43 @@
+# Config: settings and keychain references
+
+## What
+A typed `Settings` model for the daily-briefing app (database, OpenRouter model chain, Google
+Calendar, schedule, access token, session secret) and a resolver that turns `keychain:<service>`
+references into real secrets inside the app process. It is for me, the single user: secrets
+never sit in plain text in `.env`, in the repo or in Claude's context.
+
+## Constraints
+- Real secrets only as `keychain:<service>` references, resolved in the app process via
+  `/usr/bin/security` with a list argv (no shell) and a 5 s timeout. Standing rule 12.
+- Service names must match `^[A-Za-z0-9._-]{1,128}$` and not start with `-`; anything else is a
+  `ValueError` and no subprocess runs.
+- Errors name the service only: never the secret, never the subprocess stderr.
+- Secret fields are `SecretStr`; `repr(settings)` never shows a secret.
+- `LLM_OPENROUTER_MODELS` is comma-separated, at most 3 entries; empty falls back to
+  `LLM_PRIMARY_MODEL`.
+- Tests never touch the real keychain or a developer's `.env`.
+
+## Acceptance checks
+1. `test_resolve_calls_security_with_list_argv`: `KeychainResolver` runs
+   `["/usr/bin/security", "find-generic-password", "-s", <service>, "-w"]` with `timeout=5.0` and
+   returns the stripped stdout.
+2. `test_missing_item_raises_without_output`: a non-zero exit (44) raises `SecretNotFoundError`
+   whose message has the service and not stderr text.
+3. `test_rejects_service_names_that_look_like_options`: `"-a"`, `"x y"` and `""` raise
+   `ValueError` and never call `subprocess.run`.
+4. `test_timeout_maps_to_secret_not_found`: a subprocess timeout raises `SecretNotFoundError`.
+5. `test_defaults`: `briefing_at` is 09:00, `briefing_tz` is `Europe/London`, the chain is
+   `["openai/gpt-oss-120b:free", "openai/gpt-4o-mini"]`.
+6. `test_models_csv_parsed_and_capped`: four models raise `ValidationError`.
+7. `test_empty_models_uses_primary`: an empty list gives `[llm_primary_model]`.
+8. `test_keychain_refs_resolved`: `OPENROUTER_API_KEY=keychain:k1` resolves through the resolver.
+9. `test_plain_values_untouched`: values that are not references pass through unchanged.
+10. `test_repr_hides_secrets`: a secret value does not appear in `repr(settings)`.
+
+## Out of scope
+- Writing to the keychain (the human does that), token refresh, startup checks that require
+  `APP_ACCESS_TOKEN` and `SESSION_SECRET` (the app task), the judge-not-in-chain check (eval runner).
+
+## Assumptions
+- macOS only for the keychain resolver; CI and tests use `DictResolver`.
+- Retries are not needed for the local keychain call; the single timeout bounds it.
