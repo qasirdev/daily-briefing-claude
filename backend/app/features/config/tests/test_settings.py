@@ -3,7 +3,7 @@ from datetime import time
 import pytest
 from pydantic import ValidationError
 
-from backend.app.features.config.keychain import DictResolver
+from backend.app.features.config.keychain import DictResolver, SecretNotFoundError
 from backend.app.features.config.settings import Settings, load_settings
 
 
@@ -17,7 +17,7 @@ def test_defaults() -> None:
     s = Settings(_env_file=None)  # type: ignore[call-arg]
     assert s.briefing_at == time(9, 0)
     assert s.briefing_tz == "Europe/London"
-    assert s.models_chain() == ["openai/gpt-oss-120b:free", "openai/gpt-4o-mini"]
+    assert s.models_chain() == ["openai/gpt-oss-120b", "openai/gpt-4o-mini"]
 
 
 def test_models_csv_parsed_and_capped(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -54,3 +54,18 @@ def test_repr_hides_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENROUTER_API_KEY", "keychain:k1")
     s = load_settings(DictResolver({"k1": "sk-test"}), _env_file=None)
     assert "sk-test" not in repr(s)
+
+
+def test_missing_ref_names_the_field(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "keychain:absent")
+    with pytest.raises(SecretNotFoundError) as err:
+        load_settings(DictResolver({"other": "sk-test"}), _env_file=None)
+    assert "openrouter_api_key" in str(err.value)
+    assert "absent" in str(err.value)
+    assert "sk-test" not in str(err.value)
+
+
+def test_plain_str_field_resolved_via_ref(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", "keychain:db")
+    s = load_settings(DictResolver({"db": "postgresql://x"}), _env_file=None)
+    assert s.database_url == "postgresql://x"

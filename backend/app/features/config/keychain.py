@@ -39,7 +39,10 @@ class KeychainResolver:
             raise SecretNotFoundError(f"keychain lookup failed for service {service}") from exc
         if result.returncode != 0:
             raise SecretNotFoundError(f"keychain item not found for service {service}")
-        return result.stdout.strip()
+        secret = result.stdout.strip()
+        if not secret:
+            raise SecretNotFoundError(f"keychain item is empty for service {service}")
+        return secret
 
 
 class DictResolver:

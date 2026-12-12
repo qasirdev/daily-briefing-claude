@@ -27,12 +27,17 @@ never sit in plain text in `.env`, in the repo or in Claude's context.
    `ValueError` and never call `subprocess.run`.
 4. `test_timeout_maps_to_secret_not_found`: a subprocess timeout raises `SecretNotFoundError`.
 5. `test_defaults`: `briefing_at` is 09:00, `briefing_tz` is `Europe/London`, the chain is
-   `["openai/gpt-oss-120b:free", "openai/gpt-4o-mini"]`.
+   `["openai/gpt-oss-120b", "openai/gpt-4o-mini"]`.
 6. `test_models_csv_parsed_and_capped`: four models raise `ValidationError`.
 7. `test_empty_models_uses_primary`: an empty list gives `[llm_primary_model]`.
 8. `test_keychain_refs_resolved`: `OPENROUTER_API_KEY=keychain:k1` resolves through the resolver.
 9. `test_plain_values_untouched`: values that are not references pass through unchanged.
 10. `test_repr_hides_secrets`: a secret value does not appear in `repr(settings)`.
+11. `test_empty_secret_is_not_found`: empty or whitespace-only output raises `SecretNotFoundError`.
+12. `test_missing_ref_names_the_field`: an unresolvable reference raises an error naming the
+    setting field and the service, never a secret.
+13. `test_plain_str_field_resolved_via_ref`: a plain `str` field such as `DATABASE_URL` also
+    resolves a reference.
 
 ## Out of scope
 - Writing to the keychain (the human does that), token refresh, startup checks that require

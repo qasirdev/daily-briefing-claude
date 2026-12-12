@@ -9,6 +9,7 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from backend.app.features.config.keychain import (
     REF_PREFIX,
     KeychainResolver,
+    SecretNotFoundError,
     SecretResolver,
     is_ref,
 )
@@ -24,7 +25,7 @@ class Settings(BaseSettings):
     openrouter_api_key: SecretStr | None = None
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     llm_openrouter_models: Annotated[list[str], NoDecode] = [
-        "openai/gpt-oss-120b:free",
+        "openai/gpt-oss-120b",
         "openai/gpt-4o-mini",
     ]
     llm_openrouter_route: str = "fallback"
@@ -73,10 +74,16 @@ def load_settings(resolver: SecretResolver | None = None, **overrides: Any) -> S
     settings = Settings(**overrides)
     for name in Settings.model_fields:
         value = getattr(settings, name)
-        if isinstance(value, SecretStr):
-            raw = value.get_secret_value()
-            if is_ref(raw):
-                setattr(settings, name, SecretStr(active.resolve(raw[len(REF_PREFIX) :])))
-        elif isinstance(value, str) and is_ref(value):
-            setattr(settings, name, active.resolve(value[len(REF_PREFIX) :]))
+        is_secret = isinstance(value, SecretStr)
+        raw = value.get_secret_value() if isinstance(value, SecretStr) else value
+        if not (isinstance(raw, str) and is_ref(raw)):
+            continue
+        service = raw[len(REF_PREFIX) :]
+        try:
+            resolved = active.resolve(service)
+        except (ValueError, SecretNotFoundError) as exc:
+            raise SecretNotFoundError(
+                f"cannot resolve setting {name} from keychain service {service!r}"
+            ) from exc
+        setattr(settings, name, SecretStr(resolved) if is_secret else resolved)
     return settings

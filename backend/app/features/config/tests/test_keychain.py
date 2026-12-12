@@ -56,6 +56,12 @@ def test_rejects_service_names_that_look_like_options(
     assert calls == []
 
 
+def test_empty_secret_is_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(subprocess, "run", _fake_run([], stdout="  \n"))
+    with pytest.raises(SecretNotFoundError, match="svc"):
+        KeychainResolver().resolve("svc")
+
+
 def test_timeout_maps_to_secret_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
     def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         raise subprocess.TimeoutExpired(argv, 5.0)
