@@ -107,9 +107,11 @@ class Env:
         self, argv: Sequence[str], cwd: Path, timeout: float
     ) -> subprocess.CompletedProcess[str]:
         self.calls.append(list(argv))
-        if "config" in argv and argv[-1].startswith("alias."):
-            exp = self.aliases.get(argv[-1][6:])
-            return cp(1) if exp is None else cp(0, out=exp + "\n")
+        if "--get-regexp" in argv:
+            assert argv[-1] == "^alias\\."
+            if not self.aliases:
+                return cp(1)
+            return cp(0, out="".join(f"alias.{k} {v}\n" for k, v in self.aliases.items()))
         if "config" in argv:
             if self.hooks_path is None:
                 return cp(1)
@@ -270,8 +272,9 @@ def test_unrelated_alias_allowed(tmp_path: Path) -> None:
     assert run("git zzz", env)[0] == 0
 
 
-def test_alias_lookup_error_falls_through() -> None:
-    assert run("git ci", FakeRunner(subprocess.TimeoutExpired("git", 5)))[0] == 0
+@pytest.mark.parametrize("exc", [subprocess.TimeoutExpired("git", 5), OSError("boom")])
+def test_alias_lookup_error_fails_closed(exc: Exception) -> None:
+    assert run("git ci", FakeRunner(exc))[0] == 2
 
 
 def test_builtins_do_not_trigger_lookup(tmp_path: Path) -> None:
@@ -289,9 +292,10 @@ def test_too_many_repositories_blocked(hooks: Path, tmp_path: Path) -> None:
     assert run(ok, Env(str(hooks), tmp_path))[0] == 0
 
 
-def test_too_many_alias_lookups_blocked(tmp_path: Path) -> None:
-    code, _ = run("git a ; git b ; git c ; git d", Env(None, tmp_path))
-    assert code == 2
+def test_many_unknown_subcommands_need_one_alias_lookup(tmp_path: Path) -> None:
+    env = Env(None, tmp_path)
+    assert run("git a ; git b ; git c ; git d ; git a", env)[0] == 0
+    assert len(env.calls) == 1
 
 
 @pytest.mark.parametrize(
@@ -344,3 +348,285 @@ def test_git_timeout_fails_closed() -> None:
 
 def test_git_oserror_fails_closed() -> None:
     assert run("git commit -m x", FakeRunner(OSError("boom")))[0] == 2
+
+
+# --- Fix round 4 -------------------------------------------------------------
+
+CONTINUATIONS = [
+    "git commit -m x \\\n  --no-verify",
+    "git commit \\\n  -n -m x",
+    "git \\\n  commit -n -m x",
+    "git commit -m x \\\r\n  --no-verify",
+]
+
+
+@pytest.mark.parametrize("cmd", CONTINUATIONS)
+def test_backslash_newline_joins_lines(cmd: str, hooks: Path, tmp_path: Path) -> None:
+    code, err = run(cmd, Env(str(hooks), tmp_path))
+    assert code == 2
+    assert "no-verify" in err
+
+
+HEREDOC_MSG = (
+    "git commit -m \"$(cat <<'EOF'\n"
+    "fix(harness): stop git commit --no-verify\n\n"
+    "Doesn't let git commit -n skip the hook.\n"
+    "EOF\n"
+    ')"'
+)
+MESSAGE_FALSE_POSITIVES = [
+    'git commit -m "feat(harness): block git commit --no-verify"',
+    'git commit -m "fix: don\'t let git commit skip the hook"',
+    HEREDOC_MSG,
+    'git commit -m "docs: document git config core.hooksPath setup"',
+    'grep -rn "git config core.hooksPath" .',
+    'git commit -m "chore: set GIT_EDITOR=true in CI"',
+    'echo "git commit -n"',
+    'git commit -m "$(git log -1 --format=%s)"',
+]
+
+
+@pytest.mark.parametrize("cmd", MESSAGE_FALSE_POSITIVES)
+def test_text_arguments_not_rescanned(cmd: str, hooks: Path, tmp_path: Path) -> None:
+    assert run(cmd, Env(str(hooks), tmp_path)) == (0, "")
+
+
+CODE_TOKENS = [
+    'bash -c "git commit -n"',
+    "sh -c 'git commit --no-verify -m x'",
+    '/bin/zsh -lc "git commit -n"',
+    'dash -e -c "cd a && git commit -n"',
+    'eval "git commit -n -m x"',
+    "eval git commit -m x -n",
+    "echo `git commit -n`",
+    'echo "`git commit -n`"',
+    "$(git commit -n)",
+    'x="$(git commit -n -m y)"',
+    'echo "$(/usr/bin/git commit -n)"',
+]
+
+
+@pytest.mark.parametrize("cmd", CODE_TOKENS)
+def test_code_tokens_rescanned(cmd: str, hooks: Path, tmp_path: Path) -> None:
+    code, err = run(cmd, Env(str(hooks), tmp_path))
+    assert code == 2
+    assert "no-verify" in err
+
+
+def test_unparseable_text_argument_allowed(hooks: Path, tmp_path: Path) -> None:
+    cmd = 'git commit -m "fix: git commit can\'t skip it" && echo "won\'t"'
+    assert run(cmd, Env(str(hooks), tmp_path))[0] == 0
+
+
+def test_unparseable_shell_code_blocks(hooks: Path, tmp_path: Path) -> None:
+    code, err = run('bash -c "git commit -m it\'s"', Env(str(hooks), tmp_path))
+    assert code == 2
+    assert "simpler form" in err
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "GIT_CONFIG_PARAMETERS=\"'alias.zz=commit -n'\" git zz -m x",
+        "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.zz GIT_CONFIG_VALUE_0=x git zz",
+        "GIT_CONFIG_GLOBAL=/tmp/x git status",
+        "GIT_DIR=/x git status",
+        "GIT_WORK_TREE=/x git log",
+        "GIT_INDEX_FILE=/x git status",
+        "GIT_OBJECT_DIRECTORY=/x git status",
+        "GIT_EXEC_PATH=/x git zz",
+        "export GIT_CONFIG_PARAMETERS=x; git zz",
+        "GIT_EDITOR=true git commit -m x",
+    ],
+)
+def test_dangerous_git_env_blocked_on_any_git_call(cmd: str, tmp_path: Path) -> None:
+    env = Env(None, tmp_path)
+    code, err = run(cmd, env)
+    assert code == 2
+    assert "GIT_" in err
+    assert env.calls == []
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "GIT_EDITOR=true git rebase --continue",
+        "GIT_PAGER=cat git log -1",
+        "GIT_CONFIG_PARAMETERS=x ls",
+    ],
+)
+def test_harmless_git_env_allowed_without_commit(cmd: str, tmp_path: Path) -> None:
+    assert run(cmd, Env(None, tmp_path))[0] == 0
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "git --config-env=alias.zz=V zz -m x",
+        "git --config-env alias.zz=V zz -m x",
+        "git -c x.y=z zz",
+        "git -c x.y=z lfs pull",
+    ],
+)
+def test_config_on_non_builtin_blocked(cmd: str, tmp_path: Path) -> None:
+    env = Env(None, tmp_path)
+    assert run(cmd, env)[0] == 2
+    assert env.calls == []
+
+
+def test_config_on_builtin_non_commit_allowed(tmp_path: Path) -> None:
+    assert run("git -c color.ui=never status", Env(None, tmp_path))[0] == 0
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "git config --get core.hooksPath",
+        "git config --get-all alias.ci",
+        "git config --get-regexp '^alias\\.'",
+        "git config --list",
+        "git config -l --show-origin",
+        "git config --show-origin core.hooksPath",
+        "git config --show-scope --get core.hooksPath",
+        "git config get core.hooksPath",
+    ],
+)
+def test_read_only_config_allowed(cmd: str, tmp_path: Path) -> None:
+    assert run(cmd, Env(None, tmp_path))[0] == 0
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "git config core.hooksPath /x",
+        "git config --unset core.hooksPath",
+        "git config --add alias.ci 'commit -n'",
+        "git config --global alias.ci 'commit -n'",
+        "git config --show-origin core.hooksPath /x",
+        "git config set alias.ci 'commit -n'",
+        "git config include.path /tmp/evil",
+    ],
+)
+def test_config_writes_blocked(cmd: str, tmp_path: Path) -> None:
+    assert run(cmd, Env(None, tmp_path))[0] == 2
+
+
+def test_setup_hint_only_mentions_make_setup(tmp_path: Path) -> None:
+    _, err = run("git commit -m x", Env(None, tmp_path))
+    assert "make setup" in err
+    assert "git config" not in err
+
+
+def test_chained_alias_resolved(hooks: Path, tmp_path: Path) -> None:
+    env = Env(str(hooks), tmp_path, {"a": "b", "b": "commit -n"})
+    assert run("git a -m x", env)[0] == 2
+    ok = Env(str(hooks), tmp_path, {"a": "b", "b": "commit"})
+    assert run("git a -m x", ok)[0] == 0
+
+
+def test_alias_chain_too_deep_blocked(hooks: Path, tmp_path: Path) -> None:
+    env = Env(str(hooks), tmp_path, {"a": "b", "b": "c", "c": "d", "d": "status"})
+    code, err = run("git a", env)
+    assert code == 2
+    assert "too deep" in err
+    ok = Env(str(hooks), tmp_path, {"a": "b", "b": "c", "c": "status"})
+    assert run("git a", ok)[0] == 0
+
+
+def test_alias_with_global_options_checked(hooks: Path, tmp_path: Path) -> None:
+    env = Env(str(hooks), tmp_path, {"ci": "--no-pager -c core.hooksPath=/x commit"})
+    assert run("git ci -m x", env)[0] == 2
+
+
+@pytest.mark.parametrize(
+    ("alias", "cmd"),
+    [
+        ("!git commit", "git sh -n -m x"),
+        ("!git commit", "git sh --no-verify"),
+        ('!f() { git commit -n "$@"; }; f', "git sh -m x"),
+        ("!sh -c 'git commit -n'", "git sh"),
+        ("!git ci", "git sh"),
+    ],
+)
+def test_shell_alias_body_checked(alias: str, cmd: str, hooks: Path, tmp_path: Path) -> None:
+    env = Env(str(hooks), tmp_path, {"sh": alias, "ci": "commit -n"})
+    assert run(cmd, env)[0] == 2
+
+
+def test_shell_alias_with_clean_commit_allowed(hooks: Path, tmp_path: Path) -> None:
+    env = Env(str(hooks), tmp_path, {"sh": "!git add -A && git commit"})
+    assert run("git sh -m x", env)[0] == 0
+    unset = Env(None, tmp_path, {"sh": "!git commit"})
+    assert run("git sh -m x", unset)[0] == 2
+
+
+def test_shell_alias_env_checked(hooks: Path, tmp_path: Path) -> None:
+    env = Env(str(hooks), tmp_path, {"sh": "!GIT_DIR=/x git commit"})
+    assert run("git sh -m x", env)[0] == 2
+
+
+def test_alias_lookup_unexpected_exit_fails_closed() -> None:
+    assert run("git ci", FakeRunner(cp(128, err="fatal")))[0] == 2
+
+
+def test_alias_case_insensitive(hooks: Path, tmp_path: Path) -> None:
+    env = Env(str(hooks), tmp_path, {"ci": "commit -n"})
+    assert run("git CI -m x", env)[0] == 2
+
+
+def test_multiline_alias_value_checked(hooks: Path, tmp_path: Path) -> None:
+    env = Env(str(hooks), tmp_path, {"sh": "!f() {\n git commit -n\n}; f"})
+    assert run("git sh", env)[0] == 2
+
+
+def test_non_builtin_without_alias_is_not_a_commit(tmp_path: Path) -> None:
+    env = Env(None, tmp_path, {"st": "status"})
+    assert run("git lfs pull && git st", env)[0] == 0
+    assert len(env.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "sub",
+    [
+        "blame", "grep", "cherry-pick", "revert", "am", "annotate", "apply", "archive",
+        "bisect", "bundle", "cat-file", "check-ignore", "cherry", "clean", "count-objects",
+        "describe", "difftool", "for-each-ref", "format-patch", "fsck", "gc", "help",
+        "ls-files", "ls-remote", "ls-tree", "merge-base", "mergetool", "notes", "range-diff",
+        "reflog", "repack", "replace", "rev-list", "shortlog", "show-ref", "sparse-checkout",
+        "submodule", "symbolic-ref", "update-index", "update-ref", "var", "verify-commit",
+        "version", "whatchanged", "worktree", "write-tree",
+    ],
+)  # fmt: skip
+def test_broad_builtins_need_no_lookup(sub: str, tmp_path: Path) -> None:
+    env = Env(None, tmp_path)
+    assert run(f"git {sub} x", env)[0] == 0
+    assert env.calls == []
+
+
+def test_read_only_commands_with_many_subcommands_allowed(tmp_path: Path) -> None:
+    cmd = "git blame a.py; git grep TODO; git cherry-pick abc; git revert def"
+    assert run(cmd, Env(None, tmp_path))[0] == 0
+
+
+@pytest.mark.parametrize("arg", ["--no-veri", "--no-verif", "--no-verify"])
+def test_no_verify_prefixes_blocked(arg: str, hooks: Path, tmp_path: Path) -> None:
+    assert run(f"git commit {arg} -m x", Env(str(hooks), tmp_path))[0] == 2
+
+
+@pytest.mark.parametrize("arg", ["--no-verbose", "--no-ver", "--no-edit"])
+def test_other_no_options_allowed(arg: str, hooks: Path, tmp_path: Path) -> None:
+    assert run(f"git commit {arg} -m x", Env(str(hooks), tmp_path))[0] == 0
+
+
+def test_equivalent_repo_paths_counted_once(hooks: Path, tmp_path: Path) -> None:
+    cmd = "git -C a commit -m x; git -C ./a commit -m y; git -C a/../b commit; git -C c commit"
+    assert run(cmd, Env(str(hooks), tmp_path))[0] == 0
+    cmd4 = cmd + "; git -C d commit"
+    assert run(cmd4, Env(str(hooks), tmp_path))[0] == 2
+
+
+def test_alias_lookup_repos_count_towards_cap(tmp_path: Path) -> None:
+    cmd = "; ".join(f"git -C r{i} zz" for i in range(4))
+    code, err = run(cmd, Env(None, tmp_path))
+    assert code == 2
+    assert "too many repositories" in err
