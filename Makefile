@@ -16,9 +16,7 @@ context:
 	python3 plugins/fde-harness/scripts/check_context_budget.py .
 
 pinned:
-	@if [ -f plugins/fde-harness/scripts/check_pinned_actions.py ]; then \
-		python3 plugins/fde-harness/scripts/check_pinned_actions.py .github/workflows; \
-	fi
+	python3 plugins/fde-harness/scripts/check_pinned_actions.py .github/workflows
 
 claude:
 	claude --plugin-dir plugins/fde-harness --permission-mode auto
