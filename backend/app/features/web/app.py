@@ -35,7 +35,8 @@ templates = Jinja2Templates(env=Environment(loader=ChoiceLoader(_loaders), autoe
 
 def add_template_dir(path: Path) -> None:
     """Append a feature's template directory to the shared search path."""
-    _loaders.append(FileSystemLoader(path))
+    if not any(path == Path(*loader.searchpath) for loader in _loaders):
+        _loaders.append(FileSystemLoader(path))
 
 
 async def get_session(request: Request) -> AsyncIterator[AsyncSession]:
@@ -68,6 +69,11 @@ def create_app(
         max_age=SESSION_MAX_AGE_S,
     )
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
+    from backend.app.features.tasks.routes import router as tasks_router  # circular otherwise
+
+    add_template_dir(WEB_DIR.parent / "tasks" / "templates")
+    # Not include_router: the route-walk test needs plain APIRoute entries on the app.
+    app.router.routes.extend(tasks_router.routes)
     app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
 
     @app.exception_handler(NotAuthenticated)
