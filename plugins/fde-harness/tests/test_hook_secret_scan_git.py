@@ -83,3 +83,31 @@ def test_real_aliases_resolved(repo: Path) -> None:
 def test_read_only_config_allowed(repo: Path) -> None:
     assert guard("git config --get core.hooksPath", repo)[0] == 0
     assert guard("git config core.hooksPath /tmp", repo)[0] == 2
+
+
+@pytest.mark.parametrize(
+    ("alias", "cmd", "code"),
+    [
+        ('!f() { git commit "$@"; }; f', "git fn --no-verify -m x", 2),
+        ('!f() { git commit "$@"; }; f', "git fn -n -m x", 2),
+        ('!f() { git commit "$@"; }; f', "git fn -m x", 0),
+        ("!sh -c 'git commit \"$@\"' -", "git fn -m x -n", 2),
+        ("!sh -c 'git commit \"$@\"' -", "git fn -m x", 0),
+    ],
+)
+def test_forwarding_shell_aliases(alias: str, cmd: str, code: int, repo: Path) -> None:
+    git(repo, "config", "alias.fn", alias)
+    assert guard(cmd, repo)[0] == code
+
+
+@pytest.mark.parametrize(
+    ("cmd", "code"),
+    [
+        ('git commit -m "$(cat <<\'EOF\'\ndocs: "Don\'t skip hooks" section\nEOF\n)"', 0),
+        ('echo "x $(git commit -n)"', 2),
+        ('echo "git commit -n -m x" | sh', 2),
+        ("git commit -m x 2>&1 --no-verify", 2),
+    ],
+)
+def test_round5_real_git(cmd: str, code: int, repo: Path) -> None:
+    assert guard(cmd, repo)[0] == code

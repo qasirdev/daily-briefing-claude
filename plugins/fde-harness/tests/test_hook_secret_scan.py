@@ -108,10 +108,10 @@ class Env:
     ) -> subprocess.CompletedProcess[str]:
         self.calls.append(list(argv))
         if "--get-regexp" in argv:
-            assert argv[-1] == "^alias\\."
+            assert argv[-3:] == ["-z", "--get-regexp", "^alias\\."]
             if not self.aliases:
                 return cp(1)
-            return cp(0, out="".join(f"alias.{k} {v}\n" for k, v in self.aliases.items()))
+            return cp(0, out="".join(f"alias.{k}\n{v}\0" for k, v in self.aliases.items()))
         if "config" in argv:
             if self.hooks_path is None:
                 return cp(1)
@@ -630,3 +630,149 @@ def test_alias_lookup_repos_count_towards_cap(tmp_path: Path) -> None:
     code, err = run(cmd, Env(None, tmp_path))
     assert code == 2
     assert "too many repositories" in err
+
+
+# --- Fix round 5 -------------------------------------------------------------
+
+FN_ALIAS = '!f() { git commit "$@"; }; f'
+SH2_ALIAS = "!sh -c 'git commit \"$@\"' -"
+
+
+@pytest.mark.parametrize(
+    ("alias", "cmd", "code"),
+    [
+        (FN_ALIAS, "git fwd --no-verify -m x", 2),
+        (FN_ALIAS, "git fwd -n -m x", 2),
+        (FN_ALIAS, "git fwd -m x", 0),
+        (SH2_ALIAS, "git fwd -m x -n", 2),
+        (SH2_ALIAS, "git fwd -m x", 0),
+        ("!git commit $1 -m x", "git fwd -n", 2),
+        ('!f() { git ci "$@"; }; f', "git fwd -n", 2),
+    ],
+)
+def test_forwarding_shell_alias_checks_call_args(
+    alias: str, cmd: str, code: int, hooks: Path, tmp_path: Path
+) -> None:
+    env = Env(str(hooks), tmp_path, {"fwd": alias, "ci": "commit"})
+    assert run(cmd, env)[0] == code
+
+
+def claude_heredoc(prefix: str, message: str) -> str:
+    return f"{prefix} \"$(cat <<'EOF'\n{message}\nEOF\n)\""
+
+
+HEREDOC_MESSAGES = [
+    'docs: "Don\'t skip hooks" section',
+    'fix: block "use git commit -n here" patterns',
+    'docs: mention "export GIT_DIR=x" and git',
+    "msg",
+]
+
+
+@pytest.mark.parametrize("message", HEREDOC_MESSAGES)
+def test_quoted_heredoc_commit_message_allowed(message: str, hooks: Path, tmp_path: Path) -> None:
+    cmd = claude_heredoc("git commit -m", message)
+    assert run(cmd, Env(str(hooks), tmp_path)) == (0, "")
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        claude_heredoc("gh pr create --title t --body", 'Run "git commit -n" never.\nDon\'t.'),
+        "git commit -F - <<'EOF'\nDon't \"skip\" git commit -n\nEOF",
+        'git commit -F - <<"EOF"\nwon\'t $(git commit -n)\nEOF',
+        "git commit -F - <<-'EOF'\n\tgit commit --no-verify\n\tEOF\necho done",
+        "git commit -F - <<\\EOF\nit's git commit -n\nEOF",
+    ],
+)
+def test_quoted_heredoc_bodies_are_data(cmd: str, hooks: Path, tmp_path: Path) -> None:
+    assert run(cmd, Env(str(hooks), tmp_path)) == (0, "")
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cat <<EOF\n$(git commit -n -m x)\nEOF",
+        "cat <<'EOF' && git commit -n -m x\nbody\nEOF",
+        "sh <<'EOF'\ngit commit -n -m x\nEOF",
+        "cat <<'A' <<'B'\nx\nA\ny\nB\ngit commit -n",
+    ],
+)
+def test_heredoc_edges_still_blocked(cmd: str, hooks: Path, tmp_path: Path) -> None:
+    assert run(cmd, Env(str(hooks), tmp_path))[0] == 2
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        'echo "x $(git commit -n)"',
+        'out="$(cd . && git commit -n -m x)"',
+        'echo "a `git commit -n` b"',
+        'echo "$(echo $(git commit -n))"',
+        "echo 'x $(git commit --no-verify)'",
+        'echo "git commit -n -m x" | sh',
+        'echo "git commit -n -m x" |& bash',
+        'printf %s "git commit -n" | xargs -I{} sh -c {}',
+        'sh <<< "git commit -n -m x"',
+    ],
+)
+def test_substitutions_and_interpreter_pipes_blocked(cmd: str, hooks: Path, tmp_path: Path) -> None:
+    assert run(cmd, Env(str(hooks), tmp_path))[0] == 2
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "echo hello | python3 -c 'print(1)'",
+        "git log --oneline | head -5",
+        'git commit -m "docs: run \\`git commit -n\\` never"',
+        'git commit -m "$(git log -1 --format=%s)"',
+        'echo "it\'s $(date)"',
+        "git status || sh -c 'echo commit'",
+    ],
+)
+def test_substitution_and_pipe_non_bypasses_allowed(cmd: str, hooks: Path, tmp_path: Path) -> None:
+    assert run(cmd, Env(str(hooks), tmp_path))[0] == 0
+
+
+def test_alias_values_read_nul_separated(hooks: Path, tmp_path: Path) -> None:
+    env = Env(str(hooks), tmp_path, {"sh": "!f() {\nalias.zz status\n git commit -n\n}; f"})
+    assert run("git sh", env)[0] == 2
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "git config --remove-section alias",
+        "git config --rename-section alias other",
+        "git config --rename-section other ALIAS",
+        "git config --global --remove-section core",
+        "git config rename-section include x",
+        'git config remove-section includeIf."gitdir:/x"',
+        'git config --remove-section "core"',
+    ],
+)
+def test_config_section_rename_remove_blocked(cmd: str, tmp_path: Path) -> None:
+    assert run(cmd, Env(None, tmp_path))[0] == 2
+
+
+def test_config_section_rename_remove_other_allowed(tmp_path: Path) -> None:
+    assert run("git config --remove-section color", Env(None, tmp_path))[0] == 0
+    assert run("git config rename-section color hue", Env(None, tmp_path))[0] == 0
+
+
+@pytest.mark.parametrize(
+    ("cmd", "code"),
+    [
+        ("git commit -m x 2>&1 --no-verify", 2),
+        ("git commit -m x > /tmp/out -n", 2),
+        ("git commit -m x &> /tmp/out --no-verify", 2),
+        ("git commit -m x 2>/dev/null >>log -n", 2),
+        ("git commit -m x 2>&1 | tail -3", 0),
+        ("git commit -m x > /tmp/out; ls -n", 0),
+    ],
+)
+def test_redirections_do_not_end_commit_args(
+    cmd: str, code: int, hooks: Path, tmp_path: Path
+) -> None:
+    assert run(cmd, Env(str(hooks), tmp_path))[0] == code

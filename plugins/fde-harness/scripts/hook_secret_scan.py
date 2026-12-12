@@ -16,7 +16,7 @@ import re
 import shlex
 import subprocess
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TextIO
 
@@ -33,6 +33,9 @@ VALUE_OPTIONS = {"-c", "--git-dir", "--work-tree", "--namespace", "--config-env"
 PUNCTUATION = ";\n()<>|&`"
 CONTROL_CHARS = set(PUNCTUATION)
 SHELLS = {"sh", "bash", "zsh", "dash"}
+INTERPRETERS = {*SHELLS, "ksh", "fish", "busybox", "python", "python3", "perl", "node", "xargs"}
+WRAPPERS = {"sudo", "env", "command", "exec", "nohup", "time"}
+REDIRECT_CHARS = set("<>&|")
 SHELL_VALUE_OPTIONS = {"-o", "+o", "-O", "+O"}
 BUILTINS = {
     "add", "am", "annotate", "apply", "archive", "bisect", "blame", "branch", "bundle",
@@ -61,9 +64,16 @@ ENV_DANGER = re.compile(
     r"^(GIT_CONFIG[A-Z_]*|GIT_(DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|EXEC_PATH))="
 )
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-ALIAS_LINE = re.compile(r"^alias\.(\S+)(?: (.*))?$")
+HEREDOC_OP = re.compile(
+    r"(?<!<)<<(?!<)(?P<dash>-?)[ \t]*(?:(['\"])(?P<q>[^'\"\n]+)\2|\\(?P<e>[A-Za-z_]\w*))"
+)
+HEREDOC_PLACEHOLDER = "<<< __HEREDOC__"
+FORWARDS_ARGS = re.compile(r"\$(?:[@*1-9]|\{[@*1-9]\})")
+SECTION_OPS = {"--rename-section", "--remove-section", "rename-section", "remove-section"}
+PROTECTED_SECTIONS = {"alias", "include", "includeif", "core"}
 SHORT_CLUSTER = re.compile(r"^-[A-Za-z]+$")
 SETUP_HINT = "Run `make setup`."
+INTERP_FED = "piping code into an interpreter is not allowed with git commit."
 UNPARSEABLE = "could not parse git command; run it in a simpler form."
 
 
@@ -85,11 +95,13 @@ class Parsed:
     calls: list[GitCall] = field(default_factory=list)
     env_git: bool = False
     env_danger: bool = False
+    interp_fed: bool = False
 
     def merge(self, other: Parsed) -> None:
         self.calls.extend(other.calls)
         self.env_git = self.env_git or other.env_git
         self.env_danger = self.env_danger or other.env_danger
+        self.interp_fed = self.interp_fed or other.interp_fed
 
 
 def _is_control(tok: str) -> bool:
@@ -114,13 +126,52 @@ def _fallback(command: str) -> bool:
     return bool(FALLBACK_GIT.search(command) and FALLBACK_COMMIT.search(command))
 
 
+def _strip_heredocs(command: str) -> str:
+    """Replace quoted-delimiter heredoc bodies (pure data) with a here-string placeholder.
+
+    The rest of the operator's line is kept (it is still code); the operator becomes
+    `<<< __HEREDOC__` so a heredoc fed to an interpreter is still seen as fed input.
+    """
+    pos = 0
+    while m := HEREDOC_OP.search(command, pos):
+        delim = m.group("q") or m.group("e")
+        eol = command.find("\n", m.end())
+        if eol < 0:
+            break
+        body_start = eol + 1
+        end = -1
+        cursor = body_start
+        while cursor <= len(command):
+            nl = command.find("\n", cursor)
+            line_end = len(command) if nl < 0 else nl
+            line = command[cursor:line_end]
+            if (line.lstrip("\t") if m.group("dash") else line) == delim:
+                end = line_end
+                break
+            if nl < 0:
+                break
+            cursor = nl + 1
+        if end < 0:
+            pos = m.end()
+            continue
+        head = command[: m.start()] + HEREDOC_PLACEHOLDER + command[m.end() : eol]
+        command = head + command[end:]
+        pos = len(command[: m.start()]) + len(HEREDOC_PLACEHOLDER)
+    return command
+
+
 def _tokens(command: str) -> list[str]:
+    command = _strip_heredocs(command)
     command = command.replace("\\\r\n", " ").replace("\\\n", " ")
     lex = shlex.shlex(command, posix=True, punctuation_chars=PUNCTUATION)
     lex.whitespace_split = True
     lex.whitespace = " \t\r"
     lex.commenters = ""
     return list(lex)
+
+
+def _is_redirect(tok: str) -> bool:
+    return bool(tok) and set(tok) <= REDIRECT_CHARS and ("<" in tok or ">" in tok)
 
 
 def _shell_code_index(tokens: list[str], i: int) -> int | None:
@@ -138,13 +189,34 @@ def _shell_code_index(tokens: list[str], i: int) -> int | None:
     return j if saw_c and j < len(tokens) else None
 
 
-def _is_git_substitution(tok: str) -> bool:
-    """`$(git ...)` or a backtick git substitution, optionally as a `NAME=` value."""
-    tok = ASSIGNMENT.sub("", tok, count=1)
-    if not tok.startswith(("$(", "`")):
-        return False
-    words = _strip_subst(tok).split()
-    return bool(words) and os.path.basename(words[0]) == "git"
+def _substitutions(tok: str) -> list[str]:
+    """Bodies of every `$(...)` (balanced) and backtick substitution anywhere in a token."""
+    bodies: list[str] = []
+    i, n = 0, len(tok)
+    while i < n:
+        if tok[i] == "\\":
+            i += 2
+        elif tok.startswith("$(", i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if tok[j] == "\\":
+                    j += 1
+                elif tok[j] == "(":
+                    depth += 1
+                elif tok[j] == ")":
+                    depth -= 1
+                j += 1
+            bodies.append(tok[i + 2 : j - 1 if depth == 0 else n])
+            i = j
+        elif tok[i] == "`":
+            j = i + 1
+            while j < n and tok[j] != "`":
+                j += 2 if tok[j] == "\\" else 1
+            bodies.append(tok[i + 1 : min(j, n)])
+            i = j + 1
+        else:
+            i += 1
+    return bodies
 
 
 def _git_call(tokens: list[str], i: int, cds: tuple[str, ...], stop: bool = True) -> GitCall:
@@ -169,11 +241,25 @@ def _git_call(tokens: list[str], i: int, cds: tuple[str, ...], stop: bool = True
     if j < len(tokens) and not (stop and _is_control(tokens[j])):
         sub = tokens[j]
     args: list[str] = []
-    for t in tokens[j + 1 :]:
+    k = j + 1
+    while k < len(tokens):
+        t = tokens[k]
+        if stop and _is_redirect(t):
+            k += 2  # a redirection and its target do not end the arguments
+            continue
         if stop and _is_control(t):
             break
         args.append(t)
+        k += 1
     return GitCall(sub, tuple(c_paths), cds, tuple(options), tuple(args))
+
+
+def _nested(out: Parsed, code: str, cds: tuple[str, ...], depth: int) -> None:
+    try:
+        out.merge(_parse(code, cds, depth + 1))
+    except ValueError:
+        if _fallback(code):
+            raise
 
 
 def _parse(command: str, cds: tuple[str, ...] = (), depth: int = 0) -> Parsed:
@@ -184,30 +270,44 @@ def _parse(command: str, cds: tuple[str, ...] = (), depth: int = 0) -> Parsed:
         return Parsed()
     tokens = _tokens(command)
     out = Parsed()
+    first: str | None = None  # command word of the current simple command
+    piped = False
+    target = False
     i = 0
     while i < len(tokens):
         tok = tokens[i]
+        if _is_redirect(tok):
+            if tok == "<<<" and first is not None and _base(first) in INTERPRETERS:
+                out.interp_fed = True
+            target = True
+            i += 1
+            continue
+        if _is_control(tok):
+            piped = tok in {"|", "|&"}
+            first, target = None, False
+            i += 1
+            continue
+        if target:
+            target = False
+        elif first is None and not ASSIGNMENT.match(tok) and _base(tok) not in WRAPPERS:
+            first = tok
+            if piped and _base(tok) in INTERPRETERS:
+                out.interp_fed = True
+        for body in _substitutions(tok):
+            _nested(out, body, cds, depth)
         base = _base(tok)
-        code: str | None = None
-        nxt = i + 1
         if base in SHELLS:
             j = _shell_code_index(tokens, i)
             if j is not None:
-                code, nxt = tokens[j], j + 1
+                _nested(out, tokens[j], cds, depth)
+                i = j + 1
+                continue
         elif base == "eval":
             k = i + 1
             while k < len(tokens) and not _is_control(tokens[k]):
                 k += 1
-            code, nxt = " ".join(tokens[i + 1 : k]), k
-        elif _is_git_substitution(tok):
-            code = ASSIGNMENT.sub("", tok, count=1)
-        if code is not None:
-            try:
-                out.merge(_parse(code, cds, depth + 1))
-            except ValueError:
-                if _fallback(code):
-                    raise
-            i = nxt
+            _nested(out, " ".join(tokens[i + 1 : k]), cds, depth)
+            i = k
             continue
         if ENV_GIT.match(tok):
             out.env_git = True
@@ -265,6 +365,10 @@ def _touches_hooks_or_alias(call: GitCall) -> bool:
     keys = [o.lower().removeprefix("--config-env=") for o in call.options]
     if call.subcommand == "config" and not _config_read_only(call.args):
         keys += [a.lower() for a in call.args]
+        if SECTION_OPS & set(call.args):
+            names = [re.split(r'[."]', a.lower(), maxsplit=1)[0] for a in call.args]
+            if PROTECTED_SECTIONS & set(names):
+                return True
     return any(k.startswith(PROTECTED_KEYS) for k in keys)
 
 
@@ -278,7 +382,9 @@ def _repo_dir(call: GitCall, cwd: Path) -> Path:
 def _load_aliases(repo: Path, runner: Runner) -> dict[str, str]:
     try:
         res = runner(
-            ["git", "-C", str(repo), "config", "--get-regexp", r"^alias\."], repo, GIT_TIMEOUT_S
+            ["git", "-C", str(repo), "config", "-z", "--get-regexp", r"^alias\."],
+            repo,
+            GIT_TIMEOUT_S,
         )
     except subprocess.TimeoutExpired as exc:
         raise Blocked("timed out reading git aliases.") from exc
@@ -289,14 +395,10 @@ def _load_aliases(repo: Path, runner: Runner) -> dict[str, str]:
     if res.returncode != 0:
         raise Blocked(f"could not read git aliases in {repo}.")
     aliases: dict[str, str] = {}
-    last: str | None = None
-    for line in res.stdout.splitlines():
-        m = ALIAS_LINE.match(line)
-        if m:
-            last = m.group(1).lower()
-            aliases[last] = m.group(2) or ""
-        elif last is not None:
-            aliases[last] += "\n" + line
+    for record in res.stdout.split("\0"):
+        key, _, value = record.partition("\n")
+        if key.lower().startswith("alias."):
+            aliases[key[len("alias.") :].lower()] = value
     return aliases
 
 
@@ -305,11 +407,17 @@ def _expand_alias(call: GitCall, exp: str) -> Parsed:
     if exp.startswith("!"):
         body = " ".join([exp[1:], *(shlex.quote(a) for a in call.args)])
         try:
-            return _parse(body, (*call.cd_paths, *call.c_paths))
+            inner = _parse(body, (*call.cd_paths, *call.c_paths))
         except ValueError as exc:
             if _fallback(body):
                 raise Blocked(UNPARSEABLE) from exc
             return Parsed()
+        if inner.interp_fed and _fallback(body):
+            raise Blocked(INTERP_FED)
+        if FORWARDS_ARGS.search(exp):
+            # "$@" / $1 hand the call's own args to the git calls inside the body.
+            inner.calls = [replace(c, args=(*c.args, *call.args)) for c in inner.calls]
+        return inner
     try:
         words = shlex.split(exp)
     except ValueError as exc:
@@ -350,6 +458,8 @@ def _check(command: str, cwd: Path, runner: Runner) -> None:
         if _fallback(command):
             raise Blocked(UNPARSEABLE) from exc
         return
+    if parsed.interp_fed and _fallback(command):
+        raise Blocked(INTERP_FED)
     env_msg = "GIT_CONFIG*/GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE/GIT_OBJECT_DIRECTORY/GIT_EXEC_PATH"
     if parsed.env_danger and parsed.calls:
         raise Blocked(f"{env_msg} assignments with git are not allowed.")
