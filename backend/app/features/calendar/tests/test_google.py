@@ -1,6 +1,7 @@
 """Acceptance checks for spec 006 (Google read-only calendar source)."""
 
 import functools
+import logging
 from collections.abc import Callable
 from datetime import date
 from typing import Any
@@ -180,3 +181,46 @@ async def test_time_window_is_local_day() -> None:
     params = h.event_requests[0].url.params
     assert params["timeMin"] == "2027-03-28T00:00:00+00:00"
     assert params["timeMax"] == "2027-03-29T00:00:00+01:00"
+
+
+async def test_owned_client_closed_supplied_client_not() -> None:
+    async with GoogleCalendarSource("cid", SecretStr("s"), SecretStr("r"), "primary") as owned:
+        client = owned._http
+        assert not client.is_closed
+    assert client.is_closed
+
+    supplied = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: _ok([])))
+    src = GoogleCalendarSource("cid", SecretStr("s"), SecretStr("r"), "primary", http=supplied)
+    await src.aclose()
+    assert not supplied.is_closed
+    await supplied.aclose()
+
+
+async def test_timeout_applied() -> None:
+    seen: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(dict(request.extensions["timeout"]))
+        return _ok([]) if request.url.host != "oauth2.googleapis.com" else _token()
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    src = GoogleCalendarSource(
+        "cid", SecretStr("s"), SecretStr("r"), "primary", http=http, timeout_s=3.5
+    )
+    await src.events_for_day(DAY, LONDON)
+    assert len(seen) == 2  # token call and events call
+    assert all(t == {"connect": 3.5, "read": 3.5, "write": 3.5, "pool": 3.5} for t in seen)
+
+
+async def test_page_cap_logs_counts_only(caplog: pytest.LogCaptureFixture) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        n = int(request.url.params.get("pageToken", "0"))
+        item = _timed(f"e{n}", "2027-03-01T09:00:00Z", "2027-03-01T10:00:00Z", "Secret title")
+        return _ok([item], next_token=str(n + 1))
+
+    with caplog.at_level(logging.WARNING, logger="backend.app.features.calendar.google"):
+        await Harness(handler).source().events_for_day(DAY, LONDON)
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    msg = warnings[0].getMessage()
+    assert "5" in msg and "Secret title" not in msg and "Notes" not in msg

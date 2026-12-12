@@ -27,6 +27,13 @@ The briefing agent reads the owner's calendar events for one local day, as its s
 10. `test_load_demo_fixture`: the demo fixture loads four events, including an all-day one.
 11. `test_fixture_filters_by_day`: only events overlapping the requested local day are returned, sorted by start.
 12. `test_auth_cli_requests_only_readonly_scope`: the auth flow is built with `[READONLY_SCOPE]` only, and nothing is written to disk.
+13. `test_owned_client_closed_supplied_client_not`: `aclose()` / `async with` closes an HTTP client the source created, never one passed in.
+14. `test_timeout_applied`: the configured `timeout_s` reaches the token and events calls.
+15. `test_page_cap_logs_counts_only`: hitting the 5-page cap logs one warning with counts and no event text.
+16. `test_fixture_requires_offsets`: a fixture time without a UTC offset raises `ValueError` naming the event id.
+17. `test_auth_cli_fails_without_refresh_token`: no refresh token prints an error to stderr and exits non-zero.
+
+(Check 12 also asserts `prompt="consent"` and `access_type="offline"`.)
 
 ## Out of scope
 - Writing, creating or deleting events; multiple calendars; incremental sync; screening of event text (a later task).

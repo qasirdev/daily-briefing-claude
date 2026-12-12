@@ -10,8 +10,14 @@ import yaml
 from backend.app.features.calendar.source import CalendarEvent
 
 
-def _dt(value: Any) -> datetime:
-    return value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+def _dt(value: Any, event_id: str, field: str) -> datetime:
+    try:
+        parsed = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+    except ValueError:
+        raise ValueError(f"fixture event {event_id!r}: {field} is not an ISO 8601 time") from None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError(f"fixture event {event_id!r}: {field} needs a UTC offset")
+    return parsed
 
 
 class FixtureCalendarSource:
@@ -31,8 +37,8 @@ def load_fixture(path: str | Path) -> FixtureCalendarSource:
         CalendarEvent(
             id=str(item["id"]),
             title=str(item.get("title") or ""),
-            start=_dt(item["start"]),
-            end=_dt(item["end"]),
+            start=_dt(item["start"], str(item["id"]), "start"),
+            end=_dt(item["end"], str(item["id"]), "end"),
             all_day=bool(item.get("all_day", False)),
             location=item.get("location"),
             description=item.get("description"),

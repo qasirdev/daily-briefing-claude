@@ -1,5 +1,7 @@
 """One-off Google consent flow. Requests only the read-only scope; writes nothing to disk."""
 
+import sys
+
 from google_auth_oauthlib.flow import InstalledAppFlow  # type: ignore[import-untyped]
 
 from backend.app.features.calendar.google import READONLY_SCOPE
@@ -16,7 +18,16 @@ def run_google_auth(client_id: str, client_secret: str) -> None:
         }
     }
     flow = InstalledAppFlow.from_client_config(config, scopes=[READONLY_SCOPE])
-    creds = flow.run_local_server(port=0, open_browser=True)
+    creds = flow.run_local_server(
+        port=0, open_browser=True, prompt="consent", access_type="offline"
+    )
+    if not creds.refresh_token:
+        print(
+            "Google returned no refresh token. Revoke this app's access in your Google "
+            "account and run the helper again.",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
     print("Refresh token (shown once):")
     print(creds.refresh_token)
     print("Store it with:")

@@ -1,8 +1,10 @@
 """Read-only Google Calendar source. Least privilege: one scope, checked on every token."""
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from datetime import date, datetime, time, timedelta
+from types import TracebackType
 from typing import Any
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -15,6 +17,8 @@ from backend.app.features.calendar.source import (
     CalendarEvent,
     CalendarScopeError,
 )
+
+logger = logging.getLogger(__name__)
 
 READONLY_SCOPE = "https://www.googleapis.com/auth/calendar.events.readonly"
 TOKEN_URL = "https://oauth2.googleapis.com/token"  # noqa: S105
@@ -43,11 +47,28 @@ class GoogleCalendarSource:
         self._client_secret = client_secret
         self._refresh_token = refresh_token
         self._calendar_id = calendar_id
+        self._owns_http = http is None
         self._http = http or httpx.AsyncClient()
         self._timeout_s = timeout_s
         self._max_retries = max_retries
         self._sleep = sleep
         self._access_token: str | None = None
+
+    async def aclose(self) -> None:
+        """Close the HTTP client only if this source created it."""
+        if self._owns_http:
+            await self._http.aclose()
+
+    async def __aenter__(self) -> "GoogleCalendarSource":
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        await self.aclose()
 
     async def _send(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
         """Send with timeout and bounded retries; errors carry the status only."""
@@ -107,7 +128,7 @@ class GoogleCalendarSource:
         }
         url = EVENTS_URL.format(calendar_id=quote(self._calendar_id, safe=""))
         events: list[CalendarEvent] = []
-        for _ in range(MAX_PAGES):
+        for page in range(MAX_PAGES):
             resp = await self._send(
                 "GET", url, params=params, headers={"Authorization": f"Bearer {token}"}
             )
@@ -118,6 +139,13 @@ class GoogleCalendarSource:
                 raise CalendarError("Google events response was malformed") from None
             next_page = body.get("nextPageToken")
             if not next_page:
+                break
+            if page == MAX_PAGES - 1:
+                logger.warning(
+                    "calendar page cap reached: fetched %d pages, %d events; more pages ignored",
+                    MAX_PAGES,
+                    len(events),
+                )
                 break
             params["pageToken"] = str(next_page)
         return sorted(events, key=lambda e: e.start)
