@@ -22,7 +22,7 @@
 - Dependencies locked (`uv.lock` committed); `uv sync --locked` in CI.
 - One PR does one thing. Phase 0 ships as 4 PRs (see "PR grouping" at the end).
 - Pushing branches, opening PRs and setting repo secrets are outward-facing: **ask the user before each.**
-- Commit messages end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+- Commits are authored by qasirdev only: **no AI attribution trailers** in commits and no AI attribution in PR descriptions (user instruction, 2026-12-12).
 
 ## Review Focus
 
