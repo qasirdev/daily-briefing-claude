@@ -89,15 +89,13 @@ class LoggingResolver(DictResolver):
 
 def test_resolve_subset_looks_up_only_requested_services() -> None:
     resolver = LoggingResolver({"svc-secret": "s3cret"})
-    s = load_settings(
-        resolver,
-        resolve=["google_client_secret"],
-        _env_file=None,
-        google_client_secret="keychain:svc-secret",
-        google_refresh_token="keychain:svc-refresh",
-        openrouter_api_key="keychain:svc-or",
-        app_access_token="keychain:svc-app",
-    )
+    refs = {
+        "google_client_secret": "keychain:svc-secret",
+        "google_refresh_token": "keychain:svc-refresh",
+        "openrouter_api_key": "keychain:svc-or",
+        "app_access_token": "keychain:svc-app",
+    }
+    s = load_settings(resolver, resolve=["google_client_secret"], _env_file=None, **refs)
     assert resolver.calls == ["svc-secret"]
     assert s.google_client_secret is not None
     assert s.google_client_secret.get_secret_value() == "s3cret"
@@ -109,11 +107,7 @@ def test_resolve_subset_looks_up_only_requested_services() -> None:
 
 def test_resolve_none_resolves_everything() -> None:
     resolver = LoggingResolver({"a": "1", "b": "2"})
-    s = load_settings(
-        resolver,
-        _env_file=None,
-        google_client_secret="keychain:a",
-        google_refresh_token="keychain:b",
-    )
+    refs = {"google_client_secret": "keychain:a", "google_refresh_token": "keychain:b"}
+    s = load_settings(resolver, _env_file=None, **refs)
     assert sorted(resolver.calls) == ["a", "b"]
     assert s.google_refresh_token is not None

@@ -355,15 +355,12 @@ def test_google_auth_resolves_only_google_client_secrets(monkeypatch: pytest.Mon
     resolver = Logging({"svc-client-secret": "cs"})
 
     def fake_load(**kw: Any) -> Any:
-        return real_load(
-            resolver,
-            _env_file=None,
-            google_client_id="cid",
-            google_client_secret="keychain:svc-client-secret",
-            google_refresh_token="keychain:not-yet-created",
-            openrouter_api_key="keychain:svc-or",
-            **kw,
-        )
+        refs = {
+            "google_client_secret": "keychain:svc-client-secret",
+            "google_refresh_token": "keychain:not-yet-created",
+            "openrouter_api_key": "keychain:svc-or",
+        }
+        return real_load(resolver, _env_file=None, google_client_id="cid", **refs, **kw)
 
     flow: list[tuple[str, str]] = []
     monkeypatch.setattr(cli, "load_settings", fake_load)
