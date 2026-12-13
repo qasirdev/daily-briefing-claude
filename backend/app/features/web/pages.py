@@ -5,13 +5,13 @@ from datetime import date, datetime
 from typing import Annotated, Protocol
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi import APIRouter, Depends, Form, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from backend.app.features.briefing.store import BriefingView
+from backend.app.features.briefing.store import BriefingView, ReviewAction, ReviewOutcome
 from backend.app.features.runs.repo import RunView
 from backend.app.features.web.app import templates
-from backend.app.features.web.auth import require_user
+from backend.app.features.web.auth import require_user, same_origin
 
 router = APIRouter(dependencies=[Depends(require_user)])
 
@@ -20,6 +20,12 @@ class BriefingReader(Protocol):
     async def latest_for(self, day: date) -> BriefingView | None: ...
 
     async def latest(self) -> BriefingView | None: ...
+
+
+class BriefingReviewer(Protocol):
+    async def review(
+        self, briefing_id: uuid.UUID, run_id: uuid.UUID, action: ReviewAction
+    ) -> ReviewOutcome: ...
 
 
 class RunReader(Protocol):
@@ -33,6 +39,13 @@ def get_briefing_store(request: Request) -> BriefingReader:
     return store
 
 
+def get_briefing_reviewer(request: Request) -> BriefingReviewer:
+    store: BriefingReviewer | None = request.app.state.briefing_store
+    if store is None:
+        raise RuntimeError("App was built without a database sessionmaker")
+    return store
+
+
 def get_run_store(request: Request) -> RunReader:
     store: RunReader | None = request.app.state.run_store
     if store is None:
@@ -40,19 +53,74 @@ def get_run_store(request: Request) -> RunReader:
     return store
 
 
+def _held_codes(run: RunView | None) -> list[str]:
+    """Reason codes from the run's latest `decide` step (codes only, never model text)."""
+    if run is None:
+        return []
+    decides = [step for step in run.steps if step.name == "decide"]
+    if not decides:
+        return []
+    return [code for code in str(decides[-1].detail.get("codes", "")).split(",") if code]
+
+
 @router.get("/", response_class=HTMLResponse)
 async def briefing_page(
-    request: Request, store: Annotated[BriefingReader, Depends(get_briefing_store)]
+    request: Request,
+    store: Annotated[BriefingReader, Depends(get_briefing_store)],
+    runs: Annotated[RunReader, Depends(get_run_store)],
 ) -> Response:
     today = datetime.now(ZoneInfo(request.app.state.briefing_tz)).date()
     view = await store.latest_for(today)
     older = False
-    if view is not None and view.status == "discarded":
-        view = None  # a discarded briefing is not shown; fall back to the latest published
     if view is None:
         view = await store.latest()
         older = view is not None
-    return templates.TemplateResponse(request, "briefing.html", {"view": view, "older": older})
+    codes = (
+        _held_codes(await runs.get_run(view.run_id))
+        if view and view.status == "needs_review"
+        else []
+    )
+    return templates.TemplateResponse(
+        request, "briefing.html", {"view": view, "older": older, "codes": codes}
+    )
+
+
+@router.post("/briefings/{briefing_id}/review", dependencies=[Depends(same_origin)])
+async def review_briefing(
+    request: Request,
+    briefing_id: str,
+    run_id: Annotated[str, Form()],
+    action: Annotated[str, Form()],
+    store: Annotated[BriefingReviewer, Depends(get_briefing_reviewer)],
+) -> Response:
+    try:
+        run_uuid = uuid.UUID(run_id)
+    except ValueError:
+        return Response("Invalid review request", status_code=422)
+    if action not in ("publish", "discard"):
+        return Response("Invalid review request", status_code=422)
+    try:
+        target = uuid.UUID(briefing_id)
+    except ValueError:
+        return templates.TemplateResponse(
+            request, "not_found.html", {"what": "Briefing"}, status_code=404
+        )
+    review_action: ReviewAction = "publish" if action == "publish" else "discard"
+    outcome = await store.review(target, run_uuid, review_action)
+    if outcome == "changed":
+        return RedirectResponse("/", status_code=303)
+    if outcome == "not_found":
+        return templates.TemplateResponse(
+            request, "not_found.html", {"what": "Briefing"}, status_code=404
+        )
+    message = (
+        "This briefing was already reviewed."
+        if outcome == "already_reviewed"
+        else "This briefing changed; reload the page."
+    )
+    return templates.TemplateResponse(
+        request, "conflict.html", {"message": message}, status_code=409
+    )
 
 
 @router.get("/runs/{run_id}", response_class=HTMLResponse)

@@ -59,8 +59,18 @@ The scheduled `run` command that produces the day's briefing exactly once, the l
 35. `test_run_refused_when_judge_in_chain`: the same for `LLM_JUDGE_MODEL`.
 36. `test_run_refused_when_classifier_equals_judge`: equal models (`:free`-insensitive) print `run refused: LLM_CLASSIFIER_MODEL must differ from LLM_JUDGE_MODEL`, exit 1, no `build_deps`.
 37. `test_build_deps_builds_classifier_and_judge_clients`: the classifier and judge clients are built from their own model with no local fallback.
-38. `test_held_briefing_not_shown_as_published` (db): today's `needs_review` briefing shows `Today's briefing is held for review.`, none of its items and no older published briefing.
-39. `test_discarded_briefing_falls_back_to_latest_published` (db): today's `discarded` briefing is not shown; the latest published one is, marked `from <date>`.
+38. `test_held_briefing_not_shown_as_published` (db): today's `needs_review` briefing shows `Held for review` and its items, and no older published briefing.
+39. `test_discarded_briefing_shows_discarded_message_without_fallback` (db): today's `discarded` briefing shows `Today's briefing was discarded.`, none of its items and no older published briefing.
+40. `test_held_briefing_shows_banner_codes_and_buttons` (db): the `Held for review` banner, the `decide` step's reason codes (plain text, escaped), the items, and a form with the hidden `run_id` and Publish / Discard buttons.
+41. `test_publish_makes_briefing_normal` (db): Publish gives 303 to `/`; the briefing shows as normal with no buttons.
+42. `test_discard_shows_discarded_message` (db): Discard gives 303 to `/`, which shows `Today's briefing was discarded.`.
+43. `test_second_review_is_409` (db): a second review of the same briefing gives 409 `This briefing was already reviewed.`.
+44. `test_review_of_replaced_briefing_is_409` (db): posting run A's `run_id` after run B took the date gives 409 `This briefing changed; reload the page.`; B stays `needs_review`.
+45. `test_force_after_discard_publishes` (db): after Discard, a later published run shows its items with no discarded message.
+46. `test_review_requires_login_and_same_origin`: anonymous gives 303 to `/login`; a missing or foreign Origin gives 403.
+47. `test_review_unknown_id_404` (db): an unknown or malformed briefing id gives 404.
+48. `test_review_bad_action_rejected` (db): `action=delete` or a malformed `run_id` gives 422 and changes nothing.
+
 
 ## Out of scope
 - The eval command (Task 13), scheduling the job (launchd), HTTPS, multi-user.

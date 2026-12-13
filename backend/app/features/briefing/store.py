@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Literal, Protocol
 
-from sqlalchemy import Select, delete, func, select
+from sqlalchemy import Select, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -18,6 +18,12 @@ from backend.app.features.db.models import BriefingItem as BriefingItemRow
 from backend.app.features.db.models import Run
 
 BriefingStatus = Literal["published", "needs_review", "discarded"]
+ReviewAction = Literal["publish", "discard"]
+ReviewOutcome = Literal["changed", "already_reviewed", "replaced", "not_found"]
+_REVIEW_STATUS: dict[ReviewAction, BriefingStatus] = {
+    "publish": "published",
+    "discard": "discarded",
+}
 
 
 class BriefingStore(Protocol):
@@ -124,6 +130,32 @@ class SqlBriefingStore:
                 for position, item in enumerate(briefing.items)
             )
             await session.commit()
+
+    async def review(
+        self, briefing_id: uuid.UUID, run_id: uuid.UUID, action: ReviewAction
+    ) -> ReviewOutcome:
+        """Publish or discard a held briefing, only if it is still this run's and held."""
+        change = (
+            update(BriefingRow)
+            .where(
+                BriefingRow.id == briefing_id,
+                BriefingRow.run_id == run_id,
+                BriefingRow.status == "needs_review",
+            )
+            .values(status=_REVIEW_STATUS[action], reviewed_at=func.now())
+            .returning(BriefingRow.id)
+        )
+        async with self._sessionmaker() as session:
+            if await session.scalar(change) is not None:
+                await session.commit()
+                return "changed"
+            await session.rollback()
+            current_run = await session.scalar(
+                select(BriefingRow.run_id).where(BriefingRow.id == briefing_id)
+            )
+        if current_run is None:
+            return "not_found"
+        return "replaced" if current_run != run_id else "already_reviewed"
 
     async def latest_for(self, day: date) -> BriefingView | None:
         async with self._sessionmaker() as session:

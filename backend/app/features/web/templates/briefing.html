@@ -7,9 +7,17 @@
 <p class="banner">Some inputs could not be read; this briefing may be incomplete. <a href="/runs/{{ view.run_id }}">See the run</a></p>
 {% endif %}
 <p><a href="/runs/{{ view.run_id }}">Run details</a></p>
-{% if view.status == "needs_review" %}
-<p class="banner">Today's briefing is held for review.</p>
+{% if view.status == "discarded" %}
+<p class="banner">Today's briefing was discarded.</p>
 {% else %}
+{% if view.status == "needs_review" %}
+<p class="banner">Held for review</p>
+{% if codes %}
+<ul class="codes">
+  {% for code in codes %}<li><code>{{ code }}</code></li>{% endfor %}
+</ul>
+{% endif %}
+{% endif %}
 <ol>
   {% for item in view.items %}
   <li>
@@ -26,6 +34,13 @@
   <li>Nothing needs attention.</li>
   {% endfor %}
 </ol>
+{% if view.status == "needs_review" %}
+<form method="post" action="/briefings/{{ view.id }}/review">
+  <input type="hidden" name="run_id" value="{{ view.run_id }}">
+  <button type="submit" name="action" value="publish">Publish</button>
+  <button type="submit" name="action" value="discard">Discard</button>
+</form>
+{% endif %}
 {% endif %}
 {% else %}
 <h1>Daily briefing</h1>
