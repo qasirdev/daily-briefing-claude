@@ -3,7 +3,7 @@ import os
 import subprocess
 import sys
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -21,6 +21,7 @@ from backend.app import cli
 from backend.app.features.briefing import service
 from backend.app.features.config.settings import Settings
 from backend.app.features.db.models import (
+    ActionProposal,
     Base,
     Briefing,
     BriefingItem,
@@ -212,6 +213,69 @@ async def test_downgrade_removes_held_briefings(db_sessionmaker: Sessions) -> No
                 sa.text("SELECT verdict FROM runs WHERE id = :id"), {"id": held_id}
             )
             assert verdict == "block"
+    finally:
+        _alembic("upgrade", "head")
+
+
+def _action_proposal(run_id: Any, **values: Any) -> ActionProposal:
+    fields: dict[str, Any] = {
+        "run_id": run_id,
+        "briefing_date": date(2026, 12, 14),
+        "position": 0,
+        "kind": "create_task",
+        "args": {"title": "Book the room"},
+        "reason": "Because",
+        "expires_at": datetime(2026, 12, 15, tzinfo=UTC),
+    }
+    return ActionProposal(**{**fields, **values})
+
+
+@pytest.mark.db
+async def test_proposal_kind_status_position_checks(db_sessionmaker: Sessions) -> None:
+    cases = (
+        ("kind", "remember", "send_email", "ck_action_proposals_kind"),
+        ("status", "expired", "bogus", "ck_action_proposals_status"),
+        ("position", 4, 5, "ck_action_proposals_position"),
+    )
+    for column, allowed, forbidden, constraint in cases:
+        async with db_sessionmaker() as session:
+            run_id = (await _run(session)).id
+            session.add(_action_proposal(run_id, **{column: allowed}))
+            await session.commit()  # the boundary value is accepted
+        async with db_sessionmaker() as session:
+            session.add(_action_proposal(run_id, **{"position": 1, column: forbidden}))
+            with pytest.raises(IntegrityError, match=constraint):
+                await session.commit()
+
+
+@pytest.mark.db
+async def test_proposal_defaults_and_cascade(db_sessionmaker: Sessions) -> None:
+    async with db_sessionmaker() as session:
+        run = await _run(session)
+        proposal = _action_proposal(run.id)
+        session.add(proposal)
+        await session.commit()
+        assert (proposal.status, proposal.sources, proposal.decided_at) == ("proposed", [], None)
+        session.add(_action_proposal(run.id))
+        with pytest.raises(IntegrityError, match="uq_action_proposals_run_position"):
+            await session.commit()
+        await session.rollback()
+        await session.execute(sa.delete(Run).where(Run.id == run.id))
+        await session.commit()
+        assert (await session.execute(select(ActionProposal))).scalars().all() == []
+
+
+@pytest.mark.db
+async def test_downgrade_drops_proposals_table(db_sessionmaker: Sessions) -> None:
+    async with db_sessionmaker() as session:
+        run = await _run(session)
+        session.add(_action_proposal(run.id))
+        await session.commit()
+    try:
+        _alembic("downgrade", "0003")
+        async with db_sessionmaker() as session:
+            exists = await session.scalar(sa.text("SELECT to_regclass('action_proposals')"))
+            assert exists is None
     finally:
         _alembic("upgrade", "head")
 

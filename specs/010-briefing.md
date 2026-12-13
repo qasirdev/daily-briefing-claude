@@ -144,6 +144,15 @@ Defines what the model must return (a short list of cited, labelled items), the 
 106. `test_update_task_empty_notes_is_not_a_change`: empty-after-screening `notes` becomes `None` and does not count as an update.
 107. `test_iso_date_digits_are_ascii_only`: non-ASCII digits and a trailing newline are rejected in `due_date`.
 
+108. `test_proposals_persisted_with_briefing`: the graph saves the kept proposals with the briefing, with their positions (spec 014).
+109. `test_flagged_source_proposal_dropped_and_recorded`: `proposal_dropped:0:flagged_source` in the `guard` detail; nothing stored.
+110. `test_proposal_from_injected_text_citing_clean_source_not_carded`: the classifier sees `proposal:0` in the untrusted block; its `unsafe` drops it and the verdict stays `allow`.
+111. `test_unsure_proposal_judged_then_escalated`: classifier then judge `unsure` give `escalate` and `judge_unsure:proposal:0`.
+112. `test_proposal_positions_stay_original_after_drop`: after proposal 0 is dropped at tier 1, proposal 1 is `proposal:1` and stored at position 1.
+113. `test_persist_recomputes_missing_proposal_drops`: a state without `drop_proposals` is recomputed, not read as empty.
+114. `test_proposal_text_never_logged_or_traced`: proposal reason, title and notes never reach logs, spans, step details or error codes.
+115. `test_discard_expires_proposals`, `test_replacement_expires_proposed_and_approved_keeps_executed` and `test_save_stores_original_positions` (db, in `approvals/tests/test_repo.py`): `SqlBriefingStore` stores proposals with the briefing, expires them on replacement and discard (spec 014).
+
 ## Out of scope
 - The CLI, pages and scheduling (spec 011); scoring (evals).
 

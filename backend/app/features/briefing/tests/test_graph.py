@@ -136,10 +136,12 @@ async def test_state_never_holds_tokens() -> None:
         "outcome",
         "degraded",
         "hits",
+        "proposal_drops",
         "classifier",
         "judge",
         "codes",
         "drop_items",
+        "drop_proposals",
         "verdict",
         "error_code",
     }

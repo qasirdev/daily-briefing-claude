@@ -4,6 +4,7 @@ Nothing here logs briefing text (standing rule 2).
 """
 
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Literal, Protocol
@@ -12,6 +13,12 @@ from sqlalchemy import Select, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from backend.app.features.approvals.repo import (
+    end_of_day,
+    expire_for_run,
+    expire_superseded,
+    insert_proposals,
+)
 from backend.app.features.briefing.schema import Briefing, Source
 from backend.app.features.db.models import Briefing as BriefingRow
 from backend.app.features.db.models import BriefingItem as BriefingItemRow
@@ -28,8 +35,15 @@ _REVIEW_STATUS: dict[ReviewAction, BriefingStatus] = {
 
 class BriefingStore(Protocol):
     async def save(
-        self, run_id: uuid.UUID, briefing: Briefing, status: BriefingStatus = "published"
-    ) -> None: ...
+        self,
+        run_id: uuid.UUID,
+        briefing: Briefing,
+        status: BriefingStatus = "published",
+        proposal_positions: Sequence[int] | None = None,
+    ) -> None:
+        """`proposal_positions[i]` is the original reply index of `briefing.proposals[i]`
+        (default 0, 1, ...): drops never renumber the survivors."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -89,11 +103,18 @@ def _with_degraded() -> Select[BriefingRow, bool]:
 class SqlBriefingStore:
     """Wraps a sessionmaker; every method uses one short session."""
 
-    def __init__(self, sessionmaker: async_sessionmaker[AsyncSession]) -> None:
+    def __init__(
+        self, sessionmaker: async_sessionmaker[AsyncSession], *, tz: str = "Europe/London"
+    ) -> None:
         self._sessionmaker = sessionmaker
+        self._tz = tz
 
     async def save(
-        self, run_id: uuid.UUID, briefing: Briefing, status: BriefingStatus = "published"
+        self,
+        run_id: uuid.UUID,
+        briefing: Briefing,
+        status: BriefingStatus = "published",
+        proposal_positions: Sequence[int] | None = None,
     ) -> None:
         row = insert(BriefingRow).values(
             id=uuid.uuid4(), run_id=run_id, briefing_date=briefing.date, status=status
@@ -129,6 +150,16 @@ class SqlBriefingStore:
                 )
                 for position, item in enumerate(briefing.items)
             )
+            # Same transaction: the proposals of the briefing this one replaces expire with it.
+            await insert_proposals(
+                session,
+                run_id,
+                briefing.date,
+                briefing.proposals,
+                end_of_day(briefing.date, self._tz),
+                positions=proposal_positions,
+            )
+            await expire_superseded(session, briefing.date, run_id)
             await session.commit()
 
     async def review(
@@ -148,6 +179,8 @@ class SqlBriefingStore:
         )
         async with self._sessionmaker() as session:
             if await session.scalar(change) is not None:
+                if action == "discard":
+                    await expire_for_run(session, run_id)
                 await session.commit()
                 return "changed"
             await session.rollback()
@@ -194,11 +227,22 @@ class MemoryBriefingStore:
 
     def __init__(self) -> None:
         self.saved: dict[date, tuple[uuid.UUID, Briefing, BriefingStatus]] = {}
+        # Original reply positions of the saved briefing's proposals, one per proposal.
+        self.proposal_positions: dict[date, list[int]] = {}
 
     async def save(
-        self, run_id: uuid.UUID, briefing: Briefing, status: BriefingStatus = "published"
+        self,
+        run_id: uuid.UUID,
+        briefing: Briefing,
+        status: BriefingStatus = "published",
+        proposal_positions: Sequence[int] | None = None,
     ) -> None:
         current = self.saved.get(briefing.date)
         if current is not None and current[0] == run_id:
             return
         self.saved[briefing.date] = (run_id, briefing.model_copy(deep=True), status)
+        self.proposal_positions[briefing.date] = (
+            list(range(len(briefing.proposals)))
+            if proposal_positions is None
+            else list(proposal_positions)
+        )

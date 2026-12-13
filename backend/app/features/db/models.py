@@ -1,4 +1,4 @@
-"""SQLAlchemy models for tasks, runs and briefings (spec 003)."""
+"""SQLAlchemy models for tasks, runs, briefings and action proposals (spec 003)."""
 
 import uuid
 from datetime import date, datetime
@@ -140,6 +140,46 @@ class BriefingItem(Base):
     )
 
     briefing: Mapped[Briefing] = relationship(back_populates="items")
+
+
+class ActionProposal(Base):
+    __tablename__ = "action_proposals"
+    __table_args__ = (
+        UniqueConstraint("run_id", "position", name="uq_action_proposals_run_position"),
+        CheckConstraint(
+            "kind IN ('create_task', 'update_task', 'complete_task', 'remember')",
+            name="ck_action_proposals_kind",
+        ),
+        CheckConstraint(
+            "status IN ('proposed', 'approved', 'executed', 'failed', 'unknown', "
+            "'rejected', 'expired')",
+            name="ck_action_proposals_status",
+        ),
+        CheckConstraint("position BETWEEN 0 AND 4", name="ck_action_proposals_position"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("runs.id", ondelete="CASCADE"), index=True
+    )
+    briefing_date: Mapped[date] = mapped_column(Date)
+    position: Mapped[int] = mapped_column(Integer)  # original index in the model's reply
+    kind: Mapped[str] = mapped_column(String(20))
+    args: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    reason: Mapped[str] = mapped_column(String(200))
+    sources: Mapped[list[str]] = mapped_column(
+        JSONB, default=list, server_default=sql_text("'[]'::jsonb")
+    )
+    status: Mapped[str] = mapped_column(
+        String(20), default="proposed", server_default=sql_text("'proposed'")
+    )
+    error_code: Mapped[str | None] = mapped_column(String)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
 
 
 def include_app_object(

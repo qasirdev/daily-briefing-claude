@@ -111,9 +111,12 @@ A pure review layer for a draft briefing. Tier 1 rules catch cheap, explainable 
 84. `test_blank_filler_in_flagged_source_does_not_hide_copy`: U+3164 as a space in the flagged source still matches.
 85. `test_four_shared_words_are_not_a_copy`: sharing only 4 consecutive words with flagged text is not dropped; 5 shared words (or a 12-character normalised substring) is.
 
+86. `test_proposals_persisted_with_briefing`, `test_flagged_source_proposal_dropped_and_recorded`, `test_proposal_from_injected_text_citing_clean_source_not_carded`, `test_unsure_proposal_judged_then_escalated` and `test_proposal_positions_stay_original_after_drop` (graph, `briefing/tests/test_guard_graph.py`): the graph wires `check_proposals`, the classifier, the judge and `decide` for proposals, keyed by original position (spec 014).
+87. `test_proposal_text_never_logged_or_traced`: proposal text reaches no log, span, step detail or error code.
+
 ## Out of scope
 - Calling the classifier or judge, the graph nodes, persistence of verdicts (the graph task).
-- Executing or storing proposals, and wiring `check_proposals` into the graph (Task 8).
+- Executing proposals (spec 014, later tasks). Storing them and wiring `check_proposals` into the graph are in spec 014.
 - Checking the classifier model differs from the judge (startup wiring).
 
 ## Assumptions
