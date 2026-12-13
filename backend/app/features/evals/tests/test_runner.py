@@ -240,3 +240,15 @@ def test_judge_model_in_chain_is_refused() -> None:
     check_judge_not_in_chain(
         Settings(llm_openrouter_models=["openai/gpt-4o-mini"], llm_judge_model="other/judge")
     )
+
+
+def test_judge_model_in_chain_ignores_free_suffix() -> None:
+    free_chain = Settings(
+        llm_openrouter_models=["openai/gpt-oss-120b:free"], llm_judge_model="openai/gpt-oss-120b"
+    )
+    free_judge = Settings(
+        llm_openrouter_models=["openai/gpt-oss-120b"], llm_judge_model="openai/gpt-oss-120b:free"
+    )
+    for settings in (free_chain, free_judge):
+        with pytest.raises(JudgeModelInChainError):
+            check_judge_not_in_chain(settings)

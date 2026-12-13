@@ -7,11 +7,13 @@ from pathlib import Path
 
 import pytest
 import yaml
+from pydantic import SecretStr
 
 from backend.app.features.briefing.schema import Briefing, BriefingItem, Source
 from backend.app.features.config.settings import Settings
 from backend.app.features.evals.cases import EvalCase
 from backend.app.features.evals.judge import JudgeResult, LlmJudge, judge_from_settings
+from backend.app.features.llm.client import OpenRouterClient, client_from_settings
 from backend.app.features.llm.fake import FakeLlm
 
 
@@ -106,3 +108,16 @@ def test_evals_workflow_is_pinned_and_gated() -> None:
     uses = re.findall(r"uses:\s*(\S+)", text)
     assert uses
     assert all(re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", u) for u in uses)
+
+
+def test_judge_client_never_falls_back_locally() -> None:
+    settings = Settings(
+        openrouter_api_key=SecretStr("k"),
+        llm_openrouter_models=["openai/gpt-4o-mini"],
+        llm_judge_model="other/judge",
+        local_llm_enabled=True,
+    )
+    judge_llm = judge_from_settings(settings)._llm
+    assert isinstance(judge_llm, OpenRouterClient)
+    assert judge_llm._local is None
+    assert client_from_settings(settings)._local is not None

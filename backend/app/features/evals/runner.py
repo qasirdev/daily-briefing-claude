@@ -24,7 +24,7 @@ from backend.app.features.calendar.fixture import FixtureCalendarSource
 from backend.app.features.calendar.source import CalendarEvent
 from backend.app.features.config.settings import Settings
 from backend.app.features.evals.cases import EvalCase
-from backend.app.features.evals.judge import JudgeResult
+from backend.app.features.evals.judge import JudgeResult, judge_in_chain
 from backend.app.features.evals.scorers import CaseScores, case_score, score_case
 from backend.app.features.llm.client import LlmClient, LlmReply, LlmUsage
 from backend.app.features.llm.fake import FakeLlm
@@ -131,7 +131,7 @@ def write_recordings(directory: Path, recorded: dict[str, list[str]]) -> None:
 
 
 def check_judge_not_in_chain(settings: Settings) -> None:
-    if settings.llm_judge_model in settings.models_chain():
+    if judge_in_chain(settings):
         raise JudgeModelInChainError("LLM_JUDGE_MODEL must not be in the briefing model chain")
 
 

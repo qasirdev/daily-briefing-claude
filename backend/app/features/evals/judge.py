@@ -83,8 +83,13 @@ def _base(model: str) -> str:
     return model.removesuffix(":free")
 
 
+def judge_in_chain(settings: Settings) -> bool:
+    """True when the judge model is in the briefing chain, ignoring a `:free` suffix."""
+    return _base(settings.llm_judge_model) in {_base(m) for m in settings.models_chain()}
+
+
 def judge_from_settings(settings: Settings) -> LlmJudge:
-    chain = {_base(m) for m in settings.models_chain()}
-    if _base(settings.llm_judge_model) in chain:
+    if judge_in_chain(settings):
         raise ValueError("judge model must differ from the briefing chain")
-    return LlmJudge(client_from_settings(settings, models=[settings.llm_judge_model]))
+    llm = client_from_settings(settings, models=[settings.llm_judge_model], local_fallback=False)
+    return LlmJudge(llm)
