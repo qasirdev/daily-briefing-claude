@@ -61,6 +61,19 @@ def reply(task_id: str = "t1", event_id: str = "e1", day: date = RUN_DATE) -> st
 
 
 GOOD_REPLY = reply()
+TASK_ONLY_REPLY = json.dumps(
+    {
+        "date": RUN_DATE.isoformat(),
+        "items": [
+            {
+                "text": "Finish the report",
+                "label": "observed",
+                "sources": [{"kind": "task", "id": "t1"}],
+                "priority": 1,
+            }
+        ],
+    }
+)
 UNKNOWN_SOURCE_REPLY = reply(task_id="t9")
 
 
@@ -89,6 +102,7 @@ class FakeRuns:
         self.usage: list[tuple[uuid.UUID, LlmUsage, str]] = []
         self.llm_calls: dict[uuid.UUID, int] = {}
         self.cost: dict[uuid.UUID, Decimal] = {}
+        self.degraded: list[uuid.UUID] = []
 
     def _require(self, run_id: uuid.UUID) -> None:
         if run_id not in self.run_dates:
@@ -152,6 +166,10 @@ class FakeRuns:
     async def run_ids_before(self, cutoff: date) -> list[uuid.UUID]:
         return [run_id for run_id, day in self.run_dates.items() if day < cutoff]
 
+    async def mark_degraded(self, run_id: uuid.UUID) -> None:
+        self._require(run_id)
+        self.degraded.append(run_id)
+
 
 class FailingFinishRuns(FakeRuns):
     """`finish_run` always fails, as if the database went away mid-run."""
@@ -185,6 +203,18 @@ def make_deps(
         tracer=tracer,
         limits=limits or RunLimits(),
     )
+
+
+class FailingCalendar:
+    """A calendar source that always raises the given error."""
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+        self.calls = 0
+
+    async def events_for_day(self, day: date, tz: ZoneInfo) -> list[CalendarEvent]:
+        self.calls += 1
+        raise self.error
 
 
 class TokenCalendar:

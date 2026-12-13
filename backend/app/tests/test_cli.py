@@ -30,7 +30,12 @@ RUN_ID = uuid.uuid4()
 EXISTING_ID = uuid.uuid4()
 
 
-def run_view(run_id: uuid.UUID, status: str = "succeeded", cost: str = "0.012345") -> RunView:
+def run_view(
+    run_id: uuid.UUID,
+    status: str = "succeeded",
+    cost: str = "0.012345",
+    last_confirmed_step: str | None = None,
+) -> RunView:
     now = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
     return RunView(
         id=run_id,
@@ -48,6 +53,7 @@ def run_view(run_id: uuid.UUID, status: str = "succeeded", cost: str = "0.012345
         llm_calls=1,
         degraded=False,
         steps=[],
+        last_confirmed_step=last_confirmed_step,
     )
 
 
@@ -57,10 +63,12 @@ class FakeRuns:
         existing_status: str | None,
         succeeded: bool = False,
         existing_error: str | None = None,
+        last_confirmed: str | None = None,
     ) -> None:
         self.existing_status = existing_status
         self.succeeded = succeeded
         self.existing_error = existing_error
+        self.last_confirmed = last_confirmed
 
     async def has_succeeded_run(self, run_date: date) -> bool:
         return self.succeeded
@@ -73,7 +81,7 @@ class FakeRuns:
         )
 
     async def get_run(self, run_id: uuid.UUID) -> RunView | None:
-        return run_view(run_id)
+        return run_view(run_id, last_confirmed_step=self.last_confirmed)
 
 
 class Env:
@@ -85,6 +93,7 @@ class Env:
         self.result = RunResult(RUN_ID, "succeeded", 3, [])
         self.existing_status: str | None = None
         self.existing_error: str | None = None
+        self.last_confirmed: str | None = None
         self.succeeded = False
         self.deps_built = 0
 
@@ -95,7 +104,9 @@ def env(monkeypatch: pytest.MonkeyPatch) -> Env:
 
     @asynccontextmanager
     async def open_runs(settings: Settings) -> AsyncIterator[cli.RunLookup]:
-        yield FakeRuns(state.existing_status, state.succeeded, state.existing_error)
+        yield FakeRuns(
+            state.existing_status, state.succeeded, state.existing_error, state.last_confirmed
+        )
 
     @asynccontextmanager
     async def build_deps(settings: Settings) -> AsyncIterator[cli.CliContext]:
@@ -190,6 +201,31 @@ def test_failed_run_exits_1(env: Env, capsys: pytest.CaptureFixture[str]) -> Non
     assert cli.main(["run", "--date", "2026-12-14"]) == 1
     out = capsys.readouterr().out
     assert "failed" in out and "validation_failed" in out
+
+
+def test_cli_resume_prints_last_confirmed_step(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.existing_status = "in_progress"
+    env.last_confirmed = "screen"
+    assert cli.main(["run", "--date", "2026-12-14"]) == 0
+    assert "resuming after: screen" in capsys.readouterr().out
+
+    env.last_confirmed = None  # crashed before any step was confirmed
+    assert cli.main(["run", "--resume", str(RUN_ID)]) == 0
+    assert "resuming after: start" in capsys.readouterr().out
+
+    env.existing_status = None  # a new run is not a resume
+    assert cli.main(["run", "--date", "2026-12-14"]) == 0
+    assert "resuming after" not in capsys.readouterr().out
+
+
+def test_run_prints_degraded(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["run", "--date", "2026-12-14"]) == 0
+    assert "degraded" not in capsys.readouterr().out
+    env.result = RunResult(RUN_ID, "succeeded", 1, [], degraded=["calendar"])
+    assert cli.main(["run", "--date", "2026-12-14"]) == 0
+    assert "degraded: calendar" in capsys.readouterr().out
 
 
 @pytest.mark.db

@@ -25,18 +25,21 @@ from backend.app.features.briefing.store import MemoryBriefingStore
 from backend.app.features.briefing.tests.fakes import (
     GOOD_REPLY,
     RUN_DATE,
+    TASK_ONLY_REPLY,
     TZ,
     UNKNOWN_SOURCE_REPLY,
+    FailingCalendar,
     FailingFinishRuns,
     FakeRuns,
     TaskLoader,
     make_deps,
 )
+from backend.app.features.calendar.source import CalendarAuthError, CalendarError
 from backend.app.features.config.settings import Settings
 from backend.app.features.llm.client import LlmError, LlmReply, LlmUsage
 from backend.app.features.llm.fake import FakeLlm
 from backend.app.features.runs.limits import RunLimits
-from backend.app.features.runs.repo import RunStore
+from backend.app.features.runs.repo import RunState, RunStore
 
 # RunStore must satisfy the graph's recorder protocol (checked by mypy).
 _RUN_STORE_IS_RECORDER: type[RunRecorder] = RunStore
@@ -404,6 +407,84 @@ async def test_wrapped_cancel_after_deadline_is_run_timeout() -> None:
     assert llm.started.is_set()
     assert (result.status, result.error_code) == ("failed", "run_timeout")
     assert runs.finish_calls == [("failed", None, "run_timeout")]
+
+
+class Crash(BaseException):
+    """Stands in for the process dying mid-step: no handler in the app catches it."""
+
+
+class CrashingLlm:
+    async def complete(
+        self, *, system: str, user: str, json_schema: dict[str, Any] | None = None
+    ) -> LlmReply:
+        raise Crash
+
+
+async def test_resume_of_interrupted_run_records_unknown_step() -> None:
+    saver = InMemorySaver()
+    runs = FakeRuns()
+    loader = TaskLoader()
+    with pytest.raises(Crash):
+        await run_briefing(
+            make_deps(CrashingLlm(), runs=runs, load_tasks=loader), saver, run_date=RUN_DATE, tz=TZ
+        )
+    (run_id,) = runs.run_dates
+    assert await runs.run_state(run_id) == RunState("in_progress", None)
+    assert runs.finish_calls == []
+    assert [name for _, name, _, _ in runs.steps] == ["load_inputs", "screen"]
+
+    resumed = await run_briefing(
+        make_deps(FakeLlm([GOOD_REPLY]), runs=runs, load_tasks=loader),
+        saver,
+        resume_run_id=run_id,
+    )
+    assert resumed.status == "succeeded"
+    assert runs.finished[run_id] == ("succeeded", "allow", None)
+    generate = [(status, detail) for _, name, status, detail in runs.steps if name == "generate"]
+    assert generate == [
+        ("unknown", {"reason": "interrupted"}),
+        ("ok", {"call": "briefing", "attempts": 1, "fallback": "none"}),
+    ]
+    assert loader.calls == 1
+
+
+async def test_failed_run_resume_records_no_unknown_step() -> None:
+    saver = InMemorySaver()
+    runs = FakeRuns()
+    first = await run_briefing(
+        make_deps(FakeLlm([LlmError("RateLimitError (HTTP 429)")]), runs=runs),
+        saver,
+        run_date=RUN_DATE,
+        tz=TZ,
+    )
+    assert first.status == "failed"
+    resumed = await run_briefing(
+        make_deps(FakeLlm([GOOD_REPLY]), runs=runs), saver, resume_run_id=first.run_id
+    )
+    assert resumed.status == "succeeded"
+    assert [status for _, _, status, _ in runs.steps if status == "unknown"] == []
+    generate = [status for _, name, status, _ in runs.steps if name == "generate"]
+    assert generate == ["error", "ok"]
+
+
+async def test_calendar_auth_failure_fails_run_not_degraded() -> None:
+    runs = FakeRuns()
+    store = MemoryBriefingStore()
+    llm = FakeLlm([TASK_ONLY_REPLY])
+    source = FailingCalendar(CalendarAuthError(400))
+    deps = make_deps(llm, runs=runs, store=store, source=source)
+    result = await run_briefing(deps, InMemorySaver(), run_date=RUN_DATE, tz=TZ)
+    assert (result.status, result.error_code, result.degraded) == ("failed", "calendar_auth", [])
+    assert runs.finished[result.run_id] == ("failed", None, "calendar_auth")
+    assert runs.degraded == []
+    assert llm.calls == [] and store.saved == {}
+
+    # A transient calendar failure, by contrast, degrades and still succeeds.
+    transient = FailingCalendar(CalendarError("Google Calendar request failed: HTTP 503"))
+    deps = make_deps(FakeLlm([TASK_ONLY_REPLY]), runs=runs, source=transient)
+    degraded = await run_briefing(deps, InMemorySaver(), run_date=RUN_DATE, tz=TZ)
+    assert (degraded.status, degraded.degraded) == ("succeeded", ["calendar"])
+    assert runs.degraded == [degraded.run_id]
 
 
 @pytest.mark.db

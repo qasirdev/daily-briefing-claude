@@ -6,8 +6,8 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
-from datetime import date, timedelta
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
 from typing import Literal
 
 from langchain_core.runnables import RunnableConfig
@@ -22,6 +22,7 @@ from backend.app.features.briefing.graph import (
     build_graph,
 )
 from backend.app.features.briefing.prompt import PROMPT_VERSION
+from backend.app.features.calendar.source import CalendarAuthError
 from backend.app.features.config.settings import Settings
 from backend.app.features.db.session import libpq_url
 from backend.app.features.runs.limits import TERMINAL_ERROR_CODES, BudgetExceededError
@@ -42,6 +43,7 @@ class RunResult:
     items: int
     problems: list[str]
     error_code: str | None = None
+    degraded: list[str] = field(default_factory=list)
 
 
 async def prune_checkpoints(
@@ -59,10 +61,12 @@ async def postgres_checkpointer(settings: Settings) -> AsyncIterator[AsyncPostgr
 
 
 def error_code_for(exc: BaseException) -> str:
-    """A run's error code: a budget code, else the class name (exception text can carry
-    task or event text, so it is never used)."""
+    """A run's error code: a budget code, `calendar_auth`, else the class name (exception
+    text can carry task or event text, so it is never used)."""
     if isinstance(exc, BudgetExceededError):
         return exc.code
+    if isinstance(exc, CalendarAuthError):
+        return "calendar_auth"
     return type(exc).__name__
 
 
@@ -72,6 +76,10 @@ async def _finish_failed(runs: RunRecorder, run_id: uuid.UUID, error_code: str) 
         await runs.finish_run(run_id, "failed", None, error_code)
     except Exception as record_error:
         logger.warning("could not record failed run: %s", type(record_error).__name__)
+
+
+def _thread(run_id: uuid.UUID) -> RunnableConfig:
+    return {"configurable": {"thread_id": str(run_id)}}
 
 
 async def run_briefing(
@@ -88,6 +96,8 @@ async def run_briefing(
     checkpoint already holds them. Resuming an id with no run record returns a failed
     result with error code `unknown_run` without touching the graph or the run store;
     resuming a run that failed on a budget (terminal) returns its code the same way.
+    Resuming a run still `in_progress` (its process died mid-step) first records the next
+    pending node as an `unknown` step (`reason=interrupted`): it may have had effects.
 
     The graph gets `deps.limits.timeout_s` of wall-clock time per invocation; past it the
     run is cancelled and recorded as failed with `run_timeout` (resumable). A run
@@ -110,6 +120,13 @@ async def run_briefing(
                 return RunResult(resume_run_id, "failed", 0, [], run_state.error_code)
             run_id = resume_run_id
             payload = None
+            if run_state.status == "in_progress":
+                pending = (await graph.aget_state(_thread(run_id))).next
+                if pending:
+                    now = datetime.now(UTC)
+                    await runs.record_step(
+                        run_id, pending[0], "unknown", now, now, {"reason": "interrupted"}
+                    )
         else:
             if run_date is None or tz is None:
                 raise ValueError("a new run needs run_date and tz")
@@ -124,7 +141,7 @@ async def run_briefing(
                 "problems": [],
             }
         set_attrs(span, run_id=str(run_id))
-        config: RunnableConfig = {"configurable": {"thread_id": str(run_id)}}
+        config = _thread(run_id)
         # The wall clock restarts on every invocation; the call and cost counters do not.
         timeout_s = deps.limits.timeout_s
         deadline_token = RUN_DEADLINE.set(time.monotonic() + timeout_s)
@@ -151,12 +168,13 @@ async def run_briefing(
         finally:
             RUN_DEADLINE.reset(deadline_token)
         problems = list(state.get("problems") or [])
-        set_attrs(span, problems_count=len(problems))
+        degraded = list(state.get("degraded") or [])
+        set_attrs(span, problems_count=len(problems), degraded_count=len(degraded))
         if state.get("outcome") == "persist":
             items = len((state.get("draft") or {}).get("items") or [])
             set_attrs(span, items_count=items)
             await runs.finish_run(run_id, "succeeded", "allow", None)
-            return RunResult(run_id, "succeeded", items, problems)
+            return RunResult(run_id, "succeeded", items, problems, degraded=degraded)
         span.set_status(Status(StatusCode.ERROR))
         await runs.finish_run(run_id, "failed", "block", "validation_failed")
-        return RunResult(run_id, "failed", 0, problems, "validation_failed")
+        return RunResult(run_id, "failed", 0, problems, "validation_failed", degraded)

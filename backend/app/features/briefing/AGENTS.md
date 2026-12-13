@@ -16,10 +16,12 @@ Spec: `specs/010-briefing.md`.
 ## Contracts
 - `parse_reply(text) -> Briefing | str`; the string is `invalid_json` or `schema:<loc>` and never contains reply text or model-chosen strings (unknown loc parts become `?`).
 - `validate_briefing(b, inputs) -> list[str]` with `wrong_date`, `unknown_source:<kind>:<pos>`, `duplicate_item:<pos>`, `time_mismatch:<pos>` (0-based).
-- `build_messages(inputs) -> (system, user)`; inputs only ever appear inside `render_untrusted`.
+- `build_messages(inputs, *, degraded=()) -> (system, user)`; inputs only ever appear inside `render_untrusted`. `"calendar" in degraded` adds `CALENDAR_DEGRADED_NOTE` before the block (repair too).
 - Models use `extra="forbid"`. Schema max 15 items; the prompt asks for at most 10.
 - Graph: `load_inputs → screen → generate → validate → persist | repair (attempts < 3) | mark_failed`; `repair → validate`. Compile with a checkpointer; `thread_id = str(run_id)`.
 - `run_briefing(deps, checkpointer, *, run_date=None, tz=None, resume_run_id=None)`: new runs need date and tz; resume ignores them, checks `run_state` (else `unknown_run`; a terminal budget code is returned as is; graph untouched), then `ainvoke(None, config)`.
+- `load_inputs`: a plain `CalendarError` → no events, `degraded=["calendar"]`, `runs.mark_degraded`, step `ok` with `calendar=degraded`, `error=<class>`. `CalendarScopeError`/`CalendarAuthError` propagate (`calendar_auth`).
+- Resuming an `in_progress` run (crashed process) records `aget_state(config).next[0]` as an `unknown` step, `reason=interrupted`, before `ainvoke`. `RunResult.degraded` mirrors the state.
 - Every model call goes through `call_llm` (one `limited_call` reservation; step detail `call`/`attempts`/`fallback`). `runs=None` still enforces `deps.limits` in memory.
 - `ainvoke` runs inside `asyncio.timeout(limits.timeout_s)` with `RUN_DEADLINE` set: deadline → `run_timeout` (resumable). `finish_run` once per invocation.
 - Exceptions → `finish_run(failed, error_code=error_code_for(exc))` (budget code or class name); cancellation is recorded then re-raised; a failing `finish_run` in that path is logged by class name and never replaces the outcome. `persist` → `succeeded/allow`; `mark_failed` → `failed/block/validation_failed`. `RunResult.error_code` mirrors the run.

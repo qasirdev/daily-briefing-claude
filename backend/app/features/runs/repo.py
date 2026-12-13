@@ -6,7 +6,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal
 
-from sqlalchemy import ARRAY, String, any_, case, func, literal, select, update
+from sqlalchemy import ARRAY, String, any_, case, false, func, literal, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.features.db.models import Run, RunStep
@@ -42,6 +42,8 @@ class RunView:
     llm_calls: int
     degraded: bool
     steps: list[StepView]
+    # The latest step recorded `ok`: where a resume picks up after (None: from the start).
+    last_confirmed_step: str | None
 
 
 @dataclass(frozen=True)
@@ -51,6 +53,7 @@ class RunState:
 
 
 def _view(run: Run, steps: list[RunStep]) -> RunView:
+    confirmed = [s.name for s in steps if s.status == "ok"]
     return RunView(
         id=run.id,
         run_date=run.run_date,
@@ -70,6 +73,7 @@ def _view(run: Run, steps: list[RunStep]) -> RunView:
             StepView(s.id, s.name, s.status, s.started_at, s.finished_at, dict(s.detail))
             for s in steps
         ],
+        last_confirmed_step=confirmed[-1] if confirmed else None,
     )
 
 
@@ -190,6 +194,15 @@ class RunStore:
             _require_row(result, run_id)
             await session.commit()
 
+    async def mark_degraded(self, run_id: uuid.UUID) -> None:
+        """Flag the run as built from incomplete inputs (the reasons live in step detail)."""
+        async with self._sessionmaker() as session:
+            result = await session.execute(
+                update(Run).where(Run.id == run_id).values(degraded=True)
+            )
+            _require_row(result, run_id)
+            await session.commit()
+
     async def find_run_for_day(self, run_date: date) -> Run | None:
         async with self._sessionmaker() as session:
             result = await session.execute(
@@ -201,10 +214,19 @@ class RunStore:
             return result.scalar_one_or_none()
 
     async def has_succeeded_run(self, run_date: date) -> bool:
-        """True if any run for the date succeeded, whatever ran after it."""
+        """True if any full (not degraded) run for the date succeeded, whatever ran after it.
+
+        A degraded run does not count, so a later run can produce the full briefing.
+        """
         async with self._sessionmaker() as session:
             found = await session.scalar(
-                select(Run.id).where(Run.run_date == run_date, Run.status == "succeeded").limit(1)
+                select(Run.id)
+                .where(
+                    Run.run_date == run_date,
+                    Run.status == "succeeded",
+                    Run.degraded == false(),
+                )
+                .limit(1)
             )
             return found is not None
 

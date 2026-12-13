@@ -122,6 +122,54 @@ async def test_run_page_shows_cost_and_steps(
     assert "0.001234" in page
 
 
+BANNER = "Some inputs could not be read; this briefing may be incomplete."
+
+
+@pytest.mark.db
+async def test_degraded_banner_shown(
+    client: httpx.AsyncClient, db_sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    run_id = await seed(db_sessionmaker, today(), ["Finish the report"])
+    assert BANNER not in (await client.get("/")).text
+    await RunStore(db_sessionmaker).mark_degraded(run_id)
+    page = (await client.get("/")).text
+    assert BANNER in page
+    banner = page[page.index(BANNER) :].split("</p>", 1)[0]
+    assert f'href="/runs/{run_id}"' in banner
+
+
+@pytest.mark.db
+async def test_run_page_shows_limits_status_and_detail(
+    client: httpx.AsyncClient, db_sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    runs = RunStore(db_sessionmaker)
+    run_id = await runs.create_run(today(), "briefing_v1")
+    for _ in range(2):
+        assert await runs.reserve_llm_call(run_id, 10, Decimal("0.05")) == "ok"
+    t0 = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
+    load_detail: dict[str, int | str | float] = {"calendar": "degraded", "error": "CalendarError"}
+    await runs.record_step(run_id, "load_inputs", "ok", t0, t0, load_detail)
+    await runs.record_step(run_id, "screen", "ok", t0 + timedelta(seconds=1), t0, {})
+    await runs.record_step(
+        run_id,
+        "generate",
+        "timeout",
+        t0 + timedelta(seconds=2),
+        t0 + timedelta(seconds=3),
+        {"call": "briefing", "attempts": 3, "fallback": "local", "error": "run_timeout"},
+    )
+    await runs.mark_degraded(run_id)
+    await runs.finish_run(run_id, "failed", None, "run_timeout")
+    page = (await client.get(f"/runs/{run_id}")).text
+    assert "LLM calls: 2" in page
+    assert "Degraded: yes" in page
+    assert "Last confirmed step: screen" in page
+    assert "Stopped at: generate" in page
+    assert "<td>timeout</td>" in page
+    assert "calendar=degraded" in page and "error=CalendarError" in page
+    assert "attempts=3" in page and "fallback=local" in page and "error=run_timeout" in page
+
+
 @pytest.mark.db
 async def test_run_page_404(client: httpx.AsyncClient) -> None:
     for path in (f"/runs/{uuid.uuid4()}", "/runs/not-a-uuid"):

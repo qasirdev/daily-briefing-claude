@@ -3,6 +3,9 @@
 {% block content %}
 {% if view %}
 <h1>Daily briefing{% if older %} <small>from {{ view.briefing_date.isoformat() }}</small>{% else %} <small>{{ view.briefing_date.isoformat() }}</small>{% endif %}</h1>
+{% if view.degraded %}
+<p class="banner">Some inputs could not be read; this briefing may be incomplete. <a href="/runs/{{ view.run_id }}">See the run</a></p>
+{% endif %}
 <p><a href="/runs/{{ view.run_id }}">Run details</a></p>
 <ol>
   {% for item in view.items %}

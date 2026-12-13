@@ -7,7 +7,7 @@ The briefing agent reads the owner's calendar events for one local day, as its s
 - Standing rule 12 (least privilege): the only Google scope ever requested is `https://www.googleapis.com/auth/calendar.events.readonly`. The token response must list exactly that scope; anything else (wider, extra, missing) aborts with `CalendarScopeError`.
 - The access token is held in a private attribute of one source instance. It never appears in logs, exceptions, state, prompts or checkpoints. Neither do the refresh token, the client secret or response bodies.
 - Standing rule 2: never log event text (titles, locations, descriptions); log ids and counts only.
-- Standing rule 7: every Google call has a timeout (default 10 s) and at most 2 retries (0.5 s, then 1 s backoff) on 429, 5xx and timeouts or transport errors. Other 4xx fail at once with `CalendarError`.
+- Standing rule 7: every Google call has a timeout (default 10 s) and at most 2 retries (0.5 s, then 1 s backoff) on 429, 5xx and timeouts or transport errors. Any other 4xx, from the token or the events endpoint (e.g. a revoked refresh token), fails at once with `CalendarAuthError(CalendarError)`, which carries the HTTP status only (`status`, message `Google Calendar request failed: HTTP <status>`). The briefing degrades on a plain `CalendarError` and fails the run (`calendar_auth`) on `CalendarAuthError` (spec 010).
 - The query window is the requested local day, midnight to next midnight, as RFC 3339 with the local offset (DST-correct).
 - At most 5 pages of 100 events are read. Cancelled events are skipped. Results are sorted by start.
 - All-day events become local-midnight datetimes with `all_day=True` (end exclusive).
@@ -32,6 +32,7 @@ The briefing agent reads the owner's calendar events for one local day, as its s
 15. `test_page_cap_logs_counts_only`: hitting the 5-page cap logs one warning with counts and no event text.
 16. `test_fixture_requires_offsets`: a fixture time without a UTC offset raises `ValueError` naming the event id.
 17. `test_auth_cli_fails_without_refresh_token`: no refresh token prints an error to stderr and exits non-zero.
+18. `test_permanent_4xx_raises_calendar_auth_error`: a 400 from the token URL and a 403 from events each raise `CalendarAuthError` after one request, with no retry and no body text; a 429 is still retried and raises a plain `CalendarError`.
 
 (Check 12 also asserts `prompt="consent"` and `access_type="offline"`.)
 

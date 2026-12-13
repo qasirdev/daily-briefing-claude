@@ -83,6 +83,9 @@ class CostRecorder(MemoryLimitRecorder):
     async def run_ids_before(self, cutoff: date) -> list[uuid.UUID]:
         return []
 
+    async def mark_degraded(self, run_id: uuid.UUID) -> None:
+        return None
+
 
 class RecordingLlm:
     """Wraps a client and keeps the raw reply texts (for `--record`)."""

@@ -214,6 +214,10 @@ async def _run(
                 existing = await runs.find_run_for_day(today)
                 if existing is not None and _resumable(existing):
                     resume_id = existing.id
+            if resume_id is not None:
+                before = await runs.get_run(resume_id)
+                after = before.last_confirmed_step if before is not None else None
+                print(f"resuming after: {after or 'start'}")
             async with build_deps(settings) as ctx:
                 result = await run_briefing(
                     ctx.graph_deps,
@@ -231,6 +235,8 @@ async def _run(
         print(f"error: {result.error_code}")
     if result.problems:
         print(f"problems: {', '.join(result.problems)}")
+    if result.degraded:
+        print(f"degraded: {', '.join(result.degraded)}")
     print(f"cost: ${cost}")
     print(f"next run: {next_run_at(datetime.now(UTC), settings.briefing_tz, settings.briefing_at)}")
     return 0 if result.status == "succeeded" else 1

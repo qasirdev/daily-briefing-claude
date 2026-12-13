@@ -178,3 +178,39 @@ async def test_run_state(db_sessionmaker: async_sessionmaker[AsyncSession]) -> N
     await store.finish_run(run_id, "failed", None, "run_timeout")
     assert await store.run_state(run_id) == RunState("failed", "run_timeout")
     assert await store.run_state(uuid.uuid4()) is None
+
+
+async def test_get_run_names_last_confirmed_step(
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    store = RunStore(db_sessionmaker)
+    run_id = await store.create_run(date(2026, 12, 14), "v1")
+    view = await store.get_run(run_id)
+    assert view is not None and view.last_confirmed_step is None
+    t0 = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
+    await store.record_step(run_id, "load_inputs", "ok", t0, t0, {})
+    await store.record_step(run_id, "screen", "ok", t0 + timedelta(seconds=1), t0, {})
+    await store.record_step(
+        run_id, "generate", "error", t0 + timedelta(seconds=2), t0, {"error": "LlmError"}
+    )
+    view = await store.get_run(run_id)
+    assert view is not None
+    assert view.last_confirmed_step == "screen"
+
+
+async def test_degraded_run_does_not_count_as_done(
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    store = RunStore(db_sessionmaker)
+    day = date(2026, 12, 14)
+    degraded = await store.create_run(day, "v1")
+    await store.mark_degraded(degraded)
+    await store.finish_run(degraded, "succeeded", "allow", None)
+    view = await store.get_run(degraded)
+    assert view is not None and view.degraded is True
+    assert await store.has_succeeded_run(day) is False
+    full = await store.create_run(day, "v1")
+    await store.finish_run(full, "succeeded", "allow", None)
+    assert await store.has_succeeded_run(day) is True
+    with pytest.raises(LookupError):
+        await store.mark_degraded(uuid.uuid4())

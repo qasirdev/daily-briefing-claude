@@ -2,6 +2,7 @@
 
 import uuid
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from langchain_core.runnables import RunnableConfig
@@ -13,18 +14,22 @@ from backend.app.features.briefing.graph import (
     build_graph,
     task_input,
 )
+from backend.app.features.briefing.prompt import CALENDAR_DEGRADED_NOTE
 from backend.app.features.briefing.store import MemoryBriefingStore
 from backend.app.features.briefing.tests.fakes import (
     GOOD_REPLY,
     RUN_DATE,
+    TASK_ONLY_REPLY,
     TZ,
     UNKNOWN_SOURCE_REPLY,
+    FailingCalendar,
     FakeRuns,
     TaskLoader,
     TokenCalendar,
     calendar,
     make_deps,
 )
+from backend.app.features.calendar.source import CalendarError, CalendarScopeError
 from backend.app.features.llm.client import LlmReply, LlmUsage
 from backend.app.features.llm.fake import FakeLlm
 from backend.app.features.runs.limits import BudgetExceededError, RunLimits
@@ -129,6 +134,7 @@ async def test_state_never_holds_tokens() -> None:
         "problems",
         "attempts",
         "outcome",
+        "degraded",
     }
     assert set(result) <= allowed
 
@@ -166,6 +172,48 @@ async def test_limits_enforced_without_run_store() -> None:
         await graph.ainvoke(state, config)
     assert info.value.code == "budget_calls"
     assert len(llm.calls) == 1
+
+
+async def _run_with_runs(
+    llm: FakeLlm, runs: FakeRuns, store: MemoryBriefingStore, source: FailingCalendar
+) -> tuple[uuid.UUID, dict[str, Any]]:
+    run_id = await runs.create_run(RUN_DATE, "v1")
+    graph = build_graph(make_deps(llm, runs=runs, store=store, source=source)).compile(
+        checkpointer=InMemorySaver()
+    )
+    state: BriefingState = {"run_id": str(run_id), "run_date": RUN_DATE.isoformat(), "tz": TZ}
+    return run_id, await graph.ainvoke(state, {"configurable": {"thread_id": str(run_id)}})
+
+
+async def test_calendar_failure_degrades_briefing() -> None:
+    runs = FakeRuns()
+    store = MemoryBriefingStore()
+    llm = FakeLlm([TASK_ONLY_REPLY])
+    failure = CalendarError("Google Calendar request failed after 3 attempts: HTTP 503")
+    run_id, result = await _run_with_runs(llm, runs, store, FailingCalendar(failure))
+    assert result["outcome"] == "persist"
+    assert result["degraded"] == ["calendar"]
+    assert result["inputs"]["events"] == []
+    assert runs.degraded == [run_id]
+    (load,) = [(status, detail) for _, name, status, detail in runs.steps if name == "load_inputs"]
+    assert load == ("ok", {"calendar": "degraded", "error": "CalendarError"})
+    _, briefing = store.saved[RUN_DATE]
+    assert {s.kind for item in briefing.items for s in item.sources} == {"task"}
+    assert CALENDAR_DEGRADED_NOTE in llm.calls[0][1]
+
+
+async def test_calendar_scope_error_still_aborts() -> None:
+    runs = FakeRuns()
+    store = MemoryBriefingStore()
+    llm = FakeLlm([TASK_ONLY_REPLY])
+    source = FailingCalendar(CalendarScopeError("Google granted a scope other than read-only"))
+    with pytest.raises(CalendarScopeError):
+        await _run_with_runs(llm, runs, store, source)
+    assert store.saved == {}
+    assert runs.degraded == []
+    assert llm.calls == []
+    (load,) = [(status, detail) for _, name, status, detail in runs.steps if name == "load_inputs"]
+    assert load == ("error", {"error": "CalendarScopeError"})
 
 
 async def test_task_out_converts_to_input() -> None:

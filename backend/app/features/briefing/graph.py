@@ -28,7 +28,13 @@ from backend.app.features.briefing.schema import (
 )
 from backend.app.features.briefing.store import BriefingStore
 from backend.app.features.briefing.validate import parse_reply, validate_briefing
-from backend.app.features.calendar.source import CalendarEvent, CalendarSource
+from backend.app.features.calendar.source import (
+    CalendarAuthError,
+    CalendarError,
+    CalendarEvent,
+    CalendarScopeError,
+    CalendarSource,
+)
 from backend.app.features.llm.client import LlmClient, LlmReply, LlmUsage
 from backend.app.features.runs.limits import (
     LimitRecorder,
@@ -58,6 +64,7 @@ class BriefingState(TypedDict, total=False):
     problems: list[str]
     attempts: int
     outcome: str
+    degraded: list[str]  # input codes read as empty after a transient failure, e.g. "calendar"
 
 
 class RunRecorder(StepRecorder, Protocol):
@@ -84,6 +91,8 @@ class RunRecorder(StepRecorder, Protocol):
     async def run_exists(self, run_id: uuid.UUID) -> bool: ...
 
     async def run_ids_before(self, cutoff: date) -> list[uuid.UUID]: ...
+
+    async def mark_degraded(self, run_id: uuid.UUID) -> None: ...
 
 
 @dataclass
@@ -232,17 +241,30 @@ def build_graph(deps: GraphDeps) -> StateGraph[BriefingState]:
         return reply
 
     async def load_inputs(state: BriefingState) -> BriefingState:
-        async with step(state, "load_inputs") as span:
+        result = StepResult()
+        async with step(state, "load_inputs", result) as span:
             tasks = await deps.load_tasks()
-            events = await deps.calendar.events_for_day(
-                date.fromisoformat(state["run_date"]), ZoneInfo(state["tz"])
-            )
-            set_attrs(span, items_count=len(tasks) + len(events))
+            degraded: list[str] = []
+            try:
+                events = await deps.calendar.events_for_day(
+                    date.fromisoformat(state["run_date"]), ZoneInfo(state["tz"])
+                )
+            except (CalendarScopeError, CalendarAuthError):
+                raise  # a wrong scope or a permanent auth failure aborts the run
+            except CalendarError as exc:
+                # Transient: carry on with tasks only, and say so (class name only, rule 2).
+                events = []
+                degraded = ["calendar"]
+                result.detail.update(calendar="degraded", error=type(exc).__name__)
+                if deps.runs is not None:
+                    await deps.runs.mark_degraded(uuid.UUID(state["run_id"]))
+            set_attrs(span, items_count=len(tasks) + len(events), degraded_count=len(degraded))
             return {
                 "raw": {
                     "tasks": [t.model_dump(mode="json") for t in tasks],
                     "events": [_event_dict(e) for e in events],
-                }
+                },
+                "degraded": degraded,
             }
 
     async def screen(state: BriefingState) -> BriefingState:
@@ -254,7 +276,9 @@ def build_graph(deps: GraphDeps) -> StateGraph[BriefingState]:
     async def generate(state: BriefingState) -> BriefingState:
         result = StepResult()
         async with step(state, "generate", result):
-            system, user = build_messages(BriefingInputs.model_validate(state["inputs"]))
+            system, user = build_messages(
+                BriefingInputs.model_validate(state["inputs"]), degraded=state.get("degraded", [])
+            )
             reply = await call_llm(
                 state, "briefing", deps.llm, system, user, BRIEFING_JSON_SCHEMA, result
             )
@@ -281,6 +305,7 @@ def build_graph(deps: GraphDeps) -> StateGraph[BriefingState]:
                 BriefingInputs.model_validate(state["inputs"]),
                 state["reply"],
                 state["problems"],
+                degraded=state.get("degraded", []),
             )
             reply = await call_llm(
                 state, "briefing", deps.llm, system, user, BRIEFING_JSON_SCHEMA, result

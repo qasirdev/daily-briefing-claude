@@ -10,7 +10,8 @@ Spec: `specs/009-runs.md`.
 - `limits.py`: `RunLimits`, `limited_call`, `BudgetExceededError`, `TERMINAL_ERROR_CODES`, `LimitRecorder`, `MemoryLimitRecorder`.
 
 ## Contracts
-- `RunStore(sessionmaker)`: `create_run`, `record_step`, `reserve_llm_call`, `add_usage` (returns cumulative cost), `finish_run` (overwrites an earlier outcome), `find_run_for_day`, `run_ids_before(cutoff)` (no lower bound), `run_exists`, `run_state`, `get_run`. One short session per call.
+- `RunStore(sessionmaker)`: `create_run`, `record_step`, `reserve_llm_call`, `add_usage` (returns cumulative cost), `finish_run` (overwrites an earlier outcome), `find_run_for_day`, `has_succeeded_run` (degraded runs do not count), `mark_degraded`, `run_ids_before(cutoff)` (no lower bound), `run_exists`, `run_state`, `get_run`. One short session per call.
+- `RunView.last_confirmed_step`: the latest `ok` step (steps ordered by `started_at`, `id`), derived in `_view`.
 - `reserve_llm_call` is one conditional `UPDATE … RETURNING`, so the call cap holds under concurrency. A failed call keeps its reservation.
 - `add_usage` updates in SQL (no read-modify-write); `models` keeps first-seen order, no duplicates.
 - `app_span(name, *, tracer=None)`: span with no exception text; ERROR status without description on failure, re-raises. Every app span uses it.

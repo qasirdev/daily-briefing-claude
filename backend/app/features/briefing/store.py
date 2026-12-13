@@ -8,13 +8,14 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Protocol
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import Select, delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.features.briefing.schema import Briefing, Source
 from backend.app.features.db.models import Briefing as BriefingRow
 from backend.app.features.db.models import BriefingItem as BriefingItemRow
+from backend.app.features.db.models import Run
 
 
 class BriefingStore(Protocol):
@@ -36,6 +37,7 @@ class BriefingView:
     briefing_date: date
     created_at: datetime
     items: list[BriefingItemView]
+    degraded: bool  # the run read some inputs as empty (`runs.degraded`)
 
 
 def _source_key(source: Source) -> str:
@@ -47,7 +49,7 @@ def _source(key: str) -> Source:
     return Source.model_validate({"kind": kind, "id": source_id})
 
 
-def _view(row: BriefingRow) -> BriefingView:
+def _view(row: BriefingRow, degraded: bool) -> BriefingView:
     return BriefingView(
         run_id=row.run_id,
         briefing_date=row.briefing_date,
@@ -62,7 +64,12 @@ def _view(row: BriefingRow) -> BriefingView:
             )
             for item in row.items
         ],
+        degraded=degraded,
     )
+
+
+def _with_degraded() -> Select[BriefingRow, bool]:
+    return select(BriefingRow, Run.degraded).join(Run, Run.id == BriefingRow.run_id)
 
 
 class SqlBriefingStore:
@@ -104,15 +111,19 @@ class SqlBriefingStore:
 
     async def latest_for(self, day: date) -> BriefingView | None:
         async with self._sessionmaker() as session:
-            row = await session.scalar(select(BriefingRow).where(BriefingRow.briefing_date == day))
-            return _view(row) if row is not None else None
+            found = (
+                await session.execute(_with_degraded().where(BriefingRow.briefing_date == day))
+            ).one_or_none()
+            return _view(found[0], found[1]) if found is not None else None
 
     async def latest(self) -> BriefingView | None:
         async with self._sessionmaker() as session:
-            row = await session.scalar(
-                select(BriefingRow).order_by(BriefingRow.briefing_date.desc()).limit(1)
-            )
-            return _view(row) if row is not None else None
+            found = (
+                await session.execute(
+                    _with_degraded().order_by(BriefingRow.briefing_date.desc()).limit(1)
+                )
+            ).first()
+            return _view(found[0], found[1]) if found is not None else None
 
 
 class MemoryBriefingStore:
