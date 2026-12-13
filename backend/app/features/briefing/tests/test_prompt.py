@@ -52,7 +52,16 @@ def test_repair_lists_problems() -> None:
     )
     assert rsystem == system
     assert ruser.startswith(user)
-    assert "Your previous reply had these problems:\nwrong_date\nduplicate_item:1\n" in ruser
+    assert "Your previous reply had these problems:\n<untrusted_data>" in ruser
     assert ruser.count("<untrusted_data>") == 2
     assert ruser.count("</untrusted_data>") == 2
     assert ruser.rstrip().endswith("Reply again with corrected JSON only.")
+
+
+def test_repair_problems_inside_untrusted_block() -> None:
+    _, ruser = build_repair_messages(_inputs(), "prev", ["wrong_date", "duplicate_item:1"])
+    tail = ruser.split("Your previous reply had these problems:", 1)[1]
+    block = tail.split("<untrusted_data>", 1)[1].split("</untrusted_data>", 1)[0]
+    assert "wrong_date" in block and "duplicate_item:1" in block and "prev" in block
+    outside = tail.replace(block, "")
+    assert "wrong_date" not in outside and "duplicate_item" not in outside

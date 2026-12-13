@@ -33,11 +33,10 @@ def build_messages(inputs: BriefingInputs) -> tuple[str, str]:
 def build_repair_messages(
     inputs: BriefingInputs, previous_reply: str, problems: list[str]
 ) -> tuple[str, str]:
-    lines = "\n".join(problems)
     user = (
         f"{_user_message(inputs)}\n\n"
-        f"Your previous reply had these problems:\n{lines}\n\n"
-        f"{render_untrusted({'previous_reply': previous_reply})}\n\n"
+        "Your previous reply had these problems:\n"
+        f"{render_untrusted({'problems': problems, 'previous_reply': previous_reply})}\n\n"
         "Reply again with corrected JSON only."
     )
     return _system_prompt(), user

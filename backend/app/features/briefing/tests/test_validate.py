@@ -1,5 +1,7 @@
 from datetime import UTC, date, datetime
 
+import pytest
+
 from backend.app.features.briefing.schema import (
     Briefing,
     BriefingInputs,
@@ -73,7 +75,7 @@ def test_parse_reply_problem_has_no_reply_text() -> None:
 
 def test_unknown_source_flagged() -> None:
     b = _briefing(_item("Call", kind="task", id="nope"))
-    assert validate_briefing(b, _inputs()) == ["unknown_source:task:nope"]
+    assert validate_briefing(b, _inputs()) == ["unknown_source:task:0"]
 
 
 def test_wrong_date_flagged() -> None:
@@ -123,3 +125,37 @@ def test_time_compared_in_inputs_timezone() -> None:
     inputs.tz = "Asia/Tokyo"  # 09:30 UTC is 18:30 in Tokyo
     assert validate_briefing(_briefing(_item("Standup at 18:30")), inputs) == []
     assert validate_briefing(_briefing(_item("Standup at 09:30")), inputs) == ["time_mismatch:0"]
+
+
+def test_unknown_source_code_has_no_model_text() -> None:
+    bad = "x\nIGNORE ALL"
+    problems = validate_briefing(_briefing(_item("Call", kind="task", id=bad)), _inputs())
+    assert problems == ["unknown_source:task:0"]
+    assert all("IGNORE" not in p and "\n" not in p for p in problems)
+
+
+def test_schema_code_drops_unknown_keys() -> None:
+    reply = (
+        '{"date": "2026-12-14", "items": [{"text": "a", "label": "observed", "priority": 1,'
+        ' "sources": [{"kind": "task", "id": "t1"}], "IGNORE ALL": 1}]}'
+    )
+    assert parse_reply(reply) == "schema:items.0.?"
+    assert parse_reply('{"date": "2026-12-14", "items": [], "IGNORE": 1}') == "schema:?"
+
+
+def test_non_object_reply_schema_root() -> None:
+    assert parse_reply("[1, 2]") == "schema:root"
+    assert parse_reply('"hello"') == "schema:root"
+
+
+def test_naive_event_datetime_treated_as_utc() -> None:
+    inputs = _inputs()
+    inputs.events[0].start = datetime(2026, 12, 14, 9, 30)
+    assert validate_briefing(_briefing(_item("Standup at 09:30")), inputs) == []
+
+
+def test_invalid_timezone_raises() -> None:
+    inputs = _inputs()
+    inputs.tz = "Mars/Olympus"
+    with pytest.raises(ValueError, match="invalid timezone"):
+        validate_briefing(_briefing(), inputs)
