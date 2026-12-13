@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from backend.app import cli
+from backend.app.features.config.settings import Settings
 
 
 def test_eval_command_offline_writes_report(
@@ -51,3 +52,21 @@ def test_record_without_live_is_refused() -> None:
     with pytest.raises(SystemExit) as info:
         cli.main(["eval", "--record"])
     assert info.value.code == 2
+
+
+def test_live_with_judge_in_chain_exits_before_any_llm_call(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    settings = Settings(
+        llm_openrouter_models=["openai/gpt-oss-120b:free"], llm_judge_model="openai/gpt-oss-120b"
+    )
+    monkeypatch.setattr(cli, "load_settings", lambda **_: settings)
+
+    def no_client(*args: object, **kwargs: object) -> None:
+        raise AssertionError("an LLM client was built")
+
+    monkeypatch.setattr(cli, "client_from_settings", no_client)
+    monkeypatch.setattr("backend.app.features.evals.judge.client_from_settings", no_client)
+    report = tmp_path / "report.json"
+    assert cli.main(["eval", "--live", "--report", str(report)]) != 0
+    assert not report.exists()

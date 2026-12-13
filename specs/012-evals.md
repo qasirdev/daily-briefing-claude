@@ -14,8 +14,9 @@ A golden set of invented briefing cases, scorers for citations, coverage, labels
 - `--live` resolves the OpenRouter key from the keychain inside the app (human-only, rule 12) and fails to start when `LLM_JUDGE_MODEL` is in the briefing chain; it exits 1 when not passed. `--offline` never loads settings.
 - The report is JSON with sorted keys and `Decimal` as strings. It holds ids, status, scores, cost and problem codes, never briefing, task or event text (rule 2).
 - The judge (`judge.py`) is one LLM call per case with the rubric as system prompt and the case inputs plus briefing inside one `render_untrusted` block. It asks for JSON `{"score", "reason"}`; the score is clamped to 0..1, the reason screened and cut to 300 chars; any other reply (including a non-finite score or an integer too large for a float) scores 0.0 with reason `judge_invalid_reply`. The reason is never logged or written to reports. The client has no temperature setting, so the call uses the provider default.
+- The judge screens the case inputs (`screen_text` with `LIMITS`) before the `render_untrusted` block, as the briefing graph does (rule 4). A case whose `llm_for` raises (e.g. a malformed recording) scores citation 0 with `error:<Class>`.
 - The judge uses its own client with only `LLM_JUDGE_MODEL`, never the briefing chain. `judge_from_settings` raises `ValueError("judge model must differ from the briefing chain")` when the judge id equals a chain id, ignoring a `:free` suffix on both sides. A judge exception adds problem `judge_error:<Class>` and leaves that case's judge `None`. Judge cost is added to `judge_cost_usd`, not to the briefing cost.
-- `.github/workflows/evals.yml` runs on pull requests touching the agent paths and on manual dispatch (read-only token). With the `OPENROUTER_API_KEY` secret it runs `eval --live --record` and fails the job when the gate fails; without it, it runs `--offline` with a notice that the gate is not active. The report (and live recordings) are uploaded as artifacts.
+- `.github/workflows/evals.yml` runs on pull requests touching the agent, config, calendar, CLI or eval paths (job timeout 15 minutes) and on manual dispatch (read-only token). With the `OPENROUTER_API_KEY` secret it runs `eval --live --record` and fails the job when the gate fails; without it, it runs `--offline` with a notice that the gate is not active. The report (and live recordings) are uploaded as artifacts.
 - `make check` runs no evals. LangSmith upload stays off: `disable_third_party_tracing()` also sets `LANGSMITH_TRACING_V2=false`.
 
 ## Acceptance checks
@@ -33,7 +34,7 @@ A golden set of invented briefing cases, scorers for citations, coverage, labels
 12. `test_threshold_all_cited_and_cost_gate`: aggregate 0.9 with one case costing $0.06 is not passed.
 13. `test_report_json_shape`: sorted keys, decimals as strings, codes only.
 14. `test_failing_case_does_not_abort_the_run`: an exception scores that case `citation 0` with `error:<Class>`.
-15. `test_judge_model_in_chain_is_refused`: a judge model inside the briefing chain stops the live run.
+15. `test_judge_model_in_chain_is_refused`: a judge model inside the briefing chain stops the live run (`test_live_with_judge_in_chain_exits_before_any_llm_call`: the CLI exits non-zero before any LLM client is built).
 16. `test_eval_command_offline_writes_report`: the CLI writes the report and exits 0 offline; `--record` without `--live` is refused.
 17. `test_disable_third_party_tracing_forces_langsmith_off`: also sets `LANGSMITH_TRACING_V2=false`.
 18. `test_judge_parses_score`: a valid JSON reply gives its score, reason and cost.
@@ -46,8 +47,10 @@ A golden set of invented briefing cases, scorers for citations, coverage, labels
 25. `test_judge_error_is_recorded_without_aborting`: a judge exception gives `judge_error:<Class>` and judge `None`.
 26. `test_live_perfect_run_passes_and_gate_is_active`: a live run reports `gate_active` true and can pass.
 27. `test_label_on_uncited_source_is_a_miss`: a `labels` entry whose id is never cited scores 0 for that entry.
-28. `test_evals_workflow_is_pinned_and_gated`: `evals.yml` has the path filters, read-only permissions, 40-hex pinned actions, the live step on `HAS_OPENROUTER_KEY == 'true'`, the offline step on the negation, and no `continue-on-error`.
+28. `test_evals_workflow_is_pinned_and_gated`: `evals.yml` has the path filters (agent, config, calendar, CLI, evals), a 15-minute timeout, read-only permissions, 40-hex pinned actions, the live step on `HAS_OPENROUTER_KEY == 'true'`, the offline step on the negation, and no `continue-on-error`.
 29. `test_judge_error_on_one_case_blocks_the_gate`: a judge error on one case makes `judge_complete` and `passed` false.
+30. `test_judge_inputs_are_screened_before_the_block`: control characters are stripped and fields cut to `LIMITS` before the judge prompt, inside one block.
+31. `test_malformed_recording_scores_that_case_as_error`: invalid JSON in one recording scores that case `error:JSONDecodeError`; the run goes on.
 
 ## Out of scope
 - Recording real replies (human or CI secret, `--live --record`); until the secret exists the gate is not active.

@@ -270,3 +270,18 @@ def test_judge_model_in_chain_ignores_free_suffix() -> None:
     for settings in (free_chain, free_judge):
         with pytest.raises(JudgeModelInChainError):
             check_judge_not_in_chain(settings)
+
+
+async def test_malformed_recording_scores_that_case_as_error(tmp_path: Path) -> None:
+    (tmp_path / "bad.json").write_text("{not json", encoding="utf-8")
+    _record(tmp_path, "good", [_reply("e1")])
+    report = await run_evals(
+        [_case("bad"), _case("good")],
+        llm_for=offline_llm_for(tmp_path),
+        judge=None,
+        mode="offline",
+    )
+    by_id = {c["id"]: c for c in report.cases}
+    assert by_id["bad"]["citation"] == 0.0
+    assert by_id["bad"]["problems"] == ["error:JSONDecodeError"]
+    assert by_id["good"]["citation"] == 1.0

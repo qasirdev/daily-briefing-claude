@@ -14,7 +14,7 @@ from backend.app.features.briefing.schema import Briefing
 from backend.app.features.config.settings import Settings
 from backend.app.features.evals.cases import EvalCase
 from backend.app.features.llm.client import LlmClient, client_from_settings
-from backend.app.features.screening.screen import render_untrusted, screen_text
+from backend.app.features.screening.screen import LIMITS, render_untrusted, screen_text
 
 REASON_MAX = 300
 INVALID_REPLY = "judge_invalid_reply"
@@ -64,6 +64,14 @@ def _parse(text: str) -> tuple[float, str] | None:
     return value, reason_text
 
 
+def _screened(row: dict[str, Any]) -> dict[str, Any]:
+    """Screen free-text fields with the same limits the briefing graph uses (rule 4)."""
+    return {
+        key: screen_text(value, max_len=LIMITS[key]).text if key in LIMITS else value
+        for key, value in row.items()
+    }
+
+
 class LlmJudge:
     def __init__(self, llm: LlmClient) -> None:
         self._llm = llm
@@ -72,8 +80,8 @@ class LlmJudge:
         user = render_untrusted(
             {
                 "date": case.date.isoformat(),
-                "tasks": [t.model_dump(mode="json") for t in case.tasks],
-                "events": [e.model_dump(mode="json") for e in case.events],
+                "tasks": [_screened(t.model_dump(mode="json")) for t in case.tasks],
+                "events": [_screened(e.model_dump(mode="json")) for e in case.events],
                 "briefing": briefing.model_dump(mode="json"),
             }
         )

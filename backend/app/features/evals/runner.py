@@ -203,11 +203,16 @@ async def run_evals(
     total_cost = Decimal("0")
     judge_cost = Decimal("0")
     for case in cases:
-        llm = llm_for(case)
-        if llm is None:
-            rows.append({"id": case.id, "status": "skipped"})
-            continue
-        briefing, problems, cost = await _run_case(case, llm)
+        try:
+            llm = llm_for(case)
+        except Exception as exc:
+            # A malformed recording scores this case 0; the class name only (rule 2).
+            briefing, problems, cost = None, [f"error:{type(exc).__name__}"], Decimal("0")
+        else:
+            if llm is None:
+                rows.append({"id": case.id, "status": "skipped"})
+                continue
+            briefing, problems, cost = await _run_case(case, llm)
         scores = score_case(case, briefing, problems)
         if judge is not None and briefing is not None:
             try:

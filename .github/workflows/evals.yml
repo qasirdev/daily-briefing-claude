@@ -7,6 +7,9 @@ on:
       - "backend/app/features/llm/**"
       - "backend/app/features/screening/**"
       - "backend/app/features/evals/**"
+      - "backend/app/features/config/**"
+      - "backend/app/features/calendar/**"
+      - "backend/app/cli.py"
       - ".github/workflows/evals.yml"
   workflow_dispatch:
 
@@ -16,6 +19,7 @@ permissions:
 jobs:
   evals:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       HAS_OPENROUTER_KEY: ${{ secrets.OPENROUTER_API_KEY != '' }}
     steps:

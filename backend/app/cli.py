@@ -6,6 +6,7 @@ Output carries only ids, status, counts, cost and times, never task or event tex
 import argparse
 import asyncio
 import logging
+import sys
 import uuid
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -38,6 +39,7 @@ from backend.app.features.evals.judge import judge_from_settings
 from backend.app.features.evals.runner import (
     OFFLINE_MODEL,
     Judge,
+    JudgeModelInChainError,
     check_judge_not_in_chain,
     offline_llm_for,
     recording_llm_for,
@@ -294,7 +296,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.record and not args.live:
             parser.error("--record needs --live")
         live_settings = load_settings() if args.live else None
-        return asyncio.run(_eval(live_settings, args.live, args.record, args.report))
+        try:
+            return asyncio.run(_eval(live_settings, args.live, args.record, args.report))
+        except (JudgeModelInChainError, ValueError) as exc:
+            print(f"eval refused: {exc}", file=sys.stderr)
+            return 1
     if args.command == "migrate":
         _migrate()
         return 0
