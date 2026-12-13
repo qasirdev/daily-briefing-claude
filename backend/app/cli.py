@@ -60,6 +60,10 @@ ROOT = Path(__file__).resolve().parents[2]
 EVALS_DIR = Path(__file__).parent / "features" / "evals"
 
 
+class EvalRefusedError(Exception):
+    """A live eval refused at start-up (fixed message, never user data)."""
+
+
 class RunLike(Protocol):
     @property
     def id(self) -> uuid.UUID: ...
@@ -233,6 +237,8 @@ async def _eval(settings: Settings | None, live: bool, record: bool, report_path
         if settings is None:
             raise ValueError("live evals need settings")
         check_judge_not_in_chain(settings)
+        if settings.openrouter_api_key is None:
+            raise EvalRefusedError("OPENROUTER_API_KEY is not set")
         judge = judge_from_settings(settings)
         client = client_from_settings(settings)
 
@@ -298,7 +304,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         live_settings = load_settings() if args.live else None
         try:
             return asyncio.run(_eval(live_settings, args.live, args.record, args.report))
-        except (JudgeModelInChainError, ValueError) as exc:
+        except JudgeModelInChainError:
+            print(
+                "eval refused: LLM_JUDGE_MODEL must not be in the briefing model chain",
+                file=sys.stderr,
+            )
+            return 1
+        except EvalRefusedError as exc:
             print(f"eval refused: {exc}", file=sys.stderr)
             return 1
     if args.command == "migrate":

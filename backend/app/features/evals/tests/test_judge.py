@@ -120,7 +120,7 @@ def test_evals_workflow_is_pinned_and_gated() -> None:
     uses = re.findall(r"uses:\s*(\S+)", text)
     assert uses
     assert all(re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", u) for u in uses)
-    assert data["jobs"]["evals"]["timeout-minutes"] == 15
+    assert data["jobs"]["evals"]["timeout-minutes"] == 30
     steps = {step["name"]: step for step in data["jobs"]["evals"]["steps"] if "name" in step}
     live, offline = steps["Live evals (gate)"], steps["Offline evals (no gate)"]
     assert live["if"] == "env.HAS_OPENROUTER_KEY == 'true'"

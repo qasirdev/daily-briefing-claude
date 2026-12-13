@@ -1,0 +1,140 @@
+# Final setup: from the test setup to your real accounts
+
+Do these steps yourself, in order, in a terminal at the repo root. Agents never run them: they
+resolve keychain references and touch your real accounts (standing rule 12).
+
+Commands are `make <target>` or `uv run python -m backend.app.cli <command>`. Every
+`security add-generic-password ... -w` below prompts for the value, so the secret never lands in your shell
+history. Add `-U` to update an item that already exists.
+
+## 1. Prerequisites
+
+1. `brew install uv gh gitleaks`, then `make setup` (enables the pre-commit secret scan) and `uv sync`.
+2. Start a Postgres you can keep (the dev one is for tests only): `make db-up` is fine for the test phase.
+3. Copy the settings file and keep it out of git: `cp .env.example .env`. It holds only
+   `keychain:<service>` references and non-secret settings. The app reads it from the repo directory
+   (`env_file=".env"` is relative to the working directory; both launchd jobs set `WorkingDirectory`
+   to the repo and the CLI is started with `uv run --directory <repo>`).
+
+## 2. OpenRouter
+
+1. Add $10 of credit (it raises the free-model limits and covers the paid models; one briefing costs
+   roughly $0.0006 on the default chain).
+2. Create two API keys, each with a spend limit: one for development, one for CI.
+3. Development key into the keychain:
+   `security add-generic-password -s daily-briefing-openrouter -a "$USER" -w`
+4. CI key into the repo secrets (prompts for the value):
+   `gh secret set OPENROUTER_API_KEY --repo qasirdev/daily-briefing-claude`
+5. Before any real calendar data: in OpenRouter privacy settings allow only providers that do not train on
+   or retain your data. The app already sends `provider.data_collection: deny` (`OPENROUTER_DATA_COLLECTION=deny`),
+   so free endpoints that collect data are skipped and the paid model in the chain answers.
+   The default chain in `.env.example` is `LLM_OPENROUTER_MODELS=openai/gpt-oss-120b,openai/gpt-4o-mini`.
+
+## 3. App access token and session secret
+
+The app refuses to start without both (standing rule 1). Generate and store them; the value is piped into
+the prompt, or type your own when asked:
+
+```
+openssl rand -base64 32 | pbcopy   # paste at each prompt below, then clear the clipboard
+security add-generic-password -s daily-briefing-app-access-token -a "$USER" -w
+security add-generic-password -s daily-briefing-session-secret -a "$USER" -w
+```
+
+Use two different values. The access token is what you type on the `/login` page.
+
+## 4. Google Cloud
+
+1. Create a Google Cloud project.
+2. Enable the Google Calendar API.
+3. OAuth consent screen: user type External, publishing status Testing. Add your test Google account as a
+   test user. The app asks for the read-only calendar scope only.
+4. Create an OAuth client of type Desktop app. Put the client id in `.env` as `GOOGLE_CLIENT_ID=...`
+   (not secret) and the client secret into the keychain:
+   `security add-generic-password -s daily-briefing-google-client-secret -a "$USER" -w`
+5. Run the consent flow signed in as the TEST account:
+   `uv run python -m backend.app.cli google-auth`
+   Your browser opens; approve. The refresh token is printed once. Store it:
+   `security add-generic-password -U -s daily-briefing-google-refresh-token -a "$USER" -w`
+6. In `.env` set `CALENDAR_SOURCE=google` (and `CALENDAR_ID=primary`, or the test calendar's id). Verify
+   with the smoke checks in step 8 against the test account.
+7. Repeat with the REAL account: add it as a test user on the consent screen (or publish the app if you
+   prefer; Testing mode refresh tokens expire after 7 days, so publish or re-run step 5 if runs start failing with a
+   Google auth error), run `google-auth` again signed in as the real account, and update the keychain item with the
+   new refresh token (`-U`). Only do this after step 2.5.
+
+## 5. Production database
+
+Use a direct or session-mode Postgres connection, not a transaction-mode pooler: `run` holds a session
+advisory lock, which a transaction pooler breaks (spec 011). Store the whole URL as a keychain item and
+reference it from `.env`:
+
+```
+security add-generic-password -s daily-briefing-database-url -a "$USER" -w   # postgresql+psycopg://user:pass@host:5432/db
+```
+
+then set `DATABASE_URL=keychain:daily-briefing-database-url` in `.env`. Any setting whose value starts with
+`keychain:` is resolved inside the app process.
+
+## 6. Migrate
+
+`make migrate`
+
+## 7. Check the checks
+
+`make check` and `make eval` need no network, database or keys. Run them once to confirm the checkout is healthy.
+
+## 8. Human smoke checks
+
+1. `make run`: prints a run id, a status, an item count, cost and `next run: ...`. No task or event text is printed.
+2. `make run` again: prints `already done` and exits 0 (once-per-day no-op).
+3. `make serve`, open http://127.0.0.1:8000/ , log in with the access token. Without logging in every page
+   redirects to `/login`.
+4. Add a task on `/tasks`; confirm it shows in the next briefing.
+5. On `/` open a run link: `/runs/<id>` shows status, models, tokens, cost and step durations.
+6. Every briefing item shows a source and an observed or suggested label.
+
+## 9. Schedule it
+
+```
+scripts/install_launchd.sh            # 09:00 Monday to Friday; or --at HH:MM
+```
+
+This installs two launch agents (`dev.daily-briefing.run` and `dev.daily-briefing.serve`) into
+`~/Library/LaunchAgents` and loads them. Logs go to `~/Library/Logs/daily-briefing/`
+(`run.out.log`, `run.err.log`, `serve.out.log`, `serve.err.log`). The web app stays up on 127.0.0.1:8000.
+Remove with `scripts/install_launchd.sh --uninstall`.
+
+Wake the Mac a few minutes early:
+
+```
+sudo pmset repeat wakeorpoweron MTWRF 08:55:00
+```
+
+If the Mac was asleep at 09:00, launchd runs the missed job when it wakes. That is safe: the CLI treats a day
+that already has a succeeded run as a no-op, and an advisory lock stops two runs at once.
+
+## 10. A week of runs
+
+Each weekday check `/` for the briefing and `/runs/<id>` for status, cost (target under $0.05 per run) and
+steps; read the logs for ids, counts and codes only. A failed run resumes from its last checkpoint with
+`uv run python -m backend.app.cli run --resume <run id>`.
+
+## 11. Turn on the eval gate
+
+1. The CI key from step 2.4 makes `.github/workflows/evals.yml` run live (`eval --live --record`). Until it
+   is set, the workflow runs offline and the gate is not active.
+2. Trigger it (manual dispatch or a PR touching the agent paths). The gate passes at aggregate >= 0.85, every
+   case fully cited, and every case at most $0.05.
+3. Download the `eval-live` artifact, copy `backend/app/features/evals/recordings/` into the repo, and commit
+   them so `make eval` replays real replies.
+
+## 12. Phase 1 exit checklist
+
+- [ ] A real briefing on each weekday for one week, produced by the launchd job.
+- [ ] Every briefing item cites a task id or calendar event id from that run's input (`/runs/<id>`, evals).
+- [ ] Each item labelled observed or suggested.
+- [ ] The eval gate is active in CI and passing (step 11).
+- [ ] Cost and tokens recorded for each run; cost under $0.05.
+- [ ] A part-way failure resumes from its checkpoint (`run --resume`), no repeated steps.
+- [ ] No real calendar data in the repo, CI, logs or demo; `.env` holds only `keychain:` references.

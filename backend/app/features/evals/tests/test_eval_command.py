@@ -70,3 +70,24 @@ def test_live_with_judge_in_chain_exits_before_any_llm_call(
     report = tmp_path / "report.json"
     assert cli.main(["eval", "--live", "--report", str(report)]) != 0
     assert not report.exists()
+
+
+def test_live_without_api_key_is_refused_with_fixed_message(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    settings = Settings(openrouter_api_key=None, llm_judge_model="anthropic/claude-haiku-5.5")
+    monkeypatch.setattr(cli, "load_settings", lambda **_: settings)
+    assert cli.main(["eval", "--live", "--report", str(tmp_path / "r.json")]) == 1
+    assert "eval refused: OPENROUTER_API_KEY is not set" in capsys.readouterr().err
+
+
+def test_unexpected_value_error_propagates_without_its_text(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def boom(_directory: Path) -> list[object]:
+        raise ValueError("secret task text")
+
+    monkeypatch.setattr(cli, "load_cases", boom)
+    with pytest.raises(ValueError):
+        cli.main(["eval", "--offline", "--report", str(tmp_path / "r.json")])
+    assert "secret task text" not in capsys.readouterr().err

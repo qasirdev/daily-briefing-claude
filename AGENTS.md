@@ -8,11 +8,13 @@ Personal daily-briefing app, built with the `fde-harness` Claude Code plugin
 - `plugins/fde-harness/`: the harness (hooks, git pre-commit hook, agents, skills)
 - `specs/`: one spec per feature; `specs/000-standing-rules.md` applies to all
 - `.claude/rules/`: path-scoped rules (Python, GitHub Actions)
-- `.github/workflows/ci.yml`: check, secrets, supply-chain jobs
+- `.github/workflows/ci.yml`: check, secrets, supply-chain jobs; `evals.yml`: eval gate
+- `deploy/launchd/`, `scripts/install_launchd.sh`: weekday 09:00 jobs (human-run); `docs/final-setup.md`: human setup guide
 - `.github/workflows/claude-review.yml`: fresh-context Claude review on every PR
 
 ## Commands
 - `make check` is the only test command (lint, typecheck, test, context, pinned)
+- `make eval`: offline eval replay; `make migrate`, `make run`, `make serve`: human-run (resolve keychain refs)
 - `make claude`: start Claude Code with the harness plugin
 - `make setup`: run once; enables the git pre-commit secret scan (needs `brew install gitleaks`)
 
