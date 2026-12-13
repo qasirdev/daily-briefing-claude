@@ -2,7 +2,7 @@
 
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -39,17 +39,20 @@ async def client(
 
 
 async def save_run(
-    maker: async_sessionmaker[AsyncSession], text: str, status: BriefingStatus
+    maker: async_sessionmaker[AsyncSession],
+    text: str,
+    status: BriefingStatus,
+    day: date | None = None,
 ) -> uuid.UUID:
     """A run for today that saved a one-item briefing with `status`, with a `decide` step."""
     runs = RunStore(maker)
-    run_id = await runs.create_run(today(), "briefing_v1")
+    run_id = await runs.create_run(day or today(), "briefing_v1")
     now = datetime.now(UTC)
     await runs.record_step(
         run_id, "decide", "ok", now, now, {"codes": CODES, "outcome": "escalate"}
     )
     briefing = Briefing(
-        date=today(),
+        date=day or today(),
         items=[
             BriefingItem(
                 text=text,
@@ -63,8 +66,10 @@ async def save_run(
     return run_id
 
 
-async def briefing_id(maker: async_sessionmaker[AsyncSession]) -> uuid.UUID:
-    view = await SqlBriefingStore(maker).latest_for(today())
+async def briefing_id(
+    maker: async_sessionmaker[AsyncSession], day: date | None = None
+) -> uuid.UUID:
+    view = await SqlBriefingStore(maker).latest_for(day or today())
     assert view is not None
     return view.id
 
@@ -205,3 +210,42 @@ async def test_reason_codes_are_escaped(
     )
     page = (await client.get("/")).text
     assert "bad&lt;b&gt;&amp;x" in page and "bad<b>" not in page
+
+
+EARLIER = "This briefing is from an earlier day; it can no longer be reviewed."
+
+
+@pytest.mark.db
+async def test_review_after_midnight_refused(
+    client: httpx.AsyncClient, db_sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    yesterday = today() - timedelta(days=1)
+    run_id = await save_run(db_sessionmaker, "Old held", "needs_review", yesterday)
+    bid = await briefing_id(db_sessionmaker, yesterday)
+    for action in ("publish", "discard"):
+        response = await review(client, bid, run_id, action)
+        assert response.status_code == 409 and EARLIER in response.text
+    view = await SqlBriefingStore(db_sessionmaker).latest_for(yesterday)
+    assert view is not None and view.status == "needs_review"
+
+
+@pytest.mark.db
+async def test_review_expiry_uses_briefing_tz_across_dst(
+    client: httpx.AsyncClient,
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 2027-10-30 23:30 UTC is 00:30 BST on 31 Oct in Europe/London: UTC and the zone disagree.
+    monkeypatch.setattr(
+        "backend.app.features.web.pages.utc_now",
+        lambda: datetime(2027, 10, 30, 23, 30, tzinfo=UTC),
+    )
+    utc_day, london_day = date(2027, 10, 30), date(2027, 10, 31)
+    old_run = await save_run(db_sessionmaker, "UTC day", "needs_review", utc_day)
+    old_id = await briefing_id(db_sessionmaker, utc_day)
+    new_run = await save_run(db_sessionmaker, "London day", "needs_review", london_day)
+    new_id = await briefing_id(db_sessionmaker, london_day)
+    refused = await review(client, old_id, old_run, "publish")
+    assert refused.status_code == 409 and EARLIER in refused.text
+    accepted = await review(client, new_id, new_run, "publish")
+    assert accepted.status_code == 303

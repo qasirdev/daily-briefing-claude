@@ -9,7 +9,7 @@ static files. Other features add routes and templates. Spec: `specs/004-web.md`.
 - `auth.py`: `require_user`, `same_origin`, `NotAuthenticated`.
 - `templates/base.html`, `templates/login.html`, `static/app.css`.
 - `pages.py`: `GET /` (briefing, held-for-review form), `POST /briefings/{id}/review`, `GET /runs/{id}` (run page); `testing.py`: shared test helpers.
-- Routes: `GET/POST /login`, `POST /logout`, `/`, `/runs/{id}`, `/static`. Spec: `specs/011-cli-and-pages.md`.
+- Routes: `GET/POST /login`, `POST /logout`, `/`, `POST /briefings/{id}/review`, `/runs/{id}`, `/static`. Spec: `specs/011-cli-and-pages.md`.
 
 ## Contracts
 - `create_app(settings, sessionmaker | None) -> FastAPI`; raises `RuntimeError` without
