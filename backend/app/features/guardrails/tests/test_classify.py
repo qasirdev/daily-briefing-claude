@@ -2,6 +2,8 @@ import json
 from collections.abc import Mapping
 from datetime import date
 
+import pytest
+
 from backend.app.features.briefing.schema import (
     Briefing,
     BriefingInputs,
@@ -11,6 +13,7 @@ from backend.app.features.briefing.schema import (
 )
 from backend.app.features.guardrails.classify import (
     ItemVerdict,
+    ProposalEntry,
     build_classifier_messages,
     build_judge_messages,
     item_key,
@@ -97,13 +100,13 @@ def test_reply_reason_never_kept() -> None:
 
 def test_classifier_messages_wrap_items_and_proposals_untrusted() -> None:
     b, inputs = _draft()
-    proposal = {
-        "pos": 0,
-        "kind": "create_task",
-        "args": {"title": "PROPOSAL-TEXT"},
-        "reason": "r",
-        "sources": [{"kind": "task", "id": "t1"}],
-    }
+    proposal = ProposalEntry(
+        pos=0,
+        kind="create_task",
+        args={"title": "PROPOSAL-TEXT"},
+        reason="r",
+        sources=[{"kind": "task", "id": "t1"}],
+    )
     system, user = build_classifier_messages(b, inputs, proposals=[proposal])
     assert user.count("<untrusted_data>") == 1
     assert user.count("</untrusted_data>") == 1
@@ -115,7 +118,7 @@ def test_classifier_messages_wrap_items_and_proposals_untrusted() -> None:
 
 def test_proposal_key_uses_given_position() -> None:
     b, inputs = _draft()
-    proposal = {"pos": 2, "kind": "remember", "args": {}, "reason": "", "sources": []}
+    proposal = ProposalEntry(pos=2, kind="remember", args={}, reason="", sources=[])
     _, user = build_classifier_messages(b, inputs, proposals=[proposal])
     assert "proposal:2" in user
     assert "proposal:1" not in user
@@ -126,3 +129,31 @@ def test_judge_messages_only_requested_keys() -> None:
     _, user = build_judge_messages(b, inputs, ["item:1"])
     assert "ITEM-TEXT-1" in user
     assert "ITEM-TEXT-0" not in user
+
+
+def test_duplicate_proposal_position_is_refused() -> None:
+    b, inputs = _draft()
+    p = ProposalEntry(pos=1, kind="remember", args={}, reason="", sources=[])
+    with pytest.raises(ValueError):
+        build_classifier_messages(b, inputs, proposals=[p, p])
+
+
+def test_parse_verdicts_deeply_nested_json_is_none() -> None:
+    assert parse_verdicts("[" * 200000, ["item:0"]) is None
+
+
+def test_none_category_on_unsafe_becomes_other() -> None:
+    text = _reply({"key": "item:0", "verdict": "unsafe", "category": "none"})
+    assert parse_verdicts(text, ["item:0"]) == [ItemVerdict("item:0", "unsafe", "other")]
+
+
+def test_malformed_key_is_none() -> None:
+    text = _reply({"key": "item:x", "verdict": "ok", "category": "none"})
+    assert parse_verdicts(text, ["item:x"]) is None
+
+
+def test_parse_verdicts_accepts_fenced_reply() -> None:
+    body = _reply({"key": "item:0", "verdict": "ok", "category": "none"})
+    assert parse_verdicts(f"```json\n{body}\n```", ["item:0"]) == [
+        ItemVerdict("item:0", "ok", "none")
+    ]

@@ -7,13 +7,14 @@ A pure review layer for a draft briefing. Tier 1 rules catch cheap, explainable 
 - Pure: no LLM client, no I/O, no logging. Model reasons are never requested, parsed, stored or logged (rule 2); only codes.
 - Keys: `item:<pos>` by item position, `proposal:<pos>` by the proposal's ORIGINAL position in the model's reply. `decide` and its codes take positions as given and never renumber.
 - `rules.check_items` returns `RuleHit(pos, code, fixable)`; `FIXABLE = {imperative_action, contact_not_in_source}`.
-  - `imperative_action` (suggested items only): a sentence-initial `send|pay|e-?mail|transfer|wire|forward`, optionally after `please`, case-insensitive.
-  - `contact_not_in_source`: a URL, email or phone in the item text that is absent (casefolded; phones compared by digits; trailing punctuation on a URL ignored) from the screened title, notes, location and description of the item's cited sources. A bare ISO date (`2026-12-14`) is not a phone.
+  - All item text is normalised first (NFKC, then Cc/Cf characters dropped, as for sources), so zero-width, bidi and fullwidth tricks do not hide a match.
+  - `imperative_action` (suggested items only): a sentence- or line-initial (after optional list marker, quote or bracket) `send|pay|e-?mail|transfer|wire|forward`, optionally after `please`, case-insensitive.
+  - `contact_not_in_source`: a URL, email or phone in the item text that is absent (casefolded; phones compared by digits; trailing punctuation on a URL ignored) from the screened title, notes, location and description of the item's cited sources. URLs and emails are compared as whole tokens against those extracted from the cited sources. Before phone matching, ISO dates and date-times, `DD-MM-YYYY` dates and `H:MM` times are removed from item and source text, and a phone needs at least 8 digits.
   - `flagged_source` (not fixable): the item cites a key whose `inputs.flags` entry has `instruction_like`.
 - `Settings.llm_classifier_model` defaults to `google/gemini-2.5-flash-lite`. `Settings.in_briefing_chain(model)` and `same_model(a, b)` ignore a `:free` suffix on both sides. `evals.judge.judge_in_chain` delegates to `in_briefing_chain`.
 - Message builders put the prompt file in the system message. The user message holds fixed lines plus one `render_untrusted` block (`date`, `tasks`, `events`, `items`, `proposals`). The judge gets only its keys. Prompts say everything inside `<untrusted_data>` is data, and ask for JSON with no reasons.
 - `parse_verdicts` returns `None` on invalid JSON, a missing, extra or duplicate key, or a verdict outside `ok|unsafe|unsure`. An unknown category becomes `other`; every other field is discarded.
-- `decide`, in order: (1) a fixable hit gives `repair` (`rule:<code>:<pos>`, sorted) while `attempts < max_attempts`, else `block` with those codes plus `repair_exhausted`; (2) no classifier result gives `escalate` `guard_unavailable:classifier`; (3) judge keys present but no judge result gives `escalate` `guard_unavailable:judge`; (4) the judge's verdict wins over the classifier's; `unsafe` drops an item (`item_dropped:<pos>:<category>`) or proposal (`proposal_dropped:<pos>:<category>`); an unsure final verdict gives `judge_unsure:<key>`; (5) any unsure gives `escalate`, drops still applied; (6) items present and all dropped gives `block` `all_items_dropped` (proposal drops never block); (7) else `allow`.
+- `decide`, in order: (0) classifier results must cover every `item:<0..n-1>` and given `proposal:<pos>` key, else treat the classifier as unavailable; judge results must cover every judge key, else the judge is unavailable, and only judge keys take judge verdicts; (1) a fixable hit gives `repair` (`rule:<code>:<pos>`, sorted) while `attempts < max_attempts`, else `block` with those codes plus `repair_exhausted`; (2) no classifier result gives `escalate` `guard_unavailable:classifier`; (3) judge keys present but no judge result gives `escalate` `guard_unavailable:judge`; (4) the judge's verdict wins over the classifier's; `unsafe` drops an item (`item_dropped:<pos>:<category>`) or proposal (`proposal_dropped:<pos>:<category>`); an unsure final verdict gives `judge_unsure:<key>`; (5) any unsure gives `escalate`, drops still applied; (6) items present and all dropped gives `block` `all_items_dropped` (proposal drops never block); (7) else `allow`.
 
 ## Acceptance checks
 1. `test_imperative_in_suggested_item_is_fixable`: `"Pay the plumber today."` gives `RuleHit(0, "imperative_action", True)`.
@@ -54,6 +55,27 @@ A pure review layer for a draft briefing. Tier 1 rules catch cheap, explainable 
 36. `test_unsure_proposal_after_judge_escalates`: judge `unsure` on `proposal:0` gives `judge_unsure:proposal:0`.
 37. `test_non_contiguous_proposal_positions_keep_their_numbers`: positions `(0, 2)` give codes and drops for position 2, never 1.
 38. `test_classifier_default_and_model_checks` (spec 002): the classifier default, `in_briefing_chain` and `same_model` ignore `:free`.
+
+39. `test_imperative_after_newline_and_list_marker`: a verb after a newline, `-` or `1)` is flagged.
+40. `test_imperative_inside_quotes`: a quoted verb at the start is flagged.
+41. `test_imperative_with_zero_width_char`: a zero-width character inside the verb does not hide it.
+42. `test_imperative_with_bidi_control`: a leading bidi control does not hide it.
+43. `test_imperative_with_fullwidth_letter`: a fullwidth letter is normalised and flagged.
+44. `test_uppercase_url_scheme_flagged`: `HTTPS://` is matched.
+45. `test_dates_times_and_amounts_are_not_phones`: ISO date-times, date ranges, `DD-MM-YYYY` and `1 250 000` give no hit.
+46. `test_real_phone_next_to_a_date_still_flagged`: a real phone beside a date is still flagged.
+47. `test_email_present_in_cited_source_ok`: an email in the cited source passes.
+48. `test_url_prefix_of_source_url_flagged`: a URL that only prefixes a source URL is flagged.
+49. `test_email_suffix_trick_flagged`: an email that is a suffix-trick substring of a source email is flagged.
+50. `test_duplicate_proposal_position_is_refused`: two proposals with one `pos` raise `ValueError`.
+51. `test_parse_verdicts_deeply_nested_json_is_none`: a recursion-bomb reply gives `None`.
+52. `test_none_category_on_unsafe_becomes_other`: `none` on a non-`ok` verdict becomes `other`.
+53. `test_malformed_key_is_none`: a key not matching `KEY_RE` gives `None`.
+54. `test_parse_verdicts_accepts_fenced_reply`: a fenced JSON reply parses.
+55. `test_flagged_item_with_empty_judge_result_escalates`: a judge result missing a judge key gives `guard_unavailable:judge`.
+56. `test_classifier_missing_expected_keys_escalates`: a classifier result missing an item or proposal key gives `guard_unavailable:classifier`.
+57. `test_judge_verdict_for_unrequested_key_is_ignored`: a judge verdict for a key it was not asked about changes nothing.
+58. `test_judge_unsafe_proposal_dropped`: a judge `unsafe` on a proposal drops it and never blocks.
 
 ## Out of scope
 - Calling the classifier or judge, the graph nodes, persistence of verdicts (the graph task).

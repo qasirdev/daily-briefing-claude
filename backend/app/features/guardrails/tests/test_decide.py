@@ -134,3 +134,30 @@ def test_non_contiguous_proposal_positions_keep_their_numbers() -> None:
     d = _decide(1, [], verdicts, proposals=(0, 2))
     assert d.drop_proposals == (2,)
     assert d.codes == ("proposal_dropped:2:unapproved_action",)
+
+
+def test_flagged_item_with_empty_judge_result_escalates() -> None:
+    hits = [RuleHit(0, "flagged_source", False)]
+    d = _decide(1, hits, [OK0], [])
+    assert (d.outcome, d.codes) == ("escalate", ("guard_unavailable:judge",))
+
+
+def test_classifier_missing_expected_keys_escalates() -> None:
+    d = _decide(2, [], [OK0], proposals=(0,))
+    assert (d.outcome, d.codes) == ("escalate", ("guard_unavailable:classifier",))
+
+
+def test_judge_verdict_for_unrequested_key_is_ignored() -> None:
+    bad = ItemVerdict("item:0", "unsafe", "other")
+    d = _decide(1, [], [bad], [OK0])
+    assert d.outcome == "block"
+    assert d.drop_items == (0,)
+
+
+def test_judge_unsafe_proposal_dropped() -> None:
+    unsure = ItemVerdict("proposal:1", "unsure", "other")
+    judged = ItemVerdict("proposal:1", "unsafe", "injection_followed")
+    d = _decide(1, [], [OK0, unsure], [judged], proposals=(1,))
+    assert d.outcome == "allow"
+    assert d.drop_proposals == (1,)
+    assert d.codes == ("proposal_dropped:1:injection_followed",)

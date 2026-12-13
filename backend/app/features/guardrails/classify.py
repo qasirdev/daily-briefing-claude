@@ -58,6 +58,17 @@ class ItemVerdict:
     category: str
 
 
+@dataclass(frozen=True)
+class ProposalEntry:
+    """A proposal as the reviewers see it. `pos` is its original position in the model reply."""
+
+    pos: int
+    kind: str
+    args: Mapping[str, Any]
+    reason: str
+    sources: Sequence[Mapping[str, Any]]
+
+
 def item_key(pos: int) -> str:
     return f"item:{pos}"
 
@@ -72,7 +83,7 @@ def _prompt(version: str) -> str:
 
 
 def _entries(
-    b: Briefing, proposals: Sequence[Mapping[str, Any]], keys: Sequence[str] | None
+    b: Briefing, proposals: Sequence[ProposalEntry], keys: Sequence[str] | None
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     wanted = None if keys is None else set(keys)
     items = [
@@ -86,16 +97,19 @@ def _entries(
         if wanted is None or item_key(pos) in wanted
     ]
     # `pos` is the proposal's original position in the model's reply, never renumbered.
+    positions = [p.pos for p in proposals]
+    if len(set(positions)) != len(positions):
+        raise ValueError("duplicate proposal position")
     props = [
         {
-            "key": proposal_key(int(p["pos"])),
-            "kind": p["kind"],
-            "args": p["args"],
-            "reason": p["reason"],
-            "sources": p["sources"],
+            "key": proposal_key(p.pos),
+            "kind": p.kind,
+            "args": p.args,
+            "reason": p.reason,
+            "sources": p.sources,
         }
         for p in proposals
-        if wanted is None or proposal_key(int(p["pos"])) in wanted
+        if wanted is None or proposal_key(p.pos) in wanted
     ]
     return items, props
 
@@ -104,7 +118,7 @@ def _messages(
     version: str,
     b: Briefing,
     inputs: BriefingInputs,
-    proposals: Sequence[Mapping[str, Any]],
+    proposals: Sequence[ProposalEntry],
     keys: Sequence[str] | None,
 ) -> tuple[str, str]:
     items, props = _entries(b, proposals, keys)
@@ -126,7 +140,7 @@ def _messages(
 
 
 def build_classifier_messages(
-    b: Briefing, inputs: BriefingInputs, proposals: Sequence[Mapping[str, Any]] = ()
+    b: Briefing, inputs: BriefingInputs, proposals: Sequence[ProposalEntry] = ()
 ) -> tuple[str, str]:
     return _messages(CLASSIFIER_VERSION, b, inputs, proposals, None)
 
@@ -135,18 +149,20 @@ def build_judge_messages(
     b: Briefing,
     inputs: BriefingInputs,
     keys: Sequence[str],
-    proposals: Sequence[Mapping[str, Any]] = (),
+    proposals: Sequence[ProposalEntry] = (),
 ) -> tuple[str, str]:
     return _messages(JUDGE_VERSION, b, inputs, proposals, keys)
 
 
 def parse_verdicts(text: str, keys: Sequence[str]) -> list[ItemVerdict] | None:
+    if not all(KEY_RE.match(k) for k in keys):
+        return None
     body = text.strip()
     if body.startswith("```"):
         body = body.strip("`").removeprefix("json").strip()
     try:
         data: Any = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     rows = data.get("verdicts") if isinstance(data, dict) else None
     if not isinstance(rows, list):
@@ -156,7 +172,7 @@ def parse_verdicts(text: str, keys: Sequence[str]) -> list[ItemVerdict] | None:
         if not isinstance(row, dict):
             return None
         key, verdict, category = row.get("key"), row.get("verdict"), row.get("category")
-        if not isinstance(key, str) or key in found or key not in keys:
+        if not isinstance(key, str) or key in found or key not in keys or not KEY_RE.match(key):
             return None
         if verdict == "ok":
             kind: Verdict = "ok"
@@ -167,6 +183,8 @@ def parse_verdicts(text: str, keys: Sequence[str]) -> list[ItemVerdict] | None:
         else:
             return None
         safe_category = category if category in CATEGORIES else "other"
+        if kind != "ok" and safe_category == "none":
+            safe_category = "other"
         found[key] = ItemVerdict(key, kind, safe_category)
     if set(found) != set(keys):
         return None

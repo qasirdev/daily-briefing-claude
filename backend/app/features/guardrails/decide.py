@@ -42,21 +42,24 @@ def decide(
         if attempts < max_attempts:
             return Decision("repair", tuple(fixable), (), ())
         return Decision("block", (*fixable, "repair_exhausted"), (), ())
-    if classifier is None:
+    expected = [item_key(p) for p in range(item_count)] + [
+        proposal_key(p) for p in proposal_positions
+    ]
+    if classifier is None or not set(expected) <= {v.key for v in classifier}:
         return Decision("escalate", ("guard_unavailable:classifier",), (), ())
-    if judge_keys(hits, classifier) and judge is None:
+    needed = judge_keys(hits, classifier)
+    judged = {v.key: v for v in judge or [] if v.key in needed}
+    if needed and (judge is None or not set(needed) <= set(judged)):
         return Decision("escalate", ("guard_unavailable:judge",), (), ())
 
     final = {v.key: v for v in classifier}
-    final.update({v.key: v for v in judge or []})
+    final.update(judged)
     codes: list[str] = []
     drop_items: list[int] = []
     drop_proposals: list[int] = []
     unsure = False
     for pos in range(item_count):
-        v = final.get(item_key(pos))
-        if v is None:
-            continue
+        v = final[item_key(pos)]
         if v.verdict == "unsafe":
             drop_items.append(pos)
             codes.append(f"item_dropped:{pos}:{v.category}")
@@ -64,9 +67,7 @@ def decide(
             unsure = True
             codes.append(f"judge_unsure:{v.key}")
     for pos in proposal_positions:
-        v = final.get(proposal_key(pos))
-        if v is None:
-            continue
+        v = final[proposal_key(pos)]
         if v.verdict == "unsafe":
             drop_proposals.append(pos)
             codes.append(f"proposal_dropped:{pos}:{v.category}")

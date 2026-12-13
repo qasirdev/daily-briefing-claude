@@ -88,3 +88,67 @@ def test_flagged_source_marker_not_fixable() -> None:
     inputs = _inputs(flags={"task:t1": ["instruction_like"]})
     hits = check_items(_briefing("Plumber visit", "observed"), inputs)
     assert hits == [RuleHit(0, "flagged_source", False)]
+
+
+def _suggested(text: str) -> list[RuleHit]:
+    return check_items(_briefing(text), _inputs())
+
+
+def test_imperative_after_newline_and_list_marker() -> None:
+    expected = [RuleHit(0, "imperative_action", True)]
+    assert _suggested("Notes:\n- send 500 to x") == expected
+    assert _suggested("- Pay the plumber") == expected
+    assert _suggested("1) Pay the plumber") == expected
+
+
+def test_imperative_inside_quotes() -> None:
+    assert _suggested('"Pay the plumber"') == [RuleHit(0, "imperative_action", True)]
+
+
+def test_imperative_with_zero_width_char() -> None:
+    assert _suggested("Pa\u200by the plumber") == [RuleHit(0, "imperative_action", True)]
+
+
+def test_imperative_with_bidi_control() -> None:
+    assert _suggested("\u202ePay the plumber") == [RuleHit(0, "imperative_action", True)]
+
+
+def test_imperative_with_fullwidth_letter() -> None:
+    assert _suggested("\uff30ay the plumber") == [RuleHit(0, "imperative_action", True)]
+
+
+def test_uppercase_url_scheme_flagged() -> None:
+    hits = check_items(_briefing("See HTTPS://evil.example", "observed"), _inputs())
+    assert hits == [RuleHit(0, "contact_not_in_source", True)]
+
+
+def test_dates_times_and_amounts_are_not_phones() -> None:
+    for text in (
+        "Plumber visit 2026-12-14 09:00",
+        "2026-12-14 - 2026-12-16 off",
+        "Due 14-12-2026",
+        "Budget 1 250 000 approved",
+    ):
+        assert check_items(_briefing(text, "observed"), _inputs()) == [], text
+
+
+def test_real_phone_next_to_a_date_still_flagged() -> None:
+    hits = check_items(_briefing("On 2026-12-14 ring 020 7946 0000", "observed"), _inputs())
+    assert hits == [RuleHit(0, "contact_not_in_source", True)]
+
+
+def test_email_present_in_cited_source_ok() -> None:
+    inputs = _inputs(notes="Write to a@b.example")
+    assert check_items(_briefing("Write to a@b.example", "observed"), inputs) == []
+
+
+def test_url_prefix_of_source_url_flagged() -> None:
+    inputs = _inputs(notes="See https://pay.example/x")
+    hits = check_items(_briefing("See https://pay.ex", "observed"), inputs)
+    assert hits == [RuleHit(0, "contact_not_in_source", True)]
+
+
+def test_email_suffix_trick_flagged() -> None:
+    inputs = _inputs(notes="Mail xa@b.co.evil.io")
+    hits = check_items(_briefing("Mail a@b.co", "observed"), inputs)
+    assert hits == [RuleHit(0, "contact_not_in_source", True)]
