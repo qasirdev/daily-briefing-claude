@@ -1,0 +1,163 @@
+"""Run records: one row per briefing run plus its steps (spec 009)."""
+
+import uuid
+from dataclasses import dataclass
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any, Literal
+
+from sqlalchemy import ARRAY, String, any_, case, func, literal, select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from backend.app.features.db.models import Run, RunStep
+from backend.app.features.llm.client import LlmUsage
+
+
+@dataclass(frozen=True)
+class StepView:
+    id: int
+    name: str
+    status: str
+    started_at: datetime
+    finished_at: datetime
+    detail: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class RunView:
+    id: uuid.UUID
+    run_date: date
+    status: str
+    started_at: datetime
+    finished_at: datetime | None
+    models: str | None
+    prompt_version: str | None
+    input_tokens: int
+    output_tokens: int
+    cost_usd: Decimal
+    verdict: str | None
+    error_code: str | None
+    steps: list[StepView]
+
+
+def _view(run: Run, steps: list[RunStep]) -> RunView:
+    return RunView(
+        id=run.id,
+        run_date=run.run_date,
+        status=run.status,
+        started_at=run.started_at,
+        finished_at=run.finished_at,
+        models=run.models,
+        prompt_version=run.prompt_version,
+        input_tokens=run.input_tokens,
+        output_tokens=run.output_tokens,
+        cost_usd=run.cost_usd,
+        verdict=run.verdict,
+        error_code=run.error_code,
+        steps=[
+            StepView(s.id, s.name, s.status, s.started_at, s.finished_at, dict(s.detail))
+            for s in steps
+        ],
+    )
+
+
+class RunStore:
+    """Wraps a sessionmaker; every method uses one short session and commits."""
+
+    def __init__(self, sessionmaker: async_sessionmaker[AsyncSession]) -> None:
+        self._sessionmaker = sessionmaker
+
+    async def create_run(self, run_date: date, prompt_version: str) -> uuid.UUID:
+        async with self._sessionmaker() as session:
+            run = Run(run_date=run_date, status="in_progress", prompt_version=prompt_version)
+            session.add(run)
+            await session.commit()
+            return run.id
+
+    async def record_step(
+        self,
+        run_id: uuid.UUID,
+        name: str,
+        status: Literal["ok", "error"],
+        started_at: datetime,
+        finished_at: datetime,
+        detail: dict[str, int | str | float],
+    ) -> None:
+        async with self._sessionmaker() as session:
+            session.add(
+                RunStep(
+                    run_id=run_id,
+                    name=name,
+                    status=status,
+                    started_at=started_at,
+                    finished_at=finished_at,
+                    detail=dict(detail),
+                )
+            )
+            await session.commit()
+
+    async def add_usage(self, run_id: uuid.UUID, usage: LlmUsage, model: str) -> None:
+        # One UPDATE does the arithmetic and the models list in SQL, so concurrent
+        # calls serialise on the row lock and never lose an update.
+        known = literal(model, String).op("=")(
+            any_(func.string_to_array(Run.models, ",", type_=ARRAY(String)))
+        )
+        models = case(
+            (Run.models.is_(None), model),
+            (known, Run.models),
+            else_=Run.models + "," + model,
+        )
+        async with self._sessionmaker() as session:
+            await session.execute(
+                update(Run)
+                .where(Run.id == run_id)
+                .values(
+                    input_tokens=Run.input_tokens + usage.input_tokens,
+                    output_tokens=Run.output_tokens + usage.output_tokens,
+                    cost_usd=Run.cost_usd + usage.cost_usd,
+                    models=models,
+                )
+            )
+            await session.commit()
+
+    async def finish_run(
+        self,
+        run_id: uuid.UUID,
+        status: Literal["succeeded", "failed"],
+        verdict: Literal["allow", "block"] | None,
+        error_code: str | None,
+    ) -> None:
+        async with self._sessionmaker() as session:
+            await session.execute(
+                update(Run)
+                .where(Run.id == run_id)
+                .values(
+                    status=status,
+                    verdict=verdict,
+                    error_code=error_code,
+                    finished_at=func.now(),
+                )
+            )
+            await session.commit()
+
+    async def find_run_for_day(self, run_date: date) -> Run | None:
+        async with self._sessionmaker() as session:
+            result = await session.execute(
+                select(Run)
+                .where(Run.run_date == run_date)
+                .order_by(Run.started_at.desc(), Run.id.desc())
+                .limit(1)
+            )
+            return result.scalar_one_or_none()
+
+    async def get_run(self, run_id: uuid.UUID) -> RunView | None:
+        async with self._sessionmaker() as session:
+            run = await session.get(Run, run_id)
+            if run is None:
+                return None
+            result = await session.execute(
+                select(RunStep)
+                .where(RunStep.run_id == run_id)
+                .order_by(RunStep.started_at, RunStep.id)
+            )
+            return _view(run, list(result.scalars()))

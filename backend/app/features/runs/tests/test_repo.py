@@ -1,0 +1,83 @@
+"""Acceptance checks for specs/009-runs.md (RunStore, needs Postgres)."""
+
+import asyncio
+import uuid
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from backend.app.features.llm.client import LlmUsage
+from backend.app.features.runs.repo import RunStore
+
+pytestmark = pytest.mark.db
+
+
+async def test_usage_accumulates(db_sessionmaker: async_sessionmaker[AsyncSession]) -> None:
+    store = RunStore(db_sessionmaker)
+    run_id = await store.create_run(date(2026, 12, 14), "v1")
+    await store.add_usage(run_id, LlmUsage(10, 5, Decimal("0.001")), "a")
+    await store.add_usage(run_id, LlmUsage(20, 7, Decimal("0.002")), "b")
+    await store.add_usage(run_id, LlmUsage(1, 1, Decimal("0")), "a")
+    view = await store.get_run(run_id)
+    assert view is not None
+    assert view.input_tokens == 31
+    assert view.output_tokens == 13
+    assert view.cost_usd == Decimal("0.003")
+    assert view.models == "a,b"
+    assert view.prompt_version == "v1"
+    assert view.status == "in_progress"
+
+
+async def test_concurrent_usage_not_lost(
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    store = RunStore(db_sessionmaker)
+    run_id = await store.create_run(date(2026, 12, 14), "v1")
+    await asyncio.gather(
+        *(store.add_usage(run_id, LlmUsage(1, 2, Decimal("0.001")), "a") for _ in range(5))
+    )
+    view = await store.get_run(run_id)
+    assert view is not None
+    assert (view.input_tokens, view.output_tokens) == (5, 10)
+    assert view.cost_usd == Decimal("0.005")
+    assert view.models == "a"
+
+
+async def test_finish_and_find_latest(db_sessionmaker: async_sessionmaker[AsyncSession]) -> None:
+    store = RunStore(db_sessionmaker)
+    day = date(2026, 12, 14)
+    assert await store.find_run_for_day(day) is None
+    first = await store.create_run(day, "v1")
+    second = await store.create_run(day, "v1")
+    await store.finish_run(first, "failed", None, "llm_error")
+    await store.finish_run(second, "succeeded", "allow", None)
+    latest = await store.find_run_for_day(day)
+    assert latest is not None
+    assert latest.id == second
+    assert latest.status == "succeeded"
+    assert latest.verdict == "allow"
+    assert latest.finished_at is not None
+    failed = await store.get_run(first)
+    assert failed is not None
+    assert failed.status == "failed"
+    assert failed.error_code == "llm_error"
+    assert failed.verdict is None
+
+
+async def test_get_run_includes_steps_in_order(
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    store = RunStore(db_sessionmaker)
+    run_id = await store.create_run(date(2026, 12, 14), "v1")
+    t0 = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
+    await store.record_step(run_id, "second", "ok", t0 + timedelta(seconds=2), t0, {"n": 1})
+    await store.record_step(run_id, "first", "ok", t0, t0, {})
+    await store.record_step(run_id, "third", "error", t0 + timedelta(seconds=5), t0, {"error": "X"})
+    view = await store.get_run(run_id)
+    assert view is not None
+    assert [s.name for s in view.steps] == ["first", "second", "third"]
+    assert view.steps[1].detail == {"n": 1}
+    assert view.steps[2].status == "error"
+    assert await store.get_run(uuid.uuid4()) is None
