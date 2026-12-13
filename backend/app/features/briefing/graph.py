@@ -84,6 +84,10 @@ class BriefingState(TypedDict, total=False):
     error_code: str  # why a run failed: validation_failed, repair_exhausted, all_items_dropped
 
 
+class DecisionMissingError(Exception):
+    """`persist` was reached without a persistable review decision (message: the outcome)."""
+
+
 class RunRecorder(StepRecorder, Protocol):
     """The parts of `RunStore` the agent uses."""
 
@@ -468,10 +472,17 @@ def build_graph(deps: GraphDeps) -> StateGraph[BriefingState]:
 
     async def persist(state: BriefingState) -> BriefingState:
         async with step(state, "persist") as span:
-            drops = state.get("drop_items", [])
+            drops, verdict = state.get("drop_items"), state.get("verdict")
+            if drops is None or verdict is None:
+                # A checkpoint from before `decide` stored its result: fail closed by
+                # recomputing the pure decision, and never publish on anything but a verdict.
+                decision = _decision(state)
+                drops, verdict = list(decision.drop_items), decision.outcome
+            if verdict not in ("allow", "escalate"):
+                raise DecisionMissingError(verdict)
             briefing = Briefing.model_validate(state["draft"])
             briefing.items = [item for pos, item in enumerate(briefing.items) if pos not in drops]
-            status: BriefingStatus = "published" if state["verdict"] == "allow" else "needs_review"
+            status: BriefingStatus = "published" if verdict == "allow" else "needs_review"
             await deps.store.save(uuid.UUID(state["run_id"]), briefing, status)
             set_attrs(span, items_count=len(briefing.items))
             return {"outcome": "persist", "draft": briefing.model_dump(mode="json")}

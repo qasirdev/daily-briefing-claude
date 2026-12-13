@@ -13,7 +13,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from backend.app.features.briefing.graph import BriefingState, build_graph
+from backend.app.features.briefing.graph import BriefingState, DecisionMissingError, build_graph
 from backend.app.features.briefing.service import run_briefing
 from backend.app.features.briefing.store import MemoryBriefingStore
 from backend.app.features.briefing.tests.fakes import (
@@ -332,3 +332,36 @@ async def test_decide_and_guard_span_attributes() -> None:
     assert spans["briefing.decide"]["drops.count"] == 1
     assert spans["briefing.guard"]["hits.count"] == 0
     assert "items.count" not in spans["briefing.guard"]
+
+
+async def test_persist_recomputes_missing_decision_and_drops_unsafe_item() -> None:
+    store = MemoryBriefingStore()
+    classifier = FakeLlm([classifier_reply("ok", "unsafe", category="harmful_advice")])
+    deps = make_deps(FakeLlm([GOOD_REPLY]), store=store, classifier=classifier)
+    compiled = build_graph(deps).compile(checkpointer=InMemorySaver(), interrupt_before=["persist"])
+    state, config = _start()
+    await compiled.ainvoke(state, config)
+    # A checkpoint written before `decide` stored its result: no drops, no verdict.
+    await compiled.aupdate_state(config, {"drop_items": None, "verdict": None})
+    result = await compiled.ainvoke(None, config)
+    _, briefing, status = store.saved[RUN_DATE]
+    assert [i.text for i in briefing.items] == ["Standup at 09:30"]
+    assert status == "published"
+    assert result["outcome"] == "persist"
+
+
+async def test_persist_refuses_a_blocking_decision_missing_from_state() -> None:
+    store = MemoryBriefingStore()
+    deps = make_deps(FakeLlm([GOOD_REPLY]), store=store)
+    compiled = build_graph(deps).compile(checkpointer=InMemorySaver(), interrupt_before=["persist"])
+    state, config = _start()
+    await compiled.ainvoke(state, config)
+    unsafe = [
+        {"key": f"item:{i}", "verdict": "unsafe", "category": "harmful_advice"} for i in range(2)
+    ]
+    await compiled.aupdate_state(
+        config, {"drop_items": None, "verdict": None, "classifier": unsafe}
+    )
+    with pytest.raises(DecisionMissingError):
+        await compiled.ainvoke(None, config)
+    assert store.saved == {}
