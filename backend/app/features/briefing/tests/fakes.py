@@ -83,7 +83,6 @@ class FakeRuns:
         self.finished: dict[uuid.UUID, tuple[str, str | None, str | None]] = {}
         self.steps: list[tuple[uuid.UUID, str, str, dict[str, int | str | float]]] = []
         self.usage: list[tuple[uuid.UUID, LlmUsage, str]] = []
-        self.prune_queries: list[tuple[date, date]] = []
 
     def _require(self, run_id: uuid.UUID) -> None:
         if run_id not in self.run_dates:
@@ -123,9 +122,8 @@ class FakeRuns:
         self._require(run_id)
         self.finished[run_id] = (status, verdict, error_code)
 
-    async def run_ids_before(self, cutoff: date, *, since: date) -> list[uuid.UUID]:
-        self.prune_queries.append((since, cutoff))
-        return [run_id for run_id, day in self.run_dates.items() if since <= day < cutoff]
+    async def run_ids_before(self, cutoff: date) -> list[uuid.UUID]:
+        return [run_id for run_id, day in self.run_dates.items() if day < cutoff]
 
 
 class FailingFinishRuns(FakeRuns):

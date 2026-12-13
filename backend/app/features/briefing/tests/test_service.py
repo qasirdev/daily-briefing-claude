@@ -17,7 +17,6 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from backend.app.features.briefing.graph import BriefingState, RunRecorder, build_graph
 from backend.app.features.briefing.service import (
     CHECKPOINT_RETENTION_DAYS,
-    PRUNE_WINDOW_DAYS,
     postgres_checkpointer,
     run_briefing,
 )
@@ -173,7 +172,11 @@ async def _cancel_mid_run(runs: FakeRuns) -> None:
     task = asyncio.create_task(
         run_briefing(make_deps(llm, runs=runs), InMemorySaver(), run_date=RUN_DATE, tz=TZ)
     )
-    await llm.started.wait()
+    # Wait for the model call, but fail fast if the run ends (or errors) before it.
+    started = asyncio.create_task(llm.started.wait())
+    await asyncio.wait({started, task}, timeout=5, return_when=asyncio.FIRST_COMPLETED)
+    started.cancel()
+    assert llm.started.is_set(), "run ended before the model was called"
     task.cancel()
     await task
 
@@ -206,13 +209,18 @@ async def test_finish_failure_on_cancel_still_reraises(caplog: pytest.LogCapture
 
 async def test_old_checkpoints_pruned() -> None:
     assert CHECKPOINT_RETENTION_DAYS == 14
-    old_id, recent_id = uuid.uuid4(), uuid.uuid4()
+    # The 40-day-old run expired long ago (e.g. the app did not run for weeks): pruning
+    # must still catch it, so the query has no lower bound (fail closed).
+    ancient_id, old_id, recent_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     runs = FakeRuns(
-        {old_id: RUN_DATE - timedelta(days=15), recent_id: RUN_DATE - timedelta(days=1)}
+        {
+            ancient_id: RUN_DATE - timedelta(days=40),
+            old_id: RUN_DATE - timedelta(days=15),
+            recent_id: RUN_DATE - timedelta(days=1),
+        }
     )
-    cutoff = RUN_DATE - timedelta(days=14)
     saver = InMemorySaver()
-    for run_id in (old_id, recent_id):
+    for run_id in (ancient_id, old_id, recent_id):
         graph = build_graph(make_deps(FakeLlm([GOOD_REPLY]))).compile(checkpointer=saver)
         state: BriefingState = {"run_id": str(run_id), "run_date": RUN_DATE.isoformat(), "tz": TZ}
         await graph.ainvoke(state, _config(run_id))
@@ -222,12 +230,10 @@ async def test_old_checkpoints_pruned() -> None:
         make_deps(FakeLlm([GOOD_REPLY]), runs=runs), saver, run_date=RUN_DATE, tz=TZ
     )
     assert result.status == "succeeded"
+    assert await saver.aget_tuple(_config(ancient_id)) is None
     assert await saver.aget_tuple(_config(old_id)) is None
     assert await saver.aget_tuple(_config(recent_id)) is not None
     assert await saver.aget_tuple(_config(result.run_id)) is not None
-    # Only the newly expired week is queried, so pruning work stays constant.
-    assert runs.prune_queries == [(cutoff - timedelta(days=PRUNE_WINDOW_DAYS), cutoff)]
-    assert PRUNE_WINDOW_DAYS == 7
 
 
 async def test_run_span_has_no_exception_text() -> None:

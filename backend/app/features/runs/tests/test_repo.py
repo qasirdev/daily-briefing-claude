@@ -106,14 +106,12 @@ async def test_finish_run_overwrites_previous_outcome(
 async def test_run_ids_before(db_sessionmaker: async_sessionmaker[AsyncSession]) -> None:
     store = RunStore(db_sessionmaker)
     cutoff = date(2026, 12, 1)
-    since = date(2026, 11, 24)
-    edge = await store.create_run(since, "v1")
-    inside = await store.create_run(date(2026, 11, 30), "v1")
-    await store.create_run(date(2026, 11, 23), "v1")  # expired earlier: outside the window
+    day_before = await store.create_run(date(2026, 11, 30), "v1")
+    month_old = await store.create_run(date(2026, 10, 31), "v1")  # 30 days before cutoff
     await store.create_run(cutoff, "v1")
     await store.create_run(date(2026, 12, 14), "v1")
-    assert sorted(await store.run_ids_before(cutoff, since=since)) == sorted([edge, inside])
-    assert await store.run_ids_before(date(2026, 11, 1), since=date(2026, 10, 25)) == []
+    assert sorted(await store.run_ids_before(cutoff)) == sorted([day_before, month_old])
+    assert await store.run_ids_before(date(2026, 10, 31)) == []
 
 
 async def test_run_exists(db_sessionmaker: async_sessionmaker[AsyncSession]) -> None:

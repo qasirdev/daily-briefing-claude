@@ -25,7 +25,7 @@ Every briefing run is recorded (steps, models, tokens, cost, verdict; standing r
 11. `test_exception_message_not_on_span`: a raised exception's message appears nowhere on the span, its events or a parent span; status is `ERROR` without a description.
 12. `test_app_span_marks_error_without_text`: `app_span(name, *, tracer=None)` marks a failure ERROR with no description and no exception event, and re-raises; `traced_step` uses it.
 13. `test_finish_run_overwrites_previous_outcome` (db): finishing a resumed run replaces an earlier `failed` status, verdict and error code.
-14. `test_run_ids_before` (db): `run_ids_before(cutoff, *, since)` returns the ids of runs with `since <= run_date < cutoff`, and no others.
+14. `test_run_ids_before` (db): `run_ids_before(cutoff)` returns every run with `run_date < cutoff`, including one 30 days older, and no others.
 15. `test_run_exists` (db): `run_exists(id)` is `True` for a created run and `False` for an unknown id.
 
 ## Out of scope

@@ -157,12 +157,10 @@ class RunStore:
             )
             return result.scalar_one_or_none()
 
-    async def run_ids_before(self, cutoff: date, *, since: date) -> list[uuid.UUID]:
-        """Ids of runs with `since <= run_date < cutoff` (for checkpoint pruning)."""
+    async def run_ids_before(self, cutoff: date) -> list[uuid.UUID]:
+        """Ids of every run whose `run_date` is before `cutoff` (for checkpoint pruning)."""
         async with self._sessionmaker() as session:
-            result = await session.execute(
-                select(Run.id).where(Run.run_date >= since, Run.run_date < cutoff)
-            )
+            result = await session.execute(select(Run.id).where(Run.run_date < cutoff))
             return list(result.scalars())
 
     async def run_exists(self, run_id: uuid.UUID) -> bool:

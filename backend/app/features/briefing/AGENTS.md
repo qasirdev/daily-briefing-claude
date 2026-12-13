@@ -11,7 +11,7 @@ Spec: `specs/010-briefing.md`.
 - `prompt.py` and `prompts/briefing_v1.md`: `PROMPT_VERSION`, `build_messages`, `build_repair_messages`.
 - `graph.py`: `BriefingState`, `GraphDeps`, `RunRecorder`, `build_graph`, `MAX_ATTEMPTS`, `task_input`.
 - `store.py`: `BriefingStore`, `SqlBriefingStore`, `MemoryBriefingStore`, `BriefingView` (writes `briefings`/`briefing_items`).
-- `service.py`: `run_briefing`, `RunResult`, `prune_checkpoints`, `postgres_checkpointer`, `CHECKPOINT_RETENTION_DAYS`, `PRUNE_WINDOW_DAYS`. No endpoints.
+- `service.py`: `run_briefing`, `RunResult`, `prune_checkpoints`, `postgres_checkpointer`, `CHECKPOINT_RETENTION_DAYS`. No endpoints.
 
 ## Contracts
 - `parse_reply(text) -> Briefing | str`; the string is `invalid_json` or `schema:<loc>` and never contains reply text or model-chosen strings (unknown loc parts become `?`).
@@ -21,7 +21,7 @@ Spec: `specs/010-briefing.md`.
 - Graph: `load_inputs → screen → generate → validate → persist | repair (attempts < 3) | mark_failed`; `repair → validate`. Compile with a checkpointer; `thread_id = str(run_id)`.
 - `run_briefing(deps, checkpointer, *, run_date=None, tz=None, resume_run_id=None)`: new runs need date and tz; resume ignores them, checks `run_exists` (else `unknown_run`, graph untouched), then `ainvoke(None, config)`.
 - Exceptions → `finish_run(failed, error_code=<class name>)`; cancellation is recorded then re-raised; a failing `finish_run` in that path is logged by class name and never replaces the outcome. `persist` → `succeeded/allow`; `mark_failed` → `failed/block/validation_failed`. `RunResult.error_code` mirrors the run.
-- New runs first delete checkpoints of runs that expired in the last week (`run_ids_before(run_date-14d, since=run_date-21d)`).
+- New runs first delete the checkpoints of every run older than 14 days (`run_ids_before(run_date-14d)`, no lower bound: fail closed).
 - `SqlBriefingStore.save` upserts by date in one `INSERT … ON CONFLICT` (replacing sets `created_at = now()`); the same run twice is a no-op. Sources stored as `"<kind>:<id>"`.
 
 ## Never

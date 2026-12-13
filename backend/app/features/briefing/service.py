@@ -25,11 +25,10 @@ from backend.app.features.config.settings import Settings
 from backend.app.features.db.session import libpq_url
 from backend.app.features.runs.tracing import app_span, set_attrs
 
-# Checkpoints hold raw task and event text; they are deleted after two weeks.
+# Checkpoints hold raw task and event text; they are deleted after two weeks. Every
+# expired run is pruned, however long ago (fail closed): `adelete_thread` is a no-op for a
+# thread already deleted, and one user makes ~250 runs a year.
 CHECKPOINT_RETENTION_DAYS = 14
-# Each new run prunes only runs that expired within the last week: constant work, and a
-# week's window tolerates missed days.
-PRUNE_WINDOW_DAYS = 7
 
 logger = logging.getLogger(__name__)
 
@@ -96,8 +95,7 @@ async def run_briefing(
             if run_date is None or tz is None:
                 raise ValueError("a new run needs run_date and tz")
             cutoff = run_date - timedelta(days=CHECKPOINT_RETENTION_DAYS)
-            since = cutoff - timedelta(days=PRUNE_WINDOW_DAYS)
-            await prune_checkpoints(checkpointer, await runs.run_ids_before(cutoff, since=since))
+            await prune_checkpoints(checkpointer, await runs.run_ids_before(cutoff))
             run_id = await runs.create_run(run_date, PROMPT_VERSION)
             payload = {
                 "run_id": str(run_id),
