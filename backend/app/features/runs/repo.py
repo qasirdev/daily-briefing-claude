@@ -61,6 +61,11 @@ def _view(run: Run, steps: list[RunStep]) -> RunView:
     )
 
 
+def _require_row(result: Any, run_id: uuid.UUID) -> None:
+    if result.rowcount == 0:
+        raise LookupError(f"unknown run {run_id}")
+
+
 class RunStore:
     """Wraps a sessionmaker; every method uses one short session and commits."""
 
@@ -108,7 +113,7 @@ class RunStore:
             else_=Run.models + "," + model,
         )
         async with self._sessionmaker() as session:
-            await session.execute(
+            result = await session.execute(
                 update(Run)
                 .where(Run.id == run_id)
                 .values(
@@ -118,6 +123,7 @@ class RunStore:
                     models=models,
                 )
             )
+            _require_row(result, run_id)
             await session.commit()
 
     async def finish_run(
@@ -128,7 +134,7 @@ class RunStore:
         error_code: str | None,
     ) -> None:
         async with self._sessionmaker() as session:
-            await session.execute(
+            result = await session.execute(
                 update(Run)
                 .where(Run.id == run_id)
                 .values(
@@ -138,6 +144,7 @@ class RunStore:
                     finished_at=func.now(),
                 )
             )
+            _require_row(result, run_id)
             await session.commit()
 
     async def find_run_for_day(self, run_date: date) -> Run | None:
@@ -152,6 +159,8 @@ class RunStore:
 
     async def get_run(self, run_id: uuid.UUID) -> RunView | None:
         async with self._sessionmaker() as session:
+            # One snapshot for the run and its steps.
+            await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
             run = await session.get(Run, run_id)
             if run is None:
                 return None

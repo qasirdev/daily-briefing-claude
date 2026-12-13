@@ -81,3 +81,11 @@ async def test_get_run_includes_steps_in_order(
     assert view.steps[1].detail == {"n": 1}
     assert view.steps[2].status == "error"
     assert await store.get_run(uuid.uuid4()) is None
+
+
+async def test_unknown_run_raises(db_sessionmaker: async_sessionmaker[AsyncSession]) -> None:
+    store = RunStore(db_sessionmaker)
+    with pytest.raises(LookupError):
+        await store.add_usage(uuid.uuid4(), LlmUsage(1, 1, Decimal("0")), "a")
+    with pytest.raises(LookupError):
+        await store.finish_run(uuid.uuid4(), "failed", None, "x")

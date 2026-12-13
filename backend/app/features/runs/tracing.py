@@ -3,6 +3,8 @@
 Span attributes carry ids, counts and codes only (standing rule 2).
 """
 
+import asyncio
+import logging
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -28,6 +30,10 @@ ALLOWED_ATTRIBUTE_KEYS = frozenset(
 )
 
 
+_KWARG_TO_KEY = {key.replace(".", "_"): key for key in ALLOWED_ATTRIBUTE_KEYS}
+logger = logging.getLogger(__name__)
+
+
 class StepRecorder(Protocol):
     async def record_step(
         self,
@@ -43,8 +49,8 @@ class StepRecorder(Protocol):
 def set_attrs(span: Span, **attrs: str | int | float | bool | Decimal) -> None:
     """Set allow-listed attributes; `llm_model` maps to `llm.model`. Others are dropped."""
     for name, value in attrs.items():
-        key = name.replace("_", ".")
-        if key not in ALLOWED_ATTRIBUTE_KEYS:
+        key = _KWARG_TO_KEY.get(name)
+        if key is None:
             continue
         span.set_attribute(key, float(value) if isinstance(value, Decimal) else value)
 
@@ -63,10 +69,18 @@ async def traced_step(
         set_attrs(span, run_id=str(run_id), step_name=name)
         try:
             yield span
-        except Exception as exc:
+        except (Exception, asyncio.CancelledError) as exc:
             span.set_status(Status(StatusCode.ERROR))
-            await recorder.record_step(
-                run_id, name, "error", started_at, datetime.now(UTC), {"error": type(exc).__name__}
-            )
+            try:
+                await recorder.record_step(
+                    run_id,
+                    name,
+                    "error",
+                    started_at,
+                    datetime.now(UTC),
+                    {"error": type(exc).__name__},
+                )
+            except Exception as record_error:
+                logger.warning("could not record failed step: %s", type(record_error).__name__)
             raise
         await recorder.record_step(run_id, name, "ok", started_at, datetime.now(UTC), {})

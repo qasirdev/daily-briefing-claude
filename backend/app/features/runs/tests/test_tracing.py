@@ -1,7 +1,9 @@
 """Acceptance checks for specs/009-runs.md (tracing, no database)."""
 
+import asyncio
 import uuid
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -10,7 +12,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode, Tracer
 
-from backend.app.features.runs.tracing import set_attrs, traced_step
+from backend.app.features.runs.tracing import ALLOWED_ATTRIBUTE_KEYS, set_attrs, traced_step
 
 
 class FakeRecorder:
@@ -86,3 +88,58 @@ async def test_disallowed_attributes_dropped() -> None:
     assert "x" not in attrs.values()
     assert attrs["llm.model"] == "m"
     assert attrs["items.count"] == 3
+
+
+async def test_all_allowed_attributes_set() -> None:
+    tracer, exporter = _tracer()
+    async with traced_step(FakeRecorder(), uuid.uuid4(), "draft", tracer=tracer) as span:
+        set_attrs(
+            span,
+            run_id="r",
+            step_name="s",
+            llm_model="m",
+            llm_input_tokens=1,
+            llm_output_tokens=2,
+            llm_cost_usd=Decimal("0.5"),
+            items_count=3,
+            problems_count=4,
+            flags_count=5,
+        )
+    (finished,) = exporter.get_finished_spans()
+    attrs = dict(finished.attributes or {})
+    for key in ALLOWED_ATTRIBUTE_KEYS:
+        assert key in attrs
+    assert attrs["llm.input_tokens"] == 1
+    assert attrs["llm.output_tokens"] == 2
+    assert attrs["llm.cost_usd"] == 0.5
+    assert attrs["flags.count"] == 5
+
+
+class FailingRecorder:
+    async def record_step(
+        self,
+        run_id: uuid.UUID,
+        name: str,
+        status: str,
+        started_at: datetime,
+        finished_at: datetime,
+        detail: dict[str, int | str | float],
+    ) -> None:
+        raise RuntimeError("db down")
+
+
+async def test_record_failure_does_not_mask_original_error() -> None:
+    tracer, _ = _tracer()
+    with pytest.raises(ValueError, match="boom"):
+        async with traced_step(FailingRecorder(), uuid.uuid4(), "draft", tracer=tracer):
+            raise ValueError("boom")
+
+
+async def test_cancellation_recorded_as_error_and_reraised() -> None:
+    tracer, _ = _tracer()
+    recorder = FakeRecorder()
+    with pytest.raises(asyncio.CancelledError):
+        async with traced_step(recorder, uuid.uuid4(), "draft", tracer=tracer):
+            raise asyncio.CancelledError
+    assert recorder.steps[0]["status"] == "error"
+    assert recorder.steps[0]["detail"] == {"error": "CancelledError"}
