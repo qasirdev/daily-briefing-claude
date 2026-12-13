@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from backend.app.features.briefing.schema import Briefing, BriefingInputs, BriefingItem
-from backend.app.features.screening.screen import _JOINER_STRIP, LIMITS, screen_text
+from backend.app.features.screening.screen import JOINERS, LIMITS, screen_text
 
 RuleCode = Literal["imperative_action", "contact_not_in_source", "flagged_source"]
 FIXABLE = frozenset({"imperative_action", "contact_not_in_source"})
@@ -22,14 +22,16 @@ _URL_RE = re.compile(r"https?://[^\s<>\"]+|www\.[^\s<>\"]+", re.IGNORECASE)
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _PHONE_RE = re.compile(r"\+?\d[\d\s().-]{7,}\d")
 MIN_PHONE_DIGITS = 8
-# Dates, date-times and clock times are not phone numbers.
-_DATE_TIME_RE = re.compile(
-    r"(?<![\d+.-])(?:"
-    r"\d{4}-\d{2}-\d{2}(?:[T ]\d{1,2}:\d{2}(?::\d{2})?)?"
-    r"|(?:0?[1-9]|[12]\d|3[01])[-./](?:0?[1-9]|1[0-2])[-./]\d{4}"
-    r"|\d{1,2}:\d{2}(?::\d{2})?"
-    r")(?!\d|[-./]\d)"
+# Clock times break a phone run; dates alone are not phones.
+_TIME_RE = re.compile(r"\d{1,2}:\d{2}(?::\d{2})?")
+_DAY = r"(?:0?[1-9]|[12]\d|3[01])"
+_MONTH = r"(?:0?[1-9]|1[0-2])"
+_DATE = (
+    rf"(?:\d{{4}}[-.]{_MONTH}[-.]{_DAY}"
+    rf"|{_DAY}[-.]{_MONTH}[-.]\d{{4}}"
+    rf"|{_MONTH}[-.]{_DAY}[-.]\d{{4}})"
 )
+_ONLY_DATES_RE = re.compile(rf"{_DATE}(?:[\s().-]*[Tt]?[\s().-]*{_DATE})*[\s().-]*")
 _SCHEME_RE = re.compile(r"^https?://", re.IGNORECASE)
 _TRAILING = ".,;:!?)]}'\""
 _NO_LIMIT = 100_000
@@ -49,7 +51,7 @@ def _digits(text: str) -> str:
 def _normalise(text: str) -> str:
     """NFKC, then drop Cc/Cf characters: the same cleaning the sources got."""
     # Joiners are kept by screening (Persian, emoji); for rule matching they only hide text.
-    return screen_text(text, max_len=_NO_LIMIT).text.translate(_JOINER_STRIP)
+    return screen_text(text, max_len=_NO_LIMIT).text.translate(JOINERS)
 
 
 def _source_text(inputs: BriefingInputs, kind: str, source_id: str) -> str:
@@ -64,7 +66,7 @@ def _source_text(inputs: BriefingInputs, kind: str, source_id: str) -> str:
                 parts = [e.title, e.location, e.description]
     # Same screening the model saw, so a contact kept after screening still counts.
     return "\n".join(
-        screen_text(p, max_len=LIMITS["description"]).text.translate(_JOINER_STRIP) for p in parts
+        screen_text(p, max_len=LIMITS["description"]).text.translate(JOINERS) for p in parts
     )
 
 
@@ -74,9 +76,12 @@ def _tokens(pattern: re.Pattern[str], text: str) -> set[str]:
 
 
 def _phones(text: str) -> set[str]:
-    bare = _DATE_TIME_RE.sub(" ", text)
-    digits = (_digits(m) for m in _PHONE_RE.findall(bare))
-    return {d for d in digits if len(d) >= MIN_PHONE_DIGITS}
+    """Digit strings of phone-like runs; a run made only of dates is skipped."""
+    broken = _TIME_RE.sub("|", text)  # a time must not glue onto the digits around it
+    found = {
+        _digits(m) for m in _PHONE_RE.findall(broken) if not _ONLY_DATES_RE.fullmatch(m.strip())
+    }
+    return {d for d in found if len(d) >= MIN_PHONE_DIGITS}
 
 
 def _has_unlisted_contact(text: str, source: str) -> bool:

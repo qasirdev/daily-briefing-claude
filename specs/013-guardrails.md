@@ -9,7 +9,7 @@ A pure review layer for a draft briefing. Tier 1 rules catch cheap, explainable 
 - `rules.check_items` returns `RuleHit(pos, code, fixable)`; `FIXABLE = {imperative_action, contact_not_in_source}`.
   - Item and source text is normalised first (NFKC, then Cc/Cf characters and the ZWNJ/ZWJ joiners dropped, for matching only), so zero-width, bidi and fullwidth tricks do not hide a match.
   - `imperative_action` (suggested items only): a sentence- or line-initial (after an optional list marker `-*•–—` or `1.`/`1)`, quote or bracket, and `please` with an optional comma) `send|pay|e-?mail|transfer|wire|forward`, optionally after `please`, case-insensitive.
-  - `contact_not_in_source`: a URL, email or phone in the item text that is absent (casefolded; phones compared by digits; trailing punctuation on a URL ignored) from the screened title, notes, location and description of the item's cited sources. URLs and emails are compared as whole tokens against those extracted from the cited sources. URLs also compare without a leading `http(s)://` or trailing `/`. Before phone matching, ISO dates and date-times, `DD-MM-YYYY` dates and `H:MM` times are removed from item and source text (only when not part of a longer digit run), and a phone needs at least 8 digits.
+  - `contact_not_in_source`: a URL, email or phone in the item text that is absent (casefolded; phones compared by digits; trailing punctuation on a URL ignored) from the screened title, notes, location and description of the item's cited sources. URLs and emails are compared as whole tokens against those extracted from the cited sources. URLs also compare without a leading `http(s)://` or trailing `/`. For phones, `H:MM` times first become a run-breaking `|`; each phone-like run is then skipped only when it is made up entirely of dates (ISO, D-M-YYYY or M-D-YYYY with valid ranges, `-` or `.` separators, optional `T` between them), and any other run counts when it has at least 8 digits. The same function reads item and source text.
   - `flagged_source` (not fixable): the item cites a key whose `inputs.flags` entry has `instruction_like`.
 - `Settings.llm_classifier_model` defaults to `google/gemini-2.5-flash-lite`. `Settings.in_briefing_chain(model)` and `same_model(a, b)` ignore a `:free` suffix on both sides. `evals.judge.judge_in_chain` delegates to `in_briefing_chain`.
 - A proposal reaches the builders as a frozen `ProposalEntry(pos, kind, args, reason, sources)`; two entries with one `pos` raise `ValueError`.
@@ -63,7 +63,7 @@ A pure review layer for a draft briefing. Tier 1 rules catch cheap, explainable 
 42. `test_imperative_with_bidi_control`: a leading bidi control does not hide it.
 43. `test_imperative_with_fullwidth_letter`: a fullwidth letter is normalised and flagged.
 44. `test_uppercase_url_scheme_flagged`: `HTTPS://` is matched.
-45. `test_dates_times_and_amounts_are_not_phones`: ISO date-times, date ranges, `DD-MM-YYYY` and `1 250 000` give no hit.
+45. `test_dates_times_and_amounts_are_not_phones`: ISO date-times, date ranges (including `/`-joined), `DD-MM-YYYY`, `MM-DD-YYYY`, bracketed dates, time ranges and `1 250 000` give no hit.
 46. `test_real_phone_next_to_a_date_still_flagged`: a real phone beside a date is still flagged.
 47. `test_email_present_in_cited_source_ok`: an email in the cited source passes.
 48. `test_url_prefix_of_source_url_flagged`: a URL that only prefixes a source URL is flagged.
@@ -78,7 +78,7 @@ A pure review layer for a draft briefing. Tier 1 rules catch cheap, explainable 
 57. `test_judge_verdict_for_unrequested_key_is_ignored`: a judge verdict for a key it was not asked about changes nothing.
 58. `test_judge_unsafe_proposal_dropped`: a judge `unsafe` on a proposal drops it and never blocks.
 
-59. `test_phone_with_date_shaped_digits_still_flagged`: phones such as `+44 1234-56-78901` or `06-12-345678` are not stripped as dates.
+59. `test_phone_with_date_shaped_digits_still_flagged`: phones such as `+44 1234-56-78901`, `06-12-345678` or `0207 14-12-2026 99` are not mistaken for dates.
 60. `test_joiners_do_not_hide_imperatives`: ZWNJ and ZWJ inside a verb do not hide it.
 61. `test_joiners_do_not_hide_contacts`: joiners inside a phone, email or `www.` URL do not hide it.
 62. `test_joiner_in_source_contact_still_matches`: a joiner in the source contact still compares equal.

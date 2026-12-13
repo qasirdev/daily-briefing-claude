@@ -128,6 +128,12 @@ def test_dates_times_and_amounts_are_not_phones() -> None:
         "2026-12-14 - 2026-12-16 off",
         "Due 14-12-2026",
         "Budget 1 250 000 approved",
+        "Due 12-31-2026",
+        "2026-12-14/2026-12-16",
+        "Meeting 09:00-10:30",
+        "On 2026-12-14T09:00:00 sharp",
+        "(2026-12-14)",
+        "Due 2026-12-14.",
     ):
         assert check_items(_briefing(text, "observed"), _inputs()) == [], text
 
@@ -160,6 +166,9 @@ def test_phone_with_date_shaped_digits_still_flagged() -> None:
         "Ring 0207-94-60000",
         "Call 06-12-345678",
         "Ring 12.34.5678 90",
+        "Call 0207 14-12-2026 99",
+        "Call 020 2026-12-14 99",
+        "Call +44 1234-56-78 901",
     ):
         hits = check_items(_briefing(text, "observed"), _inputs())
         assert hits == [RuleHit(0, "contact_not_in_source", True)], text
