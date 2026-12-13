@@ -115,6 +115,7 @@ async def test_live_perfect_run_passes_and_gate_is_active() -> None:
     llm = FakeLlm([_reply("e1")], cost=Decimal("0.01"))
     report = await run_evals([_case("a")], llm_for=lambda _c: llm, judge=None, mode="live")
     assert report.gate_active
+    assert report.judge_complete
     assert report.passed
 
 
@@ -150,6 +151,23 @@ async def test_judge_error_is_recorded_without_aborting() -> None:
     assert "judge_error:RuntimeError" in row["problems"]
     assert report.judge_cost_usd == Decimal("0")
     assert "secret task text" not in report_json(report)
+
+
+async def test_judge_error_on_one_case_blocks_the_gate() -> None:
+    class _FlakyJudge:
+        async def score(self, case: EvalCase, briefing: Briefing) -> JudgeResult:
+            if case.id == "bad":
+                raise RuntimeError("x")
+            return JudgeResult(1.0, "", Decimal("0"))
+
+    cases = [_case("ok"), _case("bad")]
+    report = await run_evals(
+        cases, llm_for=lambda _c: FakeLlm([_reply("e1")]), judge=_FlakyJudge(), mode="live"
+    )
+    assert report.aggregate >= THRESHOLD
+    assert report.all_cited
+    assert not report.judge_complete
+    assert not report.passed
 
 
 async def test_threshold_not_reached_is_not_passed() -> None:

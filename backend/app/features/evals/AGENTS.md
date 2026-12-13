@@ -13,7 +13,7 @@ Spec: `specs/012-evals.md`.
 - The `eval` CLI command lives in `backend/app/cli.py`; `make eval` runs it offline.
 
 ## Contracts
-- `passed = mode == "live" and aggregate >= 0.85 and all_cited and max_case_cost_usd <= 0.05`; `gate_active` is true only live; nothing scored gives aggregate 0.0, not passed.
+- `passed = mode == "live" and aggregate >= 0.85 and all_cited and max_case_cost_usd <= 0.05 and judge_complete`; `gate_active` is true only live; nothing scored gives aggregate 0.0, not passed.
 - `llm_for(case)` returning `None` marks the case `skipped`; skipped cases are excluded from every aggregate.
 - A case that raises scores citation 0 with problem `error:<ExceptionClass>`; the run goes on.
 - Per-case cost is summed through the real `add_usage` path (`CostRecorder`); offline replays cost 0.

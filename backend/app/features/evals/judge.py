@@ -52,10 +52,16 @@ def _parse(text: str) -> tuple[float, str] | None:
     if not isinstance(data, dict):
         return None
     score, reason = data.get("score"), data.get("reason", "")
-    if isinstance(score, bool) or not isinstance(score, int | float) or not math.isfinite(score):
+    if isinstance(score, bool) or not isinstance(score, int | float):
+        return None
+    try:
+        value = float(score)
+    except OverflowError:  # an int too large for a float
+        return None
+    if not math.isfinite(value):
         return None
     reason_text = screen_text(reason if isinstance(reason, str) else "", max_len=REASON_MAX).text
-    return float(score), reason_text
+    return value, reason_text
 
 
 class LlmJudge:

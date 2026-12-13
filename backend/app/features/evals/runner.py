@@ -53,6 +53,7 @@ class EvalReport(BaseModel):
     all_cited: bool
     max_case_cost_usd: Decimal
     gate_active: bool
+    judge_complete: bool
     passed: bool
     cost_usd: Decimal
     judge_cost_usd: Decimal
@@ -238,6 +239,8 @@ async def run_evals(
     aggregate = sum(s[0] for s in scored) / len(scored) if scored else 0.0
     all_cited = bool(scored) and all(s[1] == 1.0 for s in scored)
     max_cost = max((s[2] for s in scored), default=Decimal("0"))
+    # With a judge configured, every scored case needs a judge score for the gate to pass.
+    judge_complete = judge is None or all(r["judge"] is not None for r in rows if "judge" in r)
     return EvalReport(
         mode=mode,
         models=models or [],
@@ -247,12 +250,14 @@ async def run_evals(
         all_cited=all_cited,
         max_case_cost_usd=max_cost,
         gate_active=mode == "live",
+        judge_complete=judge_complete,
         # Only a live run is the gate; an offline report never passes.
         passed=mode == "live"
         and bool(scored)
         and aggregate >= THRESHOLD
         and all_cited
-        and max_cost <= MAX_COST_USD,
+        and max_cost <= MAX_COST_USD
+        and judge_complete,
         cost_usd=total_cost,
         judge_cost_usd=judge_cost,
         cases=rows,

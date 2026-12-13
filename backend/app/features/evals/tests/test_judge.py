@@ -47,7 +47,16 @@ async def test_judge_parses_score() -> None:
 
 
 @pytest.mark.parametrize(
-    "reply", ["not json", "[1]", '{"reason": "x"}', '{"score": "high"}', '{"score": true}']
+    "reply",
+    [
+        "not json",
+        "[1]",
+        '{"reason": "x"}',
+        '{"score": "high"}',
+        '{"score": true}',
+        '{"score": 1' + "0" * 400 + "}",
+        '{"score": NaN}',
+    ],
 )
 async def test_judge_invalid_reply_scores_zero(reply: str) -> None:
     result = await LlmJudge(FakeLlm([reply])).score(_case(), _briefing())
@@ -108,6 +117,12 @@ def test_evals_workflow_is_pinned_and_gated() -> None:
     uses = re.findall(r"uses:\s*(\S+)", text)
     assert uses
     assert all(re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", u) for u in uses)
+    steps = {step["name"]: step for step in data["jobs"]["evals"]["steps"] if "name" in step}
+    live, offline = steps["Live evals (gate)"], steps["Offline evals (no gate)"]
+    assert live["if"] == "env.HAS_OPENROUTER_KEY == 'true'"
+    assert offline["if"] == "env.HAS_OPENROUTER_KEY != 'true'"
+    assert "continue-on-error" not in live
+    assert "continue-on-error" not in data["jobs"]["evals"]
 
 
 def test_judge_client_never_falls_back_locally() -> None:
