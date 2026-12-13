@@ -89,3 +89,26 @@ async def test_unknown_run_raises(db_sessionmaker: async_sessionmaker[AsyncSessi
         await store.add_usage(uuid.uuid4(), LlmUsage(1, 1, Decimal("0")), "a")
     with pytest.raises(LookupError):
         await store.finish_run(uuid.uuid4(), "failed", None, "x")
+
+
+async def test_finish_run_overwrites_previous_outcome(
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    store = RunStore(db_sessionmaker)
+    run_id = await store.create_run(date(2026, 12, 14), "v1")
+    await store.finish_run(run_id, "failed", None, "LlmError")
+    await store.finish_run(run_id, "succeeded", "allow", None)
+    view = await store.get_run(run_id)
+    assert view is not None
+    assert (view.status, view.verdict, view.error_code) == ("succeeded", "allow", None)
+
+
+async def test_run_ids_before(db_sessionmaker: async_sessionmaker[AsyncSession]) -> None:
+    store = RunStore(db_sessionmaker)
+    cutoff = date(2026, 12, 1)
+    old = await store.create_run(date(2026, 11, 16), "v1")
+    older = await store.create_run(date(2026, 11, 1), "v1")
+    await store.create_run(cutoff, "v1")
+    await store.create_run(date(2026, 12, 14), "v1")
+    assert sorted(await store.run_ids_before(cutoff)) == sorted([old, older])
+    assert await store.run_ids_before(date(2026, 11, 1)) == []

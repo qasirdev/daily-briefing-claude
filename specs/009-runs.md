@@ -23,6 +23,9 @@ Every briefing run is recorded (steps, models, tokens, cost, verdict; standing r
 9. `test_cancellation_recorded_as_error_and_reraised`: `CancelledError` is recorded as an `error` step and re-raised.
 10. `test_unknown_run_raises` (db): `add_usage` and `finish_run` on an unknown run id raise `LookupError`.
 11. `test_exception_message_not_on_span`: a raised exception's message appears nowhere on the span, its events or a parent span; status is `ERROR` without a description.
+12. `test_app_span_marks_error_without_text`: `app_span(name, *, tracer=None)` marks a failure ERROR with no description and no exception event, and re-raises; `traced_step` uses it.
+13. `test_finish_run_overwrites_previous_outcome` (db): finishing a resumed run replaces an earlier `failed` status, verdict and error code.
+14. `test_run_ids_before` (db): `run_ids_before(cutoff)` returns the ids of runs whose `run_date` is before `cutoff`, and no others.
 
 ## Out of scope
 - Exporters and collector configuration; run listing endpoints.

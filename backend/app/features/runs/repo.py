@@ -157,6 +157,12 @@ class RunStore:
             )
             return result.scalar_one_or_none()
 
+    async def run_ids_before(self, cutoff: date) -> list[uuid.UUID]:
+        """Ids of runs whose `run_date` is before `cutoff` (for checkpoint pruning)."""
+        async with self._sessionmaker() as session:
+            result = await session.execute(select(Run.id).where(Run.run_date < cutoff))
+            return list(result.scalars())
+
     async def get_run(self, run_id: uuid.UUID) -> RunView | None:
         async with self._sessionmaker() as session:
             # One snapshot for the run and its steps.

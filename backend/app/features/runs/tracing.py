@@ -6,8 +6,8 @@ Span attributes carry ids, counts and codes only (standing rule 2).
 import asyncio
 import logging
 import uuid
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Literal, Protocol
@@ -55,6 +55,25 @@ def set_attrs(span: Span, **attrs: str | int | float | bool | Decimal) -> None:
         span.set_attribute(key, float(value) if isinstance(value, Decimal) else value)
 
 
+@contextmanager
+def app_span(name: str, *, tracer: Tracer | None = None) -> Iterator[Span]:
+    """Open a span that never records exception text (standing rule 2).
+
+    The SDK would put "<Class>: <message>" in the status description and an exception
+    event; exception text can hold event or task text, so on failure the status is set to
+    ERROR by hand, without a description, and the exception is re-raised.
+    """
+    active = tracer or trace.get_tracer("daily_briefing")
+    with active.start_as_current_span(
+        name, record_exception=False, set_status_on_exception=False
+    ) as span:
+        try:
+            yield span
+        except (Exception, asyncio.CancelledError):
+            span.set_status(Status(StatusCode.ERROR))
+            raise
+
+
 @asynccontextmanager
 async def traced_step(
     recorder: StepRecorder,
@@ -63,18 +82,12 @@ async def traced_step(
     *,
     tracer: Tracer | None = None,
 ) -> AsyncIterator[Span]:
-    active = tracer or trace.get_tracer("daily_briefing")
     started_at = datetime.now(UTC)
-    # The SDK would put "<Class>: <message>" in the status description; exception text can
-    # hold event or task text, so status is set by hand below, without a description.
-    with active.start_as_current_span(
-        f"briefing.{name}", record_exception=False, set_status_on_exception=False
-    ) as span:
+    with app_span(f"briefing.{name}", tracer=tracer) as span:
         set_attrs(span, run_id=str(run_id), step_name=name)
         try:
             yield span
         except (Exception, asyncio.CancelledError) as exc:
-            span.set_status(Status(StatusCode.ERROR))
             try:
                 await recorder.record_step(
                     run_id,

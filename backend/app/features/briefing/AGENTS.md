@@ -1,27 +1,39 @@
 # briefing
 
 ## Purpose
-Defines the briefing output contract, the versioned model prompt and the validation of replies before they are saved.
+The briefing contract, versioned prompt and reply validation, plus the checkpointed LangGraph agent that
+loads tasks and events, screens them, asks the model, validates/repairs and saves the briefing.
 Spec: `specs/010-briefing.md`.
 
 ## Owns
 - `schema.py`: `Source`, `BriefingItem`, `Briefing`, input models, `BRIEFING_JSON_SCHEMA`.
 - `validate.py`: `parse_reply`, `validate_briefing`.
-- `prompt.py` and `prompts/briefing_v1.md`: `PROMPT_VERSION`, `build_messages`, `build_repair_messages`. No tables, no endpoints.
+- `prompt.py` and `prompts/briefing_v1.md`: `PROMPT_VERSION`, `build_messages`, `build_repair_messages`.
+- `graph.py`: `BriefingState`, `GraphDeps`, `RunRecorder`, `build_graph`, `MAX_ATTEMPTS`, `task_input`.
+- `store.py`: `BriefingStore`, `SqlBriefingStore`, `MemoryBriefingStore`, `BriefingView` (writes `briefings`/`briefing_items`).
+- `service.py`: `run_briefing`, `RunResult`, `prune_checkpoints`, `postgres_checkpointer`, `CHECKPOINT_RETENTION_DAYS`. No endpoints.
 
 ## Contracts
 - `parse_reply(text) -> Briefing | str`; the string is `invalid_json` or `schema:<loc>` and never contains reply text or model-chosen strings (unknown loc parts become `?`).
 - `validate_briefing(b, inputs) -> list[str]` with `wrong_date`, `unknown_source:<kind>:<pos>`, `duplicate_item:<pos>`, `time_mismatch:<pos>` (0-based).
 - `build_messages(inputs) -> (system, user)`; inputs only ever appear inside `render_untrusted`.
 - Models use `extra="forbid"`. Schema max 15 items; the prompt asks for at most 10.
+- Graph: `load_inputs → screen → generate → validate → persist | repair (attempts < 3) | mark_failed`; `repair → validate`. Compile with a checkpointer; `thread_id = str(run_id)`.
+- `run_briefing(deps, checkpointer, *, run_date, tz, resume_run_id=None)`: resume = `ainvoke(None, config)`; exceptions → `finish_run(failed, error_code=<class name>)`; `persist` → `succeeded/allow`; `mark_failed` → `failed/block/validation_failed`.
+- New runs first delete checkpoints of runs older than 14 days (`RunStore.run_ids_before`).
+- `SqlBriefingStore.save` upserts by date in one `INSERT … ON CONFLICT`; the same run twice is a no-op. Sources stored as `"<kind>:<id>"`.
 
 ## Never
-- Log or trace task or event text (standing rule 2).
+- Log or trace task or event text (standing rule 2). Spans: ids, counts, model, cost only.
 - Put model or task text in a prompt outside `render_untrusted`.
+- Put deps, clients, tokens or secrets in graph state; state is JSON-safe plain data (rule 12).
+- Open a span in app code without `app_span`/`traced_step` (the SDK would record exception text).
 - Change the prompt without bumping `PROMPT_VERSION` and adding a new `prompts/briefing_vN.md`.
 
 ## Test command
-`uv run pytest backend/app/features/briefing`
+`uv run pytest backend/app/features/briefing` (store and checkpointer db tests need `TEST_DATABASE_URL`)
 
 ## Learnings
 - Problem codes are recorded and shown to the model: never put model-chosen strings in them. Repair problems go inside `render_untrusted`.
+- `ainvoke(None, config)` on a thread with no checkpoint raises `EmptyInputError`; on a finished thread it returns the final state without re-running nodes.
+- Type test states as `BriefingState`: mypy rejects `dict[str, Any]` for `ainvoke`.

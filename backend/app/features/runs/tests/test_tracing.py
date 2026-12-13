@@ -12,7 +12,12 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode, Tracer
 
-from backend.app.features.runs.tracing import ALLOWED_ATTRIBUTE_KEYS, set_attrs, traced_step
+from backend.app.features.runs.tracing import (
+    ALLOWED_ATTRIBUTE_KEYS,
+    app_span,
+    set_attrs,
+    traced_step,
+)
 
 
 class FakeRecorder:
@@ -163,3 +168,15 @@ async def test_exception_message_not_on_span() -> None:
         assert marker not in repr(dict(span.attributes or {}))
     child = next(s for s in spans if s.name == "briefing.draft")
     assert child.status.status_code == StatusCode.ERROR
+
+
+def test_app_span_marks_error_without_text() -> None:
+    tracer, exporter = _tracer()
+    with pytest.raises(RuntimeError):
+        with app_span("briefing.run", tracer=tracer):
+            raise RuntimeError("SECRET-MARKER")
+    (span,) = exporter.get_finished_spans()
+    assert span.name == "briefing.run"
+    assert span.status.status_code == StatusCode.ERROR
+    assert span.status.description is None
+    assert span.events == ()

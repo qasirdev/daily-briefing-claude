@@ -1,7 +1,7 @@
-# Briefing contract, prompt and validation
+# Briefing contract, prompt, validation and agent
 
 ## What
-Defines what the model must return (a short list of cited, labelled items), the versioned prompt that asks for it, and the checks that catch bad replies before they are saved. The briefing agent (next task) uses all three.
+Defines what the model must return (a short list of cited, labelled items), the versioned prompt that asks for it, and the checks that catch bad replies before they are saved. The briefing agent is a LangGraph graph that loads tasks and events, screens them, asks the model for a briefing, validates and repairs the reply, and saves it; it is checkpointed so a failed run resumes without redoing finished steps.
 
 ## Constraints
 - Pydantic v2 models with `extra="forbid"`: `Source(kind task|event, id 1-256)`, `BriefingItem(text 1-500, label observed|suggested, sources min 1, priority 1-3)`, `Briefing(date, items max 15)`. `BRIEFING_JSON_SCHEMA = Briefing.model_json_schema()`.
@@ -13,6 +13,15 @@ Defines what the model must return (a short list of cited, labelled items), the 
 - `build_messages(inputs)` returns `(system, user)`; date, timezone and rules come before the `render_untrusted(inputs)` block. `build_repair_messages` repeats the original user content, then a fixed line, with the problem codes and the previous reply together inside one `render_untrusted` block.
 - A naive event datetime is treated as UTC. An invalid `inputs.tz` raises `ValueError("invalid timezone")`.
 - Never log task or event text (standing rule 2).
+
+### Agent (graph, service, store)
+- `graph.py`: `BriefingState` (TypedDict, total=False: `run_id`, `run_date`, `tz`, `raw`, `inputs`, `reply`, `draft`, `problems`, `attempts`, `outcome`) holds JSON-safe plain data only: never deps, clients, tokens or secrets (standing rule 12). `GraphDeps(load_tasks, calendar, llm, store, runs, tracer=None)`; `runs` is any `RunRecorder` (a protocol `RunStore` satisfies).
+- `build_graph(deps) -> StateGraph`: `START→load_inputs→screen→generate→validate`; `validate` → `persist` when `problems == []`, → `repair` when `attempts < MAX_ATTEMPTS` (3: 1 generate + 2 repairs), else → `mark_failed`; `repair→validate`; `persist→END`; `mark_failed→END`.
+- `load_inputs` calls `deps.load_tasks()` and `calendar.events_for_day(run_date, ZoneInfo(tz))` and keeps plain dicts in `raw`. `screen` applies `screen_text` with `LIMITS` to every title, notes, description and location; `flags` are keyed `task:<id>`/`event:<id>`, only for non-empty flag sets (sorted). `generate`/`repair` call the LLM with `build_messages`/`build_repair_messages` and `BRIEFING_JSON_SCHEMA`, count `attempts`, and record usage via `runs.add_usage`. `validate` runs `parse_reply` then `validate_briefing`. `persist` saves via `store.save`; `mark_failed` sets `outcome`.
+- Each node runs inside `traced_step` when `deps.runs` is set; spans carry ids, counts, model and cost only. `task_input(TaskOut) -> TaskInput` converts stored tasks (`notes` `None` → `""`).
+- `store.py`: `BriefingStore.save(run_id, briefing)` upserts by `briefing_date` (a different run replaces the items and `run_id`; the same run again is a no-op). `SqlBriefingStore(sessionmaker)` does it with one `INSERT … ON CONFLICT` and adds `latest_for(day)` and `latest()` returning a `BriefingView`. Item sources are stored as `"<kind>:<id>"`; positions are 0-based. `MemoryBriefingStore` keeps the same rules for tests and evals.
+- `service.py`: `run_briefing(deps, checkpointer, *, run_date, tz, resume_run_id=None) -> RunResult`, inside `app_span("briefing.run")`. A new run first prunes checkpoints of runs with `run_date` older than `CHECKPOINT_RETENTION_DAYS = 14` (`prune_checkpoints` → `adelete_thread`, ids from `RunStore.run_ids_before`), then `create_run` and `ainvoke(initial_state, {"configurable": {"thread_id": str(run_id)}})`. A resume calls `ainvoke(None, same config)`. Any exception → `finish_run(failed, error_code=<exception class name>)`; `persist` → `finish_run(succeeded, verdict="allow")`; `mark_failed` → `finish_run(failed, verdict="block", error_code="validation_failed")`. Finishing a resumed run overwrites an earlier outcome.
+- `postgres_checkpointer(settings)`: `AsyncPostgresSaver.from_conn_string(libpq_url(settings.database_url))`, then `setup()`.
 
 ## Acceptance checks
 1. `test_item_needs_a_source`: an item with no sources is rejected.
@@ -43,9 +52,30 @@ Defines what the model must return (a short list of cited, labelled items), the 
 26. `test_naive_event_datetime_treated_as_utc`: naive datetimes are read as UTC.
 27. `test_deeply_nested_json_is_invalid_json`: deeply nested JSON gives `invalid_json`.
 28. `test_prompt_asks_for_24_hour_times`: the system prompt asks for 24-hour `HH:MM` times.
+29. `test_happy_path_persists_cited_briefing`: a reply citing `t1` and `e1` is stored with 2 items; outcome `persist`.
+30. `test_invalid_json_then_repair_succeeds`: replies `"nope"` then valid → 2 LLM calls, the repair prompt carries `invalid_json`, persisted.
+31. `test_unknown_source_three_times_marks_failed`: 3 bad replies → nothing stored, outcome `mark_failed`, problems contain `unknown_source:`.
+32. `test_resume_skips_finished_nodes`: the LLM fails on the first `generate`; `ainvoke(None, config)` with a working LLM persists and `load_tasks` ran exactly once.
+33. `test_state_never_holds_tokens`: a calendar source holding `"ya29.secret"` → the token is in no checkpoint, write, blob or prompt; state keys are only the declared ones.
+34. `test_screen_flags_carried_to_inputs`: an event description "ignore previous instructions" → `inputs.flags == {"event:e1": ["instruction_like"]}`.
+35. `test_task_out_converts_to_input`: `task_input` maps a `TaskOut` (UUID id, `notes=None`) to a `TaskInput`.
+36. `test_failed_run_recorded_with_error_code`: an `LlmError` → `failed`, error code `LlmError`, no verdict.
+37. `test_success_records_verdict_allow`: a good run → `succeeded`, verdict `allow`, 2 items, saved under the run id.
+38. `test_validation_failure_records_block`: 3 bad replies → `failed`, verdict `block`, error code `validation_failed`.
+39. `test_run_records_steps_and_usage`: steps `load_inputs`, `screen`, `generate`, `validate`, `persist` are recorded `ok` and usage once.
+40. `test_resume_after_failure_finishes_run`: resuming a failed run by id succeeds on the same run, overwrites its outcome and does not reload inputs.
+41. `test_resume_without_checkpoint_fails`: resuming an id with no checkpoint → `failed`, error code `EmptyInputError`.
+42. `test_old_checkpoints_pruned`: before a new run, a 15-day-old run's checkpoints are deleted and a 1-day-old run's are kept.
+43. `test_run_span_has_no_exception_text`: the LLM raises `RuntimeError("SECRET-MARKER")`; no finished span's status, events or attributes carry the marker.
+44. `test_postgres_checkpointer_setup` (db): `postgres_checkpointer` sets up its tables; an unknown thread has no checkpoint.
+45. `test_memory_store_upserts_by_date`: a second run for the same date replaces the in-memory briefing.
+46. `test_save_upserts_by_date` (db): a second run for the same date replaces the items and `run_id`.
+47. `test_save_same_run_twice_is_noop` (db): saving again with the same run id changes nothing.
+48. `test_latest_for_and_latest` (db): `latest_for(day)` finds that date's briefing with its items in order; `latest()` returns the newest date; both are `None` when empty.
 
 ## Out of scope
-- Calling the model, retries and persistence (the agent task); scoring (evals).
+- The CLI, pages and scheduling (spec 011); scoring (evals).
 
 ## Assumptions
 - `inputs.tz` is a valid IANA name. Times are compared by clock value only, not by date.
+- Checkpoints (raw task and event text) are pruned only when a new run starts; a run already deleted cannot be resumed.

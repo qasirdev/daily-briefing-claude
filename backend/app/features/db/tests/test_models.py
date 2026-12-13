@@ -10,7 +10,14 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from backend.app.features.db.models import Base, Briefing, BriefingItem, Run, Task
+from backend.app.features.db.models import (
+    Base,
+    Briefing,
+    BriefingItem,
+    Run,
+    Task,
+    include_app_object,
+)
 from backend.app.features.db.session import libpq_url
 
 Sessions = async_sessionmaker[AsyncSession]
@@ -80,9 +87,21 @@ async def test_items_cascade_with_briefing(db_sessionmaker: Sessions) -> None:
 @pytest.mark.db
 async def test_models_match_migrations(db_sessionmaker: Sessions) -> None:
     def diff(sync_conn: Connection) -> list[Any]:
-        result: list[Any] = compare_metadata(MigrationContext.configure(sync_conn), Base.metadata)
+        # LangGraph checkpoint tables share the database; only the app's tables are compared.
+        context = MigrationContext.configure(sync_conn, opts={"include_object": include_app_object})
+        result: list[Any] = compare_metadata(context, Base.metadata)
         return result
 
     async with db_sessionmaker() as session:
         conn = await session.connection()
         assert await conn.run_sync(diff) == []
+
+
+def test_include_app_object_skips_foreign_tables() -> None:
+    foreign = sa.Table("checkpoints", sa.MetaData(), sa.Column("thread_id", sa.Text))
+    assert include_app_object(foreign, "checkpoints", "table", True, None) is False
+    column = foreign.c.thread_id
+    assert include_app_object(column, "thread_id", "column", True, None) is False
+    tasks = Base.metadata.tables["tasks"]
+    assert include_app_object(tasks, "tasks", "table", False, None) is True
+    assert include_app_object(tasks.c.title, "title", "column", False, None) is True
