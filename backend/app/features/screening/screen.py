@@ -20,6 +20,9 @@ _INSTRUCTION_RE = re.compile(
 _EXTRA_NEWLINES_RE = re.compile(r"\n{3,}")
 # Needed for Persian text and emoji sequences; not used to hide instructions.
 _KEPT_FORMAT_CHARS = "\u200c\u200d"
+# Joiners are kept in the text but ignored when detecting split-up triggers.
+_JOINER_STRIP = {0x200C: None, 0x200D: None}
+_ANGLE_BRACKETS = str.maketrans({"<": "‹", "\uff1c": "‹", "\ufe64": "‹"})
 
 
 @dataclass(frozen=True)
@@ -43,7 +46,7 @@ def screen_text(raw: str | None, *, max_len: int) -> Screened:
     if cleaned != text:
         flags.add("control_chars")
     text = _EXTRA_NEWLINES_RE.sub("\n\n", cleaned)
-    if _INSTRUCTION_RE.search(text):
+    if _INSTRUCTION_RE.search(text.translate(_JOINER_STRIP)):
         flags.add("instruction_like")
     if len(text) > max_len:
         text = text[: max(max_len - 1, 0)] + "…" if max_len > 0 else ""
@@ -54,4 +57,4 @@ def screen_text(raw: str | None, *, max_len: int) -> Screened:
 def render_untrusted(data: dict[str, Any]) -> str:
     body = json.dumps(data, ensure_ascii=False, indent=1, default=str)
     # Defang the whole dumped body so keys, sets and str() of objects cannot close the block.
-    return f"<untrusted_data>\n{body.replace('<', '‹')}\n</untrusted_data>"
+    return f"<untrusted_data>\n{body.translate(_ANGLE_BRACKETS)}\n</untrusted_data>"

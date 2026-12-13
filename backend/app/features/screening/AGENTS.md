@@ -9,7 +9,7 @@ Spec: `specs/008-screening.md`.
 
 ## Contracts
 - `screen_text(raw, *, max_len) -> Screened(text, flags)`; flags are a sorted tuple from `control_chars`, `instruction_like`, `truncated`. Text is never dropped because of a flag.
-- `render_untrusted(data) -> str` wraps JSON in `<untrusted_data>` tags; `<` in string values becomes `‹`.
+- `render_untrusted(data) -> str` wraps JSON in `<untrusted_data>` tags; `<`, fullwidth `＜` and small `﹤` anywhere in the dumped body (keys, sets, `str()` of objects) become `‹`.
 - `LIMITS` holds per-field max lengths (title, notes, description, location).
 
 ## Never

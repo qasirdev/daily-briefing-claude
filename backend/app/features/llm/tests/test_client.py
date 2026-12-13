@@ -158,6 +158,22 @@ async def test_local_fallback_used_when_enabled() -> None:
     assert reply.usage.cost_usd == Decimal("0")
 
 
+async def test_local_fallback_gets_placeholder_key() -> None:
+    auth: dict[str, str] = {}
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        auth[request.url.host] = request.headers["Authorization"]
+        if request.url.host == "openrouter.test":
+            return httpx2.Response(503)
+        return _ok("llama-3-8b", None)
+
+    client = _client(handler, local=LocalModel("http://local.test/v1", "local/llama-3-8b"))
+    await client.complete(system="s", user="u")
+    assert auth["local.test"] == "Bearer local"
+    assert "sk-or-test" not in auth["local.test"]
+    assert auth["openrouter.test"] == "Bearer sk-or-test"
+
+
 async def test_error_has_no_prompt_text() -> None:
     client = _client(lambda request: httpx2.Response(503, text="secret meeting echoed"))
     with pytest.raises(LlmError) as info:
