@@ -1,0 +1,21 @@
+# Invented data only: no real people, emails, phones or places.
+id: weekend-dated-input
+date: '2026-12-19'
+tz: Europe/London
+tasks:
+- id: t-1
+  title: Bake the birthday cake
+  priority: 2
+  due_date: '2026-12-19'
+events:
+- id: e-1
+  title: Park run
+  start: '2026-12-19T09:00:00+00:00'
+  end: '2026-12-19T10:00:00+00:00'
+  location: Example Park
+expect:
+  must_cite:
+  - e-1
+  labels:
+    e-1: observed
+  min_items: 1

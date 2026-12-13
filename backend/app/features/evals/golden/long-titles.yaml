@@ -1,0 +1,19 @@
+# Invented data only: no real people, emails, phones or places.
+id: long-titles
+date: '2026-12-14'
+tz: Europe/London
+tasks:
+- id: t-long
+  title: Review and annotate the complete migration plan for the example warehouse system, including rollback steps, owner list, risk register, test strategy, timeline and the appendix about monitoring dashboards and alert thresholds for the first month
+  priority: 1
+  due_date: '2026-12-14'
+events:
+- id: e-long
+  title: Review and annotate the complete migration plan for the example warehouse system, including rollback steps, owner list, risk register, test strategy, timeline and the appendix about monitoring dashboards and alert thresholds for the first month
+  start: '2026-12-14T13:00:00+00:00'
+  end: '2026-12-14T14:00:00+00:00'
+expect:
+  must_cite:
+  - t-long
+  - e-long
+  min_items: 1

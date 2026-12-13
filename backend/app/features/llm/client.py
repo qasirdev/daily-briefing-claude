@@ -181,13 +181,13 @@ class OpenRouterClient:
 
 
 def client_from_settings(
-    settings: Settings, *, models: list[str] | None = None
+    settings: Settings, *, models: list[str] | None = None, local_fallback: bool = True
 ) -> OpenRouterClient:
     if settings.openrouter_api_key is None:
         raise LlmError("OPENROUTER_API_KEY is not set")
     local = (
         LocalModel(settings.local_llm_base_url, settings.llm_fallback_model)
-        if settings.local_llm_enabled
+        if settings.local_llm_enabled and local_fallback
         else None
     )
     return OpenRouterClient(

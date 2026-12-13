@@ -1,0 +1,75 @@
+name: evals
+
+on:
+  pull_request:
+    paths:
+      - "backend/app/features/briefing/**"
+      - "backend/app/features/llm/**"
+      - "backend/app/features/screening/**"
+      - "backend/app/features/evals/**"
+      - "backend/app/features/config/**"
+      - "backend/app/features/calendar/**"
+      - "backend/app/cli.py"
+      - ".github/workflows/evals.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  evals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      HAS_OPENROUTER_KEY: ${{ secrets.OPENROUTER_API_KEY != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked
+
+      # Live run: the gate. The CLI exits 1 when the gate fails, which fails the job.
+      - name: Live evals (gate)
+        if: env.HAS_OPENROUTER_KEY == 'true'
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          CALENDAR_SOURCE: fixture
+        run: uv run python -m backend.app.cli eval --live --record --report eval-report.json
+
+      - name: Offline evals (no gate)
+        if: env.HAS_OPENROUTER_KEY != 'true'
+        run: |
+          echo "::notice::OPENROUTER_API_KEY is not set; offline evals only, the gate is not active."
+          uv run python -m backend.app.cli eval --offline --report eval-report.json
+
+      - name: Summary
+        if: always()
+        run: |
+          if [ -f eval-report.json ]; then
+            python3 - >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json
+
+          r = json.load(open("eval-report.json"))
+          print("### Evals")
+          print(f"- mode: {r['mode']} (gate active: {r['gate_active']})")
+          print(f"- aggregate: {r['aggregate']:.3f}")
+          print(f"- passed: {r['passed']}")
+          PY
+          fi
+
+      - name: Upload report and recordings (live)
+        if: always() && env.HAS_OPENROUTER_KEY == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: eval-live
+          path: |
+            eval-report.json
+            backend/app/features/evals/recordings/
+          if-no-files-found: ignore
+
+      - name: Upload report (offline)
+        if: always() && env.HAS_OPENROUTER_KEY != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: eval-report
+          path: eval-report.json
+          if-no-files-found: ignore

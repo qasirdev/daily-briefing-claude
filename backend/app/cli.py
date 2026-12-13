@@ -1,4 +1,4 @@
-"""Command line: `uv run python -m backend.app.cli <run|serve|migrate|google-auth>` (spec 011).
+"""Command line: `uv run python -m backend.app.cli <run|serve|migrate|google-auth|eval>` (spec 011).
 
 Output carries only ids, status, counts, cost and times, never task or event text (rule 2).
 """
@@ -6,8 +6,9 @@ Output carries only ids, status, counts, cost and times, never task or event tex
 import argparse
 import asyncio
 import logging
+import sys
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -33,7 +34,20 @@ from backend.app.features.calendar.google import GoogleCalendarSource
 from backend.app.features.calendar.source import CalendarSource
 from backend.app.features.config.settings import Settings, load_settings
 from backend.app.features.db.session import make_engine, make_sessionmaker
-from backend.app.features.llm.client import client_from_settings
+from backend.app.features.evals.cases import EvalCase, load_cases
+from backend.app.features.evals.judge import judge_from_settings
+from backend.app.features.evals.runner import (
+    OFFLINE_MODEL,
+    Judge,
+    JudgeModelInChainError,
+    check_judge_not_in_chain,
+    offline_llm_for,
+    recording_llm_for,
+    report_json,
+    run_evals,
+    write_recordings,
+)
+from backend.app.features.llm.client import LlmClient, client_from_settings
 from backend.app.features.runs.repo import RunStore, RunView
 from backend.app.features.runs.tracing import disable_third_party_tracing
 from backend.app.features.schedule.schedule import next_run_at
@@ -43,6 +57,7 @@ from backend.app.features.web.app import create_app
 # Fixed key for the whole-command advisory lock ("dailybri" as a bigint).
 RUN_LOCK_KEY = 0x6461696C79627269
 ROOT = Path(__file__).resolve().parents[2]
+EVALS_DIR = Path(__file__).parent / "features" / "evals"
 
 
 class RunLike(Protocol):
@@ -207,6 +222,51 @@ def _serve(settings: Settings, port: int) -> None:
         asyncio.run(engine.dispose())
 
 
+async def _eval(settings: Settings | None, live: bool, record: bool, report_path: Path) -> int:
+    """Score the golden set. Offline replays recordings; live (human-only) calls the model."""
+    cases = load_cases(EVALS_DIR / "golden")
+    recordings = EVALS_DIR / "recordings"
+    recorded: dict[str, list[str]] = {}
+    llm_for: Callable[[EvalCase], LlmClient | None]
+    judge: Judge | None = None
+    if live:
+        if settings is None:
+            raise ValueError("live evals need settings")
+        check_judge_not_in_chain(settings)
+        judge = judge_from_settings(settings)
+        client = client_from_settings(settings)
+
+        def llm_for(_case: EvalCase) -> LlmClient:
+            return client
+
+        models, judge_model = settings.models_chain(), settings.llm_judge_model
+    else:
+        llm_for, models, judge_model = offline_llm_for(recordings), [OFFLINE_MODEL], None
+    if record:
+        llm_for = recording_llm_for(llm_for, recorded)
+    report = await run_evals(
+        cases,
+        llm_for=llm_for,
+        judge=judge,
+        mode="live" if live else "offline",
+        models=models,
+        judge_model=judge_model,
+    )
+    report_path.write_text(report_json(report), encoding="utf-8")
+    if record:
+        write_recordings(recordings, recorded)
+    scored = sum(1 for c in report.cases if c["status"] == "scored")
+    print(f"mode: {report.mode}")
+    print(f"cases: {scored} scored, {len(report.cases) - scored} skipped")
+    print(f"aggregate: {report.aggregate:.3f}")
+    print(f"all cited: {report.all_cited}")
+    print(f"max case cost: ${report.max_case_cost_usd}")
+    print(f"gate active: {report.gate_active}")
+    print(f"passed: {report.passed}")
+    print(f"report: {report_path}")
+    return 1 if report.gate_active and not report.passed else 0
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="backend.app.cli")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -216,6 +276,12 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--force", action="store_true", help="start a new run even if one succeeded")
     serve = sub.add_parser("serve", help="serve the web app on 127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
+    ev = sub.add_parser("eval", help="score the golden set (offline by default)")
+    mode = ev.add_mutually_exclusive_group()
+    mode.add_argument("--live", action="store_true", help="call the model (human-only)")
+    mode.add_argument("--offline", action="store_true", help="replay recordings (default)")
+    ev.add_argument("--record", action="store_true", help="with --live: save raw replies")
+    ev.add_argument("--report", type=Path, default=Path("eval-report.json"))
     sub.add_parser("migrate", help="alembic upgrade head")
     sub.add_parser("google-auth", help="one-off Google consent flow")
     return parser
@@ -223,8 +289,18 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     disable_third_party_tracing()
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parser.parse_args(argv)
     configure_logging()
+    if args.command == "eval":
+        if args.record and not args.live:
+            parser.error("--record needs --live")
+        live_settings = load_settings() if args.live else None
+        try:
+            return asyncio.run(_eval(live_settings, args.live, args.record, args.report))
+        except (JudgeModelInChainError, ValueError) as exc:
+            print(f"eval refused: {exc}", file=sys.stderr)
+            return 1
     if args.command == "migrate":
         _migrate()
         return 0

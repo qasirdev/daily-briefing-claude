@@ -20,3 +20,4 @@ sbom.*.json
 
 # Dev Postgres cluster
 .devdb/
+eval-report.json
