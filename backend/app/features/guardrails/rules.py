@@ -20,18 +20,31 @@ _IMPERATIVE_RE = re.compile(
 )
 _URL_RE = re.compile(r"https?://[^\s<>\"]+|www\.[^\s<>\"]+", re.IGNORECASE)
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
-_PHONE_RE = re.compile(r"\+?\d[\d\s().-]{7,}\d")
+_SEPARATORS = r"\s().\-/_\u2010-\u2014\u2212\u00b7:"
+_PHONE_RE = re.compile(rf"\+?\d[\d{_SEPARATORS}]{{7,}}\d")
 MIN_PHONE_DIGITS = 8
-# Clock times break a phone run; dates alone are not phones.
-_TIME_RE = re.compile(r"\d{1,2}:\d{2}(?::\d{2})?")
+# A run that starts with a date or time and then holds fewer real digits than this (a date plus
+# a small count) is not a phone, unless it starts with `+`.
+MIN_RESIDUE_DIGITS = 3
+_TIME = r"(?<!\d)(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?!\d)"
 _DAY = r"(?:0?[1-9]|[12]\d|3[01])"
 _MONTH = r"(?:0?[1-9]|1[0-2])"
 _DATE = (
-    rf"(?:\d{{4}}[-.]{_MONTH}[-.]{_DAY}"
-    rf"|{_DAY}[-.]{_MONTH}[-.]\d{{4}}"
-    rf"|{_MONTH}[-.]{_DAY}[-.]\d{{4}})"
+    rf"(?<!\d)(?:\d{{4}}[-./]{_MONTH}[-./]{_DAY}"
+    rf"|{_DAY}[-./]{_MONTH}[-./]\d{{4}}"
+    rf"|{_MONTH}[-./]{_DAY}[-./]\d{{4}})(?!\d)"
 )
-_ONLY_DATES_RE = re.compile(rf"{_DATE}(?:[\s().-]*[Tt]?[\s().-]*{_DATE})*[\s().-]*")
+# Tokens are atomic and the separator runs possessive, so no pattern here can backtrack
+# exponentially on attacker-controlled text.
+_TOKEN = rf"(?>{_DATE}|{_TIME})"
+_TOKEN_RE = re.compile(_TOKEN)
+# A year range (dash or slash between the years), possibly with a label digit such as `Q4`.
+_YEAR_RANGE_RE = re.compile(
+    rf"(?:\d[{_SEPARATORS}]+)?(?:19|20)\d\d\s*[-/\u2010-\u2014\u2212]\s*(?:19|20)\d\d"
+)
+# A date or time and the separators beside it, at either end of a phone-like run.
+_LEADING_TOKEN_RE = re.compile(rf"^[{_SEPARATORS}]*+{_TOKEN}[{_SEPARATORS}]*+")
+_TRAILING_TOKEN_RE = re.compile(rf"[{_SEPARATORS}]*+{_TOKEN}[{_SEPARATORS}]*+$")
 _SCHEME_RE = re.compile(r"^https?://", re.IGNORECASE)
 _TRAILING = ".,;:!?)]}'\""
 _NO_LIMIT = 100_000
@@ -75,20 +88,50 @@ def _tokens(pattern: re.Pattern[str], text: str) -> set[str]:
     return {_SCHEME_RE.sub("", m).removesuffix("/") for m in found}
 
 
-def _phones(text: str) -> set[str]:
-    """Digit strings of phone-like runs; a run made only of dates is skipped."""
-    broken = _TIME_RE.sub("|", text)  # a time must not glue onto the digits around it
-    found = {
-        _digits(m) for m in _PHONE_RE.findall(broken) if not _ONLY_DATES_RE.fullmatch(m.strip())
-    }
-    return {d for d in found if len(d) >= MIN_PHONE_DIGITS}
+def _only_tokens(run: str) -> bool:
+    """True when the run is nothing but dates, times and separators (linear time)."""
+    return not any(c.isdigit() for c in _TOKEN_RE.sub("", run))
+
+
+def _trim_tokens(run: str) -> str:
+    """Drop dates and times (and the separators beside them) from both ends of a run."""
+    while True:
+        trimmed = _TRAILING_TOKEN_RE.sub("", _LEADING_TOKEN_RE.sub("", run))
+        if trimmed == run:
+            return run
+        run = trimmed
+
+
+def _phone_runs(text: str, *, min_residue: int) -> list[set[str]]:
+    """One set of digit strings per phone-like run in `text`.
+
+    Removing date or time digits at the ends of a run may only help it match a source phone
+    (an extra variant); it never makes a run vanish. Runs made only of dates, times or a
+    year range are skipped.
+    """
+    runs: list[set[str]] = []
+    for run in _PHONE_RE.findall(text):
+        if _only_tokens(run) or _YEAR_RANGE_RE.fullmatch(run.strip()):
+            continue
+        full = _digits(run)
+        if len(full) < MIN_PHONE_DIGITS:
+            continue
+        core = _digits(_trim_tokens(run))
+        if len(core) < min_residue and "+" not in run and _LEADING_TOKEN_RE.match(run):
+            continue
+        runs.append({v for v in (full, core) if len(v) >= MIN_PHONE_DIGITS})
+    return runs
 
 
 def _has_unlisted_contact(text: str, source: str) -> bool:
     for pattern in (_URL_RE, _EMAIL_RE):
         if not _tokens(pattern, text) <= _tokens(pattern, source):
             return True
-    return not _phones(text) <= _phones(source)
+    accepted = set().union(*_phone_runs(source, min_residue=0))
+    return any(
+        variants.isdisjoint(accepted)
+        for variants in _phone_runs(text, min_residue=MIN_RESIDUE_DIGITS)
+    )
 
 
 def _item_hits(pos: int, item: BriefingItem, inputs: BriefingInputs) -> list[RuleHit]:

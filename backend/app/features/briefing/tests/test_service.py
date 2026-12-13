@@ -584,3 +584,42 @@ async def test_postgres_checkpointer_setup() -> None:
     settings = Settings(_env_file=None, database_url=url)  # type: ignore[call-arg]
     async with postgres_checkpointer(settings) as saver:
         assert await saver.aget_tuple(_config(uuid.uuid4())) is None
+
+
+class _SaveFailsOnce(MemoryBriefingStore):
+    """Dies in `persist` the first time, like a process killed after `decide`."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.failed = False
+
+    async def save(self, run_id: uuid.UUID, briefing: Any, status: Any = "published") -> None:
+        if not self.failed:
+            self.failed = True
+            raise RuntimeError("crash")
+        await super().save(run_id, briefing, status)
+
+
+async def test_recovered_escalation_records_escalate_verdict() -> None:
+    saver = InMemorySaver()
+    runs = FakeRuns()
+    store = _SaveFailsOnce()
+    first_deps = make_deps(
+        FakeLlm([GOOD_REPLY]),
+        runs=runs,
+        store=store,
+        classifier=FakeLlm([classifier_reply("ok", "unsure")]),
+        judge=FakeLlm([judge_reply({"item:1": "unsure"})]),
+    )
+    first = await run_briefing(first_deps, saver, run_date=RUN_DATE, tz=TZ)
+    assert first.status == "failed"
+    # A checkpoint written before `decide` stored its result: no drops, no verdict.
+    config: RunnableConfig = {"configurable": {"thread_id": str(first.run_id)}}
+    compiled = build_graph(first_deps).compile(checkpointer=saver)
+    await compiled.aupdate_state(config, {"drop_items": None, "verdict": None})
+    resumed = await run_briefing(
+        make_deps(FakeLlm([]), runs=runs, store=store), saver, resume_run_id=first.run_id
+    )
+    assert (resumed.status, resumed.verdict) == ("succeeded", "escalate")
+    assert runs.finished[first.run_id] == ("succeeded", "escalate", None)
+    assert store.saved[RUN_DATE][2] == "needs_review"

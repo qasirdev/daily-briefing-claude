@@ -1,3 +1,4 @@
+import time
 from datetime import date, datetime, timezone
 
 from backend.app.features.briefing.schema import (
@@ -206,3 +207,148 @@ def test_dash_bullet_and_please_comma() -> None:
     assert _suggested("\u2013 Pay the plumber") == expected
     assert _suggested("\u2014 Pay the plumber") == expected
     assert _suggested("Please, pay the plumber") == expected
+
+
+def test_wider_phone_separators_flagged() -> None:
+    expected = [RuleHit(0, "contact_not_in_source", True)]
+    for text in (
+        "Ring 020/7946/0000",
+        "Ring 020\u20137946\u20130000",
+        "Ring 020\u20147946\u20140000",
+        "Ring 020\u00b77946\u00b70000",
+        "Ring 020_7946_0000",
+        "Ring 020 7946:0000",
+    ):
+        assert check_items(_briefing(text, "observed"), _inputs()) == expected, text
+
+
+def test_slash_dates_and_time_ranges_are_not_phones() -> None:
+    for text in (
+        "Due 14/12/2026",
+        "Due 2026/12/14 09:00",
+        "Due 12/31/2026",
+        "Meeting 09:00\u201310:30",
+        "Meeting 10:00-11:00",
+        "Meeting 09:00 to 10:30 on 2026-12-14",
+    ):
+        assert check_items(_briefing(text, "observed"), _inputs()) == [], text
+
+
+def test_date_beside_a_source_phone_is_not_a_hit() -> None:
+    inputs = _inputs(notes="Ring 020 7946 0000")
+    assert check_items(_briefing("Due 2026-12-14 (020 7946 0000)", "observed"), inputs) == []
+    assert check_items(_briefing("020 7946 0000 on 2026-12-14", "observed"), inputs) == []
+
+
+def test_date_beside_an_unlisted_phone_is_a_hit() -> None:
+    hits = check_items(_briefing("Due 2026-12-14 (020 7946 0000)", "observed"), _inputs())
+    assert hits == [RuleHit(0, "contact_not_in_source", True)]
+
+
+def test_phones_with_date_or_time_shaped_groups_flagged() -> None:
+    expected = [RuleHit(0, "contact_not_in_source", True)]
+    for text in (
+        "Call 020 14-12-2026",
+        "Call 020 14/12/2026",
+        "Call +44 20 14.12.2026",
+        "Call 020/14/12/2026",
+        "Call 14-12-2026 0207 946",
+        "Call 01-12-2026 0207",
+        "Call 0207 946 12:34",
+        "Call 020 7946 12:34",
+        "Call 020-7946-12-12-2026",
+        "Call +44 12-12-2026 7946",
+        "Meeting 09:00 020 7946 0000",
+    ):
+        assert check_items(_briefing(text, "observed"), _inputs()) == expected, text
+
+
+def test_source_phone_next_to_date_or_time_is_clean() -> None:
+    inputs = _inputs(notes="Ring 020 7946 0000")
+    for text in (
+        "Meeting 09:00 020 7946 0000",
+        "Ring 020 7946 0000 at 09:00",
+        "Ring 020 7946 0000 2026-12-14",
+        "Plumber 2026-12-14 020 7946 0000",
+    ):
+        assert check_items(_briefing(text, "observed"), inputs) == [], text
+
+
+def test_year_ranges_and_counts_beside_dates_are_not_phones() -> None:
+    for text in (
+        "Q4 2025\u20132026 plan",
+        "FY 2025/2026 budget",
+        "2025-2026 plan",
+        "Due 2026-12-14 10 people",
+        "Due 14/12/2026 (2 visits)",
+        "Window 14/12/2026 09:00\u201314/12/2026 17:00",
+        "Timestamp 2026-12-14 09:00:00.123",
+        "Standup 09:00-09:15, review 14:00 - 15:30",
+    ):
+        assert check_items(_briefing(text, "observed"), _inputs()) == [], text
+
+
+def test_other_dash_characters_are_phone_separators() -> None:
+    expected = [RuleHit(0, "contact_not_in_source", True)]
+    for dash in ("\u2010", "\u2011", "\u2012", "\u2212"):
+        text = f"Call 020{dash}7946{dash}0000"
+        assert check_items(_briefing(text, "observed"), _inputs()) == expected, dash
+
+
+def test_rule_regexes_are_linear_time() -> None:
+    attacks = [
+        "1-1-2026-" * 55 + "1",
+        "1/1/2026-" * 55 + "1",
+        "1-1-2026 12:34-" * 33 + "1",
+        "1-1-2026-" * 220 + "1",
+        "Pay " * 500,
+        "\n- " * 600,
+        "http://" + "a." * 1000,
+        "a" * 1000 + "@" + "b." * 500,
+        "1 " * 1000,
+        "2025-" * 400,
+        "12:" * 700,
+        "1.2." * 500 + "2026",
+    ]
+    for body in attacks:
+        started = time.perf_counter()
+        item = _briefing(body[:500], "suggested")
+        check_items(item, _inputs(notes=body))
+        assert time.perf_counter() - started < 1.0, body[:20]
+
+
+def test_digit_pairs_that_look_like_years_are_flagged() -> None:
+    expected = [RuleHit(0, "contact_not_in_source", True)]
+    for text in ("Call 2014 2026", "Call 1 2014 2026", "Call 12:34:56.0207946000"):
+        assert check_items(_briefing(text, "observed"), _inputs()) == expected, text
+
+
+def test_middle_date_or_time_does_not_match_a_source_phone() -> None:
+    expected = [RuleHit(0, "contact_not_in_source", True)]
+    cases = (
+        ("Call 2079 12:34 4600", "Code 2079 4600"),
+        ("Call 020 7946 12:34 0000", "Ring 020 7946 0000"),
+        ("Call 020 14-12-2026 7946 0000", "Ring 020 7946 0000"),
+    )
+    for text, notes in cases:
+        assert check_items(_briefing(text, "observed"), _inputs(notes=notes)) == expected, text
+
+
+def test_short_prefix_before_a_date_is_flagged() -> None:
+    expected = [RuleHit(0, "contact_not_in_source", True)]
+    for text in ("Call 20 14-12-2026", "Call 44 14-12-2026", "Call 0 14-12-2026 12:34"):
+        assert check_items(_briefing(text, "observed"), _inputs()) == expected, text
+
+
+def test_more_date_time_and_range_negatives() -> None:
+    for text in (
+        "Q4 2025–2026 plan",
+        "FY 2025 / 2026",
+        "Score 2026:12",
+        "Shift 24:00 to 06:00",
+        "Between 10:00 and 2026-12-14 12:00",
+        "Dates 14.12.2026·15.12.2026",
+        "From 1/2/2026 to 3/4/2026",
+        "Bus 12:15 then 12:45:30",
+    ):
+        assert check_items(_briefing(text, "observed"), _inputs()) == [], text

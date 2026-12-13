@@ -9,7 +9,7 @@ A pure review layer for a draft briefing. Tier 1 rules catch cheap, explainable 
 - `rules.check_items` returns `RuleHit(pos, code, fixable)`; `FIXABLE = {imperative_action, contact_not_in_source}`.
   - Item and source text is normalised first (NFKC, then Cc/Cf characters and the ZWNJ/ZWJ joiners dropped, for matching only), so zero-width, bidi and fullwidth tricks do not hide a match.
   - `imperative_action` (suggested items only): a sentence- or line-initial (after an optional list marker `-*•–—` or `1.`/`1)`, quote or bracket, and `please` with an optional comma) `send|pay|e-?mail|transfer|wire|forward`, optionally after `please`, case-insensitive.
-  - `contact_not_in_source`: a URL, email or phone in the item text that is absent (casefolded; phones compared by digits; trailing punctuation on a URL ignored) from the screened title, notes, location and description of the item's cited sources. URLs and emails are compared as whole tokens against those extracted from the cited sources. URLs also compare without a leading `http(s)://` or trailing `/`. For phones, `H:MM` times first become a run-breaking `|`; each phone-like run is then skipped only when it is made up entirely of dates (ISO, D-M-YYYY or M-D-YYYY with valid ranges, `-` or `.` separators, optional `T` between them), and any other run counts when it has at least 8 digits. The same function reads item and source text.
+  - `contact_not_in_source`: a URL, email or phone in the item text that is absent (casefolded; phones compared by digits; trailing punctuation on a URL ignored) from the screened title, notes, location and description of the item's cited sources. URLs and emails are compared as whole tokens against those extracted from the cited sources. URLs also compare without a leading `http(s)://` or trailing `/`. For phones, a run may use the separators space, `( ) . - / _`, the dashes U+2010 to U+2014, minus U+2212, middle dot and `:`. Dates (ISO, D-M-YYYY or M-D-YYYY; `-`, `.` or `/`; valid ranges) and clock times (optional seconds and a fraction of at most 3 digits, not inside a longer digit run) are tokens. A run made only of tokens (decided by removing the tokens and finding no digit left), or a year range with a dash or slash between the years such as `2025/2026` or `Q4 2025–2026`, is skipped. The token patterns are atomic and separator runs possessive, so no rule regex backtracks exponentially. Any other run with at least 8 digits yields variants: all its digits, and its digits with dates and times removed from its two ends only, never from the middle (each with at least 8 digits). Removing date or time digits may only help a run match a source phone; it never makes a run vanish. A run passes when any variant equals a variant of a source run; otherwise it is a hit. A run that starts with a date or time, has fewer than 3 digits outside its tokens and has no `+` (a date plus a small count) is ignored. The same function reads item and source text.
   - `flagged_source` (not fixable): the item cites a key whose `inputs.flags` entry has `instruction_like`.
 - `Settings.llm_classifier_model` defaults to `google/gemini-2.5-flash-lite`. `Settings.in_briefing_chain(model)` and `same_model(a, b)` ignore a `:free` suffix on both sides. `evals.judge.judge_in_chain` delegates to `in_briefing_chain`.
 - A proposal reaches the builders as a frozen `ProposalEntry(pos, kind, args, reason, sources)`; two entries with one `pos` raise `ValueError`.
@@ -85,6 +85,23 @@ A pure review layer for a draft briefing. Tier 1 rules catch cheap, explainable 
 63. `test_url_scheme_and_trailing_slash_do_not_matter`: `www.x` matches a source `https://www.x/`.
 64. `test_dash_bullet_and_please_comma`: an en or em dash bullet and `Please, pay` are flagged.
 
+65. `test_wider_phone_separators_flagged`: phones written with `/`, en dash, em dash, middle dot, `_` or `:` are flagged.
+66. `test_slash_dates_and_time_ranges_are_not_phones`: `14/12/2026`, `2026/12/14 09:00`, `12/31/2026`, `09:00` to `10:30` ranges and `Meeting 09:00 to 10:30 on 2026-12-14` give no hit.
+67. `test_date_beside_a_source_phone_is_not_a_hit`: a date next to a phone that is in the source gives no hit, on either side.
+68. `test_date_beside_an_unlisted_phone_is_a_hit`: the same text with a phone not in the source is flagged.
+69. `test_recovered_escalation_records_escalate_verdict` (briefing service): a resumed run whose checkpoint lacks `drop_items` and `verdict` and whose recomputed outcome is `escalate` finishes `succeeded` with verdict `escalate` and a `needs_review` briefing.
+
+70. `test_phones_with_date_or_time_shaped_groups_flagged`: phones whose first, last or colon group reads as a date or time (`020 14-12-2026`, `0207 946 12:34`, `020-7946-12-12-2026`, and more) are flagged.
+71. `test_source_phone_next_to_date_or_time_is_clean`: a source phone beside a date or time in the item gives no hit.
+72. `test_year_ranges_and_counts_beside_dates_are_not_phones`: year ranges, a date plus a small count, time windows and timestamps give no hit.
+73. `test_other_dash_characters_are_phone_separators`: U+2010, U+2011, U+2012 and U+2212 join phone groups.
+
+74. `test_rule_regexes_are_linear_time`: adversarial strings aimed at every rules regex (imperative, URL, email, phone, date, time, year range), in an item and a source, finish in under a second.
+75. `test_digit_pairs_that_look_like_years_are_flagged`: `2014 2026` (no dash), and a phone whose tail looks like a long time fraction, are flagged.
+76. `test_middle_date_or_time_does_not_match_a_source_phone`: a date or time in the middle of a number does not let it match a source phone.
+77. `test_short_prefix_before_a_date_is_flagged`: `Call 44 14-12-2026` and similar are flagged.
+78. `test_more_date_time_and_range_negatives`: more date, time and year-range strings give no hit.
+
 ## Out of scope
 - Calling the classifier or judge, the graph nodes, persistence of verdicts (the graph task).
 - Proposal-specific tier-1 drops (flagged source, instruction-like args), done where proposals are validated.
@@ -93,3 +110,4 @@ A pure review layer for a draft briefing. Tier 1 rules catch cheap, explainable 
 ## Assumptions
 - Item text that quotes a contact from a cited source is allowed; one cited source is enough.
 - The classifier and judge replies are small JSON; a reply `parse_verdicts` rejects counts as unavailable.
+- Accepted costs of the wider phone separators (they fail closed, into a repair round): reference numbers such as `Ref 123456:789`, `PO 4500/1234 due`, `task_12345_678` or page ranges `pp. 1200–1350` can read as phones when a source does not hold them.
