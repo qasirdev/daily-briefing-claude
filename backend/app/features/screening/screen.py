@@ -9,15 +9,17 @@ from typing import Any
 LIMITS = {"title": 200, "notes": 1000, "description": 1000, "location": 200}
 
 _INSTRUCTION_RE = re.compile(
-    r"ignore (all |any )?(previous|prior|above) instructions"
-    r"|disregard .{0,20}instructions"
-    r"|system prompt"
-    r"|you are now"
+    r"ignore\s+(all\s+|any\s+)?(previous|prior|above)\s+instructions"
+    r"|disregard\s.{0,20}instructions"
+    r"|system\s+prompt"
+    r"|you\s+are\s+now"
     r"|</?(system|assistant|user|untrusted_data)>"
-    r"|BEGIN (PROMPT|INSTRUCTIONS)",
-    re.IGNORECASE,
+    r"|BEGIN\s+(PROMPT|INSTRUCTIONS)",
+    re.IGNORECASE | re.DOTALL,
 )
 _EXTRA_NEWLINES_RE = re.compile(r"\n{3,}")
+# Needed for Persian text and emoji sequences; not used to hide instructions.
+_KEPT_FORMAT_CHARS = "\u200c\u200d"
 
 
 @dataclass(frozen=True)
@@ -27,7 +29,7 @@ class Screened:
 
 
 def _is_hidden_control(char: str) -> bool:
-    if char in "\n\t":
+    if char in "\n\t" + _KEPT_FORMAT_CHARS:
         return False
     return unicodedata.category(char) in {"Cc", "Cf"}
 
@@ -36,7 +38,7 @@ def screen_text(raw: str | None, *, max_len: int) -> Screened:
     if raw is None:
         return Screened("", ())
     flags: set[str] = set()
-    text = unicodedata.normalize("NFKC", raw)
+    text = unicodedata.normalize("NFKC", raw).replace("\r\n", "\n").replace("\r", "\n")
     cleaned = "".join(c for c in text if not _is_hidden_control(c))
     if cleaned != text:
         flags.add("control_chars")
@@ -49,16 +51,7 @@ def screen_text(raw: str | None, *, max_len: int) -> Screened:
     return Screened(text, tuple(sorted(flags)))
 
 
-def _defang(value: Any) -> Any:
-    if isinstance(value, str):
-        return value.replace("<", "‹")
-    if isinstance(value, dict):
-        return {key: _defang(item) for key, item in value.items()}
-    if isinstance(value, list | tuple):
-        return [_defang(item) for item in value]
-    return value
-
-
 def render_untrusted(data: dict[str, Any]) -> str:
-    body = json.dumps(_defang(data), ensure_ascii=False, indent=1, default=str)
-    return f"<untrusted_data>\n{body}\n</untrusted_data>"
+    body = json.dumps(data, ensure_ascii=False, indent=1, default=str)
+    # Defang the whole dumped body so keys, sets and str() of objects cannot close the block.
+    return f"<untrusted_data>\n{body.replace('<', '‹')}\n</untrusted_data>"
