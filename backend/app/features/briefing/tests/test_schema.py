@@ -183,13 +183,13 @@ def test_old_briefing_without_proposals_parses() -> None:
 
 
 def test_marker_check_ignores_joiners() -> None:
-    for bad in ("<‌!--", "<!-‍-", "-‍->", "x <!‌-- y"):
+    for bad in ("<\u200c!--", "<!-\u200d-", "-\u200d->", "x <!\u200c-- y"):
         with pytest.raises(ValidationError):
             RememberArgs.model_validate({"line": bad})
 
 
 def test_blank_looking_title_and_line_rejected() -> None:
-    for blank in ("‍", "ㅤ", "⠀", "ᅟᅠ", "ﾠ", " ㅤ‌ "):
+    for blank in ("\u200d", "\u3164", "\u2800", "\u115f\u1160", "\uffa0", " \u3164\u200c "):
         with pytest.raises(ValidationError):
             CreateTaskArgs.model_validate({"title": blank})
         with pytest.raises(ValidationError):
@@ -201,7 +201,7 @@ def test_update_task_empty_notes_is_not_a_change() -> None:
     with pytest.raises(ValidationError):
         UpdateTaskArgs.model_validate({"task_id": "t1", "notes": ""})
     with pytest.raises(ValidationError):
-        UpdateTaskArgs.model_validate({"task_id": "t1", "notes": "‮"})
+        UpdateTaskArgs.model_validate({"task_id": "t1", "notes": "\u202e"})
     args = UpdateTaskArgs.model_validate({"task_id": "t1", "title": "x", "notes": ""})
     assert args.notes is None
 
