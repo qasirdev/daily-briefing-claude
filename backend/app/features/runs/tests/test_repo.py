@@ -225,11 +225,12 @@ async def test_reopen_run_only_reopens_resumable_failure(
     store = RunStore(db_sessionmaker)
     day = date(2026, 12, 14)
     timed_out = await store.create_run(day, "v1")
-    await store.finish_run(timed_out, "failed", None, "run_timeout")
+    await store.finish_run(timed_out, "failed", "block", "run_timeout")
     assert await store.reopen_run(timed_out) is True
     view = await store.get_run(timed_out)
     assert view is not None
     assert (view.status, view.error_code, view.finished_at) == ("in_progress", None, None)
+    assert view.verdict is None
     assert await store.reopen_run(timed_out) is False  # already in progress
 
     budget = await store.create_run(day, "v1")

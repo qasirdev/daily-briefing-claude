@@ -210,7 +210,7 @@ class RunStore:
         """Set a failed, resumable run back to `in_progress` before it is resumed.
 
         One conditional UPDATE: only a `failed` run whose error code is not terminal (a
-        budget code) is reopened; its `error_code` and `finished_at` are cleared. Returns
+        budget code) is reopened; its `error_code`, `finished_at` and `verdict` are cleared. Returns
         whether a row changed. A crash during the resumed invocation then leaves the run
         `in_progress`, so the next resume records the interrupted step as `unknown`.
         """
@@ -223,7 +223,7 @@ class RunStore:
                     Run.error_code.is_not(None),
                     Run.error_code.not_in(sorted(TERMINAL_ERROR_CODES)),
                 )
-                .values(status="in_progress", error_code=None, finished_at=None)
+                .values(status="in_progress", error_code=None, finished_at=None, verdict=None)
                 .returning(Run.id)
             )
             await session.commit()

@@ -11,7 +11,8 @@ from sqlalchemy.ext.asyncio import (
 )
 
 CONNECT_TIMEOUT_S = 5
-# Driver connection failures only: a query or data error is not an outage.
+# Driver-level errors. SQLAlchemy and psycopg `OperationalError` also cover non-connection
+# failures (cancelled query, deadlock), so these can surface as an outage too.
 DB_CONNECTION_ERRORS = (
     sqlalchemy.exc.OperationalError,
     sqlalchemy.exc.InterfaceError,

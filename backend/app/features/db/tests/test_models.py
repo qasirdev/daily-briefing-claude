@@ -1,18 +1,25 @@
+import asyncio
 import os
 import subprocess
 import sys
+from contextlib import asynccontextmanager
 from datetime import date
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import sqlalchemy as sa
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from sqlalchemy import select
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from backend.app import cli
+from backend.app.features.briefing import service
+from backend.app.features.config.settings import Settings
 from backend.app.features.db.models import (
     Base,
     Briefing,
@@ -22,7 +29,7 @@ from backend.app.features.db.models import (
     Task,
     include_app_object,
 )
-from backend.app.features.db.session import libpq_url
+from backend.app.features.db.session import libpq_url, make_engine, with_connect_timeout
 
 Sessions = async_sessionmaker[AsyncSession]
 
@@ -160,17 +167,6 @@ def test_include_app_object_skips_foreign_tables() -> None:
 
 
 def test_connect_timeout_on_every_database_connection(monkeypatch: pytest.MonkeyPatch) -> None:
-    import asyncio
-    from contextlib import asynccontextmanager
-    from types import SimpleNamespace
-
-    from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-    from sqlalchemy.engine import make_url
-
-    from backend.app import cli
-    from backend.app.features.briefing import service
-    from backend.app.features.config.settings import Settings
-    from backend.app.features.db.session import make_engine, with_connect_timeout
 
     url = "postgresql+psycopg://u:p@h:1/d"
     assert make_engine(url).url.query["connect_timeout"] == "5"
