@@ -71,14 +71,14 @@ async def page_add(
     title: Annotated[str, Form()] = "",
     notes: Annotated[str, Form()] = "",
     due_date: Annotated[str, Form()] = "",
-    priority: Annotated[int, Form()] = 2,
+    priority: Annotated[str, Form()] = "2",
 ) -> Response:
     try:
         data = TaskIn(
             title=title,
             notes=notes.strip() or None,
             due_date=date.fromisoformat(due_date) if due_date else None,
-            priority=priority,
+            priority=int(priority),
         )
     except (ValidationError, ValueError):
         return await _page(request, session, "Check the task fields")

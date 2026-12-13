@@ -13,8 +13,11 @@ from jinja2 import ChoiceLoader, Environment, FileSystemLoader
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from backend.app.features.briefing.store import SqlBriefingStore
 from backend.app.features.config.settings import Settings
+from backend.app.features.runs.repo import RunStore
 from backend.app.features.web.auth import (
     OWNER,
     USER_KEY,
@@ -28,6 +31,34 @@ REQUIRED_MSG = "APP_ACCESS_TOKEN and SESSION_SECRET are required"
 MIN_TOKEN_LEN = 16
 MIN_SECRET_LEN = 32
 SESSION_MAX_AGE_S = 7 * 24 * 60 * 60
+SESSION_COOKIE = "daily_briefing_session"
+SECURITY_HEADERS = {
+    b"x-frame-options": b"DENY",
+    b"content-security-policy": b"frame-ancestors 'none'",
+}
+
+
+class SecurityHeadersMiddleware:
+    """Add anti-framing headers to every response, errors and redirects included."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = [
+                    (k, v) for k, v in message["headers"] if k.lower() not in SECURITY_HEADERS
+                ]
+                message = {**message, "headers": [*headers, *SECURITY_HEADERS.items()]}
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
 
 _loaders: list[FileSystemLoader] = [FileSystemLoader(WEB_DIR / "templates")]
 templates = Jinja2Templates(env=Environment(loader=ChoiceLoader(_loaders), autoescape=True))
@@ -60,20 +91,27 @@ def create_app(
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.sessionmaker = sessionmaker
+    app.state.briefing_store = SqlBriefingStore(sessionmaker) if sessionmaker else None
+    app.state.run_store = RunStore(sessionmaker) if sessionmaker else None
     app.state.allowed_hosts = list(settings.allowed_hosts)
+    app.state.briefing_tz = settings.briefing_tz
     app.add_middleware(
         SessionMiddleware,
         secret_key=secret,
+        session_cookie=SESSION_COOKIE,
         same_site="strict",
         https_only=False,
         max_age=SESSION_MAX_AGE_S,
     )
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
+    app.add_middleware(SecurityHeadersMiddleware)  # outermost: covers every response
     from backend.app.features.tasks.routes import router as tasks_router  # circular otherwise
+    from backend.app.features.web.pages import router as pages_router  # circular otherwise
 
     add_template_dir(WEB_DIR.parent / "tasks" / "templates")
     # Not include_router: the route-walk test needs plain APIRoute entries on the app.
     app.router.routes.extend(tasks_router.routes)
+    app.router.routes.extend(pages_router.routes)
     app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
 
     @app.exception_handler(NotAuthenticated)
@@ -97,9 +135,5 @@ def create_app(
     async def logout(request: Request) -> Response:
         request.session.clear()
         return RedirectResponse("/login", status_code=303)
-
-    @app.get("/", response_class=HTMLResponse, dependencies=[Depends(require_user)])
-    async def home(request: Request) -> Response:
-        return templates.TemplateResponse(request, "home.html", {})
 
     return app

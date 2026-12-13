@@ -8,7 +8,8 @@ static files. Other features add routes and templates. Spec: `specs/004-web.md`.
 - `app.py`: `create_app`, `templates`, `add_template_dir`, `get_session`.
 - `auth.py`: `require_user`, `same_origin`, `NotAuthenticated`.
 - `templates/base.html`, `templates/login.html`, `static/app.css`.
-- Routes: `GET/POST /login`, `POST /logout`, `GET /` (placeholder until briefing pages), `/static`.
+- `pages.py`: `GET /` (briefing), `GET /runs/{id}` (run page); `testing.py`: shared test helpers.
+- Routes: `GET/POST /login`, `POST /logout`, `/`, `/runs/{id}`, `/static`. Spec: `specs/011-cli-and-pages.md`.
 
 ## Contracts
 - `create_app(settings, sessionmaker | None) -> FastAPI`; raises `RuntimeError` without
@@ -20,6 +21,8 @@ static files. Other features add routes and templates. Spec: `specs/004-web.md`.
 - `templates` (autoescape on); call `add_template_dir(path)` to register a feature's templates.
 - `get_session` yields an `AsyncSession`; `RuntimeError` if the app has no sessionmaker.
 
+- Cookie `daily_briefing_session`; every response gets `X-Frame-Options: DENY` and CSP `frame-ancestors 'none'`.
+
 ## Never
 - Add a route without `require_user` (only login and static are public).
 - Enable `/docs`, `/redoc` or `/openapi.json`.
@@ -30,3 +33,5 @@ static files. Other features add routes and templates. Spec: `specs/004-web.md`.
 `uv run pytest backend/app/features/web`
 
 ## Learnings
+- Logout clears the cookie, but a stolen signed cookie stays valid until it expires (residual risk).
+- Tests swap stores via `app.state.briefing_store` / `app.state.run_store` (router-level dependency overrides do not reach shared routers).

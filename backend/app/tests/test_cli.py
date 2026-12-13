@@ -1,0 +1,220 @@
+"""Acceptance checks for specs/011-cli-and-pages.md (CLI; the lock test needs Postgres)."""
+
+import logging
+import os
+import uuid
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from types import SimpleNamespace
+from typing import Any
+
+import psycopg
+import pytest
+import uvicorn
+from alembic import command
+
+from backend.app import cli
+from backend.app.features.briefing.graph import GraphDeps
+from backend.app.features.briefing.service import RunResult
+from backend.app.features.config.settings import Settings
+from backend.app.features.db.session import libpq_url
+from backend.app.features.runs.repo import RunView
+from backend.app.features.web.testing import make_settings
+
+DAY = date(2026, 12, 14)
+RUN_ID = uuid.uuid4()
+EXISTING_ID = uuid.uuid4()
+
+
+def run_view(run_id: uuid.UUID, status: str = "succeeded", cost: str = "0.012345") -> RunView:
+    now = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
+    return RunView(
+        id=run_id,
+        run_date=DAY,
+        status=status,
+        started_at=now,
+        finished_at=now,
+        models="m/one",
+        prompt_version="briefing_v1",
+        input_tokens=1,
+        output_tokens=1,
+        cost_usd=Decimal(cost),
+        verdict=None,
+        error_code=None,
+        steps=[],
+    )
+
+
+class FakeRuns:
+    def __init__(self, existing_status: str | None) -> None:
+        self.existing_status = existing_status
+
+    async def find_run_for_day(self, run_date: date) -> Any:
+        if self.existing_status is None:
+            return None
+        return SimpleNamespace(id=EXISTING_ID, status=self.existing_status)
+
+    async def get_run(self, run_id: uuid.UUID) -> RunView | None:
+        return run_view(run_id)
+
+
+class Env:
+    """What the patched seams recorded."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self.closed = False
+        self.result = RunResult(RUN_ID, "succeeded", 3, [])
+        self.existing_status: str | None = None
+
+
+@pytest.fixture
+def env(monkeypatch: pytest.MonkeyPatch) -> Env:
+    state = Env()
+
+    @asynccontextmanager
+    async def build_deps(settings: Settings) -> AsyncIterator[cli.CliContext]:
+        try:
+            yield cli.CliContext(
+                graph_deps=SimpleNamespace(),  # type: ignore[arg-type]
+                checkpointer=SimpleNamespace(),  # type: ignore[arg-type]
+                runs=FakeRuns(state.existing_status),
+            )
+        finally:
+            state.closed = True
+
+    @asynccontextmanager
+    async def run_lock(settings: Settings) -> AsyncIterator[bool]:
+        yield True
+
+    async def run_briefing(deps: GraphDeps, checkpointer: Any, **kwargs: Any) -> RunResult:
+        state.calls.append(kwargs)
+        return state.result
+
+    monkeypatch.setattr(cli, "build_deps", build_deps)
+    monkeypatch.setattr(cli, "run_lock", run_lock)
+    monkeypatch.setattr(cli, "run_briefing", run_briefing)
+    monkeypatch.setattr(cli, "load_settings", lambda **_: make_settings())
+    return state
+
+
+def test_second_run_same_day_is_noop(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
+    env.existing_status = "succeeded"
+    assert cli.main(["run", "--date", "2026-12-14"]) == 0
+    assert env.calls == []
+    assert "already done" in capsys.readouterr().out
+    assert env.closed
+
+
+def test_in_progress_run_is_resumed(env: Env) -> None:
+    env.existing_status = "in_progress"
+    assert cli.main(["run", "--date", "2026-12-14"]) == 0
+    assert [c["resume_run_id"] for c in env.calls] == [EXISTING_ID]
+
+
+def test_force_starts_new_run(env: Env) -> None:
+    env.existing_status = "succeeded"
+    assert cli.main(["run", "--date", "2026-12-14", "--force"]) == 0
+    assert len(env.calls) == 1
+    assert env.calls[0]["resume_run_id"] is None
+    assert env.calls[0]["run_date"] == DAY and env.calls[0]["tz"] == "Europe/London"
+
+
+def test_explicit_resume_passes_the_id(env: Env) -> None:
+    env.existing_status = "succeeded"
+    assert cli.main(["run", "--resume", str(RUN_ID)]) == 0
+    assert env.calls[0]["resume_run_id"] == RUN_ID
+
+
+def test_run_prints_ids_counts_cost_and_next_run(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["run", "--date", "2026-12-14"]) == 0
+    out = capsys.readouterr().out
+    assert str(RUN_ID) in out and "succeeded" in out and "items: 3" in out
+    assert "0.012345" in out and "next run: " in out
+    assert env.closed
+
+
+def test_failed_run_exits_1(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
+    env.result = RunResult(RUN_ID, "failed", 0, ["wrong_date"], "validation_failed")
+    assert cli.main(["run", "--date", "2026-12-14"]) == 1
+    out = capsys.readouterr().out
+    assert "failed" in out and "validation_failed" in out
+
+
+@pytest.mark.db
+def test_concurrent_run_exits_when_lock_held(
+    env: Env, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    url = os.environ.get("TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("TEST_DATABASE_URL not set")
+    monkeypatch.undo()  # keep the real run_lock; re-patch the rest below
+    settings = make_settings()
+    settings.database_url = url
+    monkeypatch.setattr(cli, "load_settings", lambda **_: settings)
+
+    @asynccontextmanager
+    async def build_deps(s: Settings) -> AsyncIterator[cli.CliContext]:
+        yield cli.CliContext(
+            graph_deps=SimpleNamespace(),  # type: ignore[arg-type]
+            checkpointer=SimpleNamespace(),  # type: ignore[arg-type]
+            runs=FakeRuns(None),
+        )
+
+    async def run_briefing(deps: GraphDeps, checkpointer: Any, **kwargs: Any) -> RunResult:
+        env.calls.append(kwargs)
+        return env.result
+
+    monkeypatch.setattr(cli, "build_deps", build_deps)
+    monkeypatch.setattr(cli, "run_briefing", run_briefing)
+    with psycopg.connect(libpq_url(url), autocommit=True) as other:
+        other.execute("SELECT pg_advisory_lock(%s)", (cli.RUN_LOCK_KEY,))
+        assert cli.main(["run", "--date", "2026-12-14"]) == 0
+        assert env.calls == []
+        assert "another run is in progress" in capsys.readouterr().out
+        other.execute("SELECT pg_advisory_unlock(%s)", (cli.RUN_LOCK_KEY,))
+    # The lock is free again, and a normal run releases it when it ends.
+    assert cli.main(["run", "--date", "2026-12-14"]) == 0
+    assert len(env.calls) == 1
+    with psycopg.connect(libpq_url(url), autocommit=True) as other:
+        row = other.execute("SELECT pg_try_advisory_lock(%s)", (cli.RUN_LOCK_KEY,)).fetchone()
+        assert row == (True,)
+
+
+def test_serve_binds_localhost(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(cli, "load_settings", lambda **_: make_settings())
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: seen.update(kw, app=app))
+    assert cli.main(["serve", "--port", "8123"]) == 0
+    assert seen["host"] == "127.0.0.1" and seen["port"] == 8123
+    assert seen["app"] is not None
+
+
+def test_migrate_upgrades_to_head(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+    monkeypatch.setattr(command, "upgrade", lambda config, revision: seen.append(revision))
+    assert cli.main(["migrate"]) == 0
+    assert seen == ["head"]
+
+
+@pytest.fixture
+def restore_logging() -> Iterator[None]:
+    names = ("httpx", "httpcore")
+    before = {n: logging.getLogger(n).level for n in names}
+    yield
+    for name, level in before.items():
+        logging.getLogger(name).setLevel(level)
+
+
+@pytest.mark.usefixtures("restore_logging")
+def test_http_client_loggers_quiet_below_warning() -> None:
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.DEBUG)
+    cli.configure_logging()
+    for name in ("httpx", "httpcore"):
+        assert logging.getLogger(name).getEffectiveLevel() == logging.WARNING
+        assert not logging.getLogger(name).isEnabledFor(logging.INFO)
