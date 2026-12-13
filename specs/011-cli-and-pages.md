@@ -4,18 +4,19 @@
 The scheduled `run` command that produces the day's briefing exactly once, the local web pages that show it (`/` and `/runs/{id}`), and the `serve`, `migrate` and `google-auth` commands. Invoked as `uv run python -m backend.app.cli <cmd>` (Makefile: `run`, `serve`, `migrate`).
 
 ## Constraints
-- `run [--date YYYY-MM-DD] [--resume RUN_ID] [--force]`: today is `datetime.now(ZoneInfo(BRIEFING_TZ)).date()`. A `succeeded` run for the date without `--force` prints `already done`, exit 0. If the latest run for the date is `in_progress` it is resumed; otherwise a new run starts. `--resume` resumes that id directly. Exit 0 on succeeded, 1 on failed.
-- The whole command holds `pg_try_advisory_lock(0x6461696C79627269)` on its own unpooled connection (NullPool, autocommit), released with `pg_advisory_unlock` in `finally`. If taken: print `another run is in progress`, exit 0. Production `DATABASE_URL` must be a direct or session-mode connection: a transaction-mode pooler breaks session locks.
+- `run [--date YYYY-MM-DD] [--resume RUN_ID] [--force]`: today is `datetime.now(ZoneInfo(BRIEFING_TZ)).date()`. Any `succeeded` run for the date (`RunStore.has_succeeded_run`, even if a later run failed) without `--force` prints `already done`, exit 0. These lookups run before dependencies are built, so a no-op day never builds the LLM client or calendar source. If the latest run for the date is `in_progress` it is resumed; otherwise a new run starts. `--resume` resumes that id directly. Exit 0 on succeeded, 1 on failed.
+- The whole command holds `pg_try_advisory_lock(0x6461696C79627269)` on its own unpooled connection (NullPool, autocommit), released with a shielded `pg_advisory_unlock` in `finally` (also on cancellation). If taken: print `another run is in progress`, exit 0. Production `DATABASE_URL` must be a direct or session-mode connection: a transaction-mode pooler breaks session locks.
 - Calendar is `GoogleCalendarSource` when `CALENDAR_SOURCE=google` (closed after the run), else `load_fixture(CALENDAR_FIXTURE_PATH)`.
 - `run` prints only run id, status, item count, error code, problem codes, cost (from the run record) and `next run: <next_run_at(now, tz, briefing_at)>`. Never task or event text (rule 2). The CLI opens no span itself; `run_briefing` wraps the run.
 - Logging: `httpx` and `httpcore` loggers are set to WARNING so request URLs (they hold the calendar id) never reach INFO logs.
-- `serve [--port 8000]` runs uvicorn on `127.0.0.1` only. `migrate` is `alembic upgrade head`. `google-auth` runs the consent helper.
+- `serve [--port 8000]` runs uvicorn on `127.0.0.1` only and disposes its engine on shutdown. `migrate` is `alembic upgrade head`. `google-auth` runs the consent helper.
 - `GET /` shows today's briefing, else the latest marked `from <date>`, else `No briefing yet`. Each item: priority, an `observed`/`suggested` badge, text, source chips (task: link `/tasks#task-<id>`; event: `event <first 8 chars>`), and a link to the run page. Autoescape stays on.
-- `GET /runs/{id}`: status, verdict, models, tokens, cost, steps with durations in ms. Unknown or malformed id gives 404. Both pages require login.
+- `GET /runs/{id}`: status, verdict, models, tokens, cost, steps with durations in ms. Unknown or malformed id gives a small HTML 404 page. Both pages require login.
 - Web hardening: session cookie `daily_briefing_session`; every response carries `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`; a non-integer `priority` on `POST /tasks` re-renders the tasks page with 422. Logout clears the cookie, but a stolen signed cookie stays valid until it expires (residual risk, documented in `web/AGENTS.md`).
 
 ## Acceptance checks
-1. `test_second_run_same_day_is_noop`: a succeeded run for the date gives exit 0, `already done`, no `run_briefing` call.
+1. `test_second_run_same_day_is_noop`: a succeeded run for the date gives exit 0, `already done`, no `run_briefing` call and `build_deps` never called.
+1a. `test_succeeded_then_failed_force_still_noop`: a succeeded run followed by a failed forced one is still a no-op.
 2. `test_in_progress_run_is_resumed`: the latest run in progress is passed as `resume_run_id`.
 3. `test_force_starts_new_run`: `--force` starts a new run despite a succeeded one.
 4. `test_explicit_resume_passes_the_id`: `--resume ID` resumes that id.
@@ -23,6 +24,8 @@ The scheduled `run` command that produces the day's briefing exactly once, the l
 6. `test_failed_run_exits_1`: a failed result exits 1 and prints the error code.
 7. `test_concurrent_run_exits_when_lock_held` (db): with the lock held on a second connection, exit 0, `run_briefing` not called; the lock is free again after a normal run.
 8. `test_serve_binds_localhost`: uvicorn is called with `host="127.0.0.1"` and the port.
+8a. `test_serve_disposes_engine_on_shutdown`: the engine is disposed after uvicorn returns.
+8b. `test_lock_released_when_run_is_cancelled`: unlock, connection close and engine dispose run when the command is cancelled.
 9. `test_migrate_upgrades_to_head`: `migrate` calls alembic upgrade to `head`.
 10. `test_http_client_loggers_quiet_below_warning`: after logging setup `httpx` and `httpcore` do not emit INFO.
 11. `test_briefing_page_shows_labels_and_sources` (db): labels, source chips, links and run link.
@@ -30,7 +33,7 @@ The scheduled `run` command that produces the day's briefing exactly once, the l
 13. `test_briefing_text_escaped` (db): HTML in item text is escaped.
 14. `test_no_briefing_message` (db): `No briefing yet` when none exists.
 15. `test_run_page_shows_cost_and_steps` (db): status, verdict, models, tokens, cost and step durations in ms.
-16. `test_run_page_404` (db): unknown and malformed ids give 404.
+16. `test_run_page_404` (db): unknown and malformed ids give an HTML 404 page.
 17. `test_pages_require_login`: `/` and `/runs/{id}` redirect to `/login` when anonymous.
 18. `test_security_headers_on_every_response`: both headers on 200, 404, 400 and 403 responses.
 19. `test_session_cookie_name`: the cookie is `daily_briefing_session`.

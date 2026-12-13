@@ -1,5 +1,6 @@
 """Acceptance checks for specs/011-cli-and-pages.md (pages; db tests need Postgres)."""
 
+import re
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime, timedelta
@@ -68,7 +69,8 @@ async def test_briefing_page_shows_labels_and_sources(
     assert f'href="/tasks#task-{TASK_ID}"' in page
     assert "event evt-0123" in page and EVENT_ID not in page
     assert f'href="/runs/{run_id}"' in page
-    assert "from " not in page.split("<main>")[1].split("</h1>")[0]
+    heading = re.search(r"<h1>(.*?)</h1>", page, re.DOTALL)
+    assert heading is not None and "from " not in heading.group(1)
 
 
 @pytest.mark.db
@@ -122,8 +124,11 @@ async def test_run_page_shows_cost_and_steps(
 
 @pytest.mark.db
 async def test_run_page_404(client: httpx.AsyncClient) -> None:
-    assert (await client.get(f"/runs/{uuid.uuid4()}")).status_code == 404
-    assert (await client.get("/runs/not-a-uuid")).status_code == 404
+    for path in (f"/runs/{uuid.uuid4()}", "/runs/not-a-uuid"):
+        response = await client.get(path)
+        assert response.status_code == 404
+        assert response.headers["content-type"].startswith("text/html")
+        assert "Run not found" in response.text
 
 
 def test_pages_require_login() -> None:

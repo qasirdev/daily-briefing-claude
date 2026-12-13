@@ -27,6 +27,7 @@ Every briefing run is recorded (steps, models, tokens, cost, verdict; standing r
 13. `test_finish_run_overwrites_previous_outcome` (db): finishing a resumed run replaces an earlier `failed` status, verdict and error code.
 14. `test_run_ids_before` (db): `run_ids_before(cutoff)` returns every run with `run_date < cutoff`, including one 30 days older, and no others.
 15. `test_run_exists` (db): `run_exists(id)` is `True` for a created run and `False` for an unknown id.
+16. `test_has_succeeded_run` (db): `has_succeeded_run(day)` is `True` when any run for the date succeeded, even if a later run failed, and `False` otherwise.
 
 ## Out of scope
 - Exporters and collector configuration; run listing endpoints.

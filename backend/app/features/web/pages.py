@@ -5,7 +5,7 @@ from datetime import date, datetime
 from typing import Annotated, Protocol
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, Response
 
 from backend.app.features.briefing.store import BriefingView
@@ -58,12 +58,13 @@ async def run_page(
     request: Request, run_id: str, store: Annotated[RunReader, Depends(get_run_store)]
 ) -> Response:
     try:
-        parsed = uuid.UUID(run_id)
+        run = await store.get_run(uuid.UUID(run_id))
     except ValueError:
-        raise HTTPException(status_code=404, detail="Run not found") from None
-    run = await store.get_run(parsed)
+        run = None
     if run is None:
-        raise HTTPException(status_code=404, detail="Run not found")
+        return templates.TemplateResponse(
+            request, "not_found.html", {"what": "Run"}, status_code=404
+        )
     steps = [
         {
             "name": step.name,

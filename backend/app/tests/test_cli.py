@@ -1,5 +1,6 @@
 """Acceptance checks for specs/011-cli-and-pages.md (CLI; the lock test needs Postgres)."""
 
+import asyncio
 import logging
 import os
 import uuid
@@ -48,8 +49,12 @@ def run_view(run_id: uuid.UUID, status: str = "succeeded", cost: str = "0.012345
 
 
 class FakeRuns:
-    def __init__(self, existing_status: str | None) -> None:
+    def __init__(self, existing_status: str | None, succeeded: bool = False) -> None:
         self.existing_status = existing_status
+        self.succeeded = succeeded
+
+    async def has_succeeded_run(self, run_date: date) -> bool:
+        return self.succeeded
 
     async def find_run_for_day(self, run_date: date) -> Any:
         if self.existing_status is None:
@@ -68,6 +73,8 @@ class Env:
         self.closed = False
         self.result = RunResult(RUN_ID, "succeeded", 3, [])
         self.existing_status: str | None = None
+        self.succeeded = False
+        self.deps_built = 0
 
 
 @pytest.fixture
@@ -75,12 +82,16 @@ def env(monkeypatch: pytest.MonkeyPatch) -> Env:
     state = Env()
 
     @asynccontextmanager
+    async def open_runs(settings: Settings) -> AsyncIterator[cli.RunLookup]:
+        yield FakeRuns(state.existing_status, state.succeeded)
+
+    @asynccontextmanager
     async def build_deps(settings: Settings) -> AsyncIterator[cli.CliContext]:
+        state.deps_built += 1
         try:
             yield cli.CliContext(
                 graph_deps=SimpleNamespace(),  # type: ignore[arg-type]
                 checkpointer=SimpleNamespace(),  # type: ignore[arg-type]
-                runs=FakeRuns(state.existing_status),
             )
         finally:
             state.closed = True
@@ -93,6 +104,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> Env:
         state.calls.append(kwargs)
         return state.result
 
+    monkeypatch.setattr(cli, "open_runs", open_runs)
     monkeypatch.setattr(cli, "build_deps", build_deps)
     monkeypatch.setattr(cli, "run_lock", run_lock)
     monkeypatch.setattr(cli, "run_briefing", run_briefing)
@@ -102,10 +114,19 @@ def env(monkeypatch: pytest.MonkeyPatch) -> Env:
 
 def test_second_run_same_day_is_noop(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
     env.existing_status = "succeeded"
+    env.succeeded = True
     assert cli.main(["run", "--date", "2026-12-14"]) == 0
     assert env.calls == []
     assert "already done" in capsys.readouterr().out
-    assert env.closed
+    assert env.deps_built == 0  # a no-op day never builds the LLM client or calendar
+
+
+def test_succeeded_then_failed_force_still_noop(env: Env) -> None:
+    env.existing_status = "failed"  # a forced rerun failed after an earlier success
+    env.succeeded = True
+    assert cli.main(["run", "--date", "2026-12-14"]) == 0
+    assert env.calls == []
+    assert env.deps_built == 0
 
 
 def test_in_progress_run_is_resumed(env: Env) -> None:
@@ -158,17 +179,21 @@ def test_concurrent_run_exits_when_lock_held(
     monkeypatch.setattr(cli, "load_settings", lambda **_: settings)
 
     @asynccontextmanager
+    async def open_runs(s: Settings) -> AsyncIterator[cli.RunLookup]:
+        yield FakeRuns(None)
+
+    @asynccontextmanager
     async def build_deps(s: Settings) -> AsyncIterator[cli.CliContext]:
         yield cli.CliContext(
             graph_deps=SimpleNamespace(),  # type: ignore[arg-type]
             checkpointer=SimpleNamespace(),  # type: ignore[arg-type]
-            runs=FakeRuns(None),
         )
 
     async def run_briefing(deps: GraphDeps, checkpointer: Any, **kwargs: Any) -> RunResult:
         env.calls.append(kwargs)
         return env.result
 
+    monkeypatch.setattr(cli, "open_runs", open_runs)
     monkeypatch.setattr(cli, "build_deps", build_deps)
     monkeypatch.setattr(cli, "run_briefing", run_briefing)
     with psycopg.connect(libpq_url(url), autocommit=True) as other:
@@ -183,6 +208,55 @@ def test_concurrent_run_exits_when_lock_held(
     with psycopg.connect(libpq_url(url), autocommit=True) as other:
         row = other.execute("SELECT pg_try_advisory_lock(%s)", (cli.RUN_LOCK_KEY,)).fetchone()
         assert row == (True,)
+
+
+class FakeConn:
+    def __init__(self, log: list[str]) -> None:
+        self.log = log
+
+    async def execution_options(self, **_: Any) -> "FakeConn":
+        return self
+
+    async def scalar(self, statement: Any, params: Any = None) -> bool:
+        self.log.append(str(statement))
+        return True
+
+    async def __aenter__(self) -> "FakeConn":
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        self.log.append("close")
+
+
+class FakeEngine:
+    def __init__(self, log: list[str]) -> None:
+        self.log = log
+
+    def connect(self) -> FakeConn:
+        return FakeConn(self.log)
+
+    async def dispose(self) -> None:
+        self.log.append("dispose")
+
+
+async def test_lock_released_when_run_is_cancelled(monkeypatch: pytest.MonkeyPatch) -> None:
+    log: list[str] = []
+    monkeypatch.setattr(cli, "create_async_engine", lambda *a, **k: FakeEngine(log))
+    with pytest.raises(asyncio.CancelledError):
+        async with cli.run_lock(make_settings()):
+            raise asyncio.CancelledError
+    assert [e for e in log if "unlock" in e] != []
+    assert log[-2:] == ["close", "dispose"]
+
+
+def test_serve_disposes_engine_on_shutdown(monkeypatch: pytest.MonkeyPatch) -> None:
+    log: list[str] = []
+    monkeypatch.setattr(cli, "load_settings", lambda **_: make_settings())
+    monkeypatch.setattr(cli, "make_engine", lambda url: FakeEngine(log))
+    monkeypatch.setattr(cli, "make_sessionmaker", lambda engine: None)
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: None)
+    assert cli.main(["serve"]) == 0
+    assert log == ["dispose"]
 
 
 def test_serve_binds_localhost(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -119,3 +119,15 @@ async def test_run_exists(db_sessionmaker: async_sessionmaker[AsyncSession]) -> 
     run_id = await store.create_run(date(2026, 12, 14), "v1")
     assert await store.run_exists(run_id) is True
     assert await store.run_exists(uuid.uuid4()) is False
+
+
+async def test_has_succeeded_run(db_sessionmaker: async_sessionmaker[AsyncSession]) -> None:
+    store = RunStore(db_sessionmaker)
+    day = date(2026, 12, 14)
+    assert await store.has_succeeded_run(day) is False
+    first = await store.create_run(day, "v1")
+    await store.finish_run(first, "succeeded", "allow", None)
+    later = await store.create_run(day, "v1")
+    await store.finish_run(later, "failed", None, "llm_error")
+    assert await store.has_succeeded_run(day) is True
+    assert await store.has_succeeded_run(date(2026, 12, 15)) is False

@@ -53,6 +53,8 @@ class RunLike(Protocol):
 
 
 class RunLookup(Protocol):
+    async def has_succeeded_run(self, run_date: date) -> bool: ...
+
     async def find_run_for_day(self, run_date: date) -> RunLike | None: ...
 
     async def get_run(self, run_id: uuid.UUID) -> RunView | None: ...
@@ -62,7 +64,6 @@ class RunLookup(Protocol):
 class CliContext:
     graph_deps: GraphDeps
     checkpointer: BaseCheckpointSaver[str]
-    runs: RunLookup
 
 
 def configure_logging() -> None:
@@ -89,7 +90,10 @@ async def run_lock(settings: Settings) -> AsyncIterator[bool]:
                 yield got
             finally:
                 if got:
-                    await conn.scalar(text("SELECT pg_advisory_unlock(:key)"), params)
+                    # Shielded: a cancelled command still releases the lock.
+                    await asyncio.shield(
+                        conn.scalar(text("SELECT pg_advisory_unlock(:key)"), params)
+                    )
     finally:
         await engine.dispose()
 
@@ -110,6 +114,16 @@ async def _open_calendar(settings: Settings, stack: AsyncExitStack) -> CalendarS
         settings.calendar_id,
     )
     return await stack.enter_async_context(source)
+
+
+@asynccontextmanager
+async def open_runs(settings: Settings) -> AsyncIterator[RunLookup]:
+    """Run records only: enough for the no-op checks, without the LLM or calendar."""
+    engine = make_engine(settings.database_url)
+    try:
+        yield RunStore(make_sessionmaker(engine))
+    finally:
+        await engine.dispose()
 
 
 @asynccontextmanager
@@ -134,7 +148,7 @@ async def build_deps(settings: Settings) -> AsyncIterator[CliContext]:
                 store=SqlBriefingStore(maker),
                 runs=runs,
             )
-            yield CliContext(deps, saver, runs)
+            yield CliContext(deps, saver)
     finally:
         await engine.dispose()
 
@@ -147,23 +161,24 @@ async def _run(
         if not got:
             print("another run is in progress")
             return 0
-        async with build_deps(settings) as ctx:
+        async with open_runs(settings) as runs:
             resume_id = resume
             if resume_id is None and not force:
-                existing = await ctx.runs.find_run_for_day(today)
-                if existing is not None and existing.status == "succeeded":
+                if await runs.has_succeeded_run(today):
                     print("already done")
                     return 0
+                existing = await runs.find_run_for_day(today)
                 if existing is not None and existing.status == "in_progress":
                     resume_id = existing.id
-            result = await run_briefing(
-                ctx.graph_deps,
-                ctx.checkpointer,
-                run_date=today,
-                tz=settings.briefing_tz,
-                resume_run_id=resume_id,
-            )
-            record = await ctx.runs.get_run(result.run_id)
+            async with build_deps(settings) as ctx:
+                result = await run_briefing(
+                    ctx.graph_deps,
+                    ctx.checkpointer,
+                    run_date=today,
+                    tz=settings.briefing_tz,
+                    resume_run_id=resume_id,
+                )
+            record = await runs.get_run(result.run_id)
     cost = record.cost_usd if record is not None else 0
     print(f"run: {result.run_id}")
     print(f"status: {result.status}")
@@ -184,8 +199,11 @@ def _migrate() -> None:
 
 
 def _serve(settings: Settings, port: int) -> None:
-    maker = make_sessionmaker(make_engine(settings.database_url))
-    uvicorn.run(create_app(settings, maker), host="127.0.0.1", port=port)
+    engine = make_engine(settings.database_url)
+    try:
+        uvicorn.run(create_app(settings, make_sessionmaker(engine)), host="127.0.0.1", port=port)
+    finally:
+        asyncio.run(engine.dispose())
 
 
 def _parser() -> argparse.ArgumentParser:

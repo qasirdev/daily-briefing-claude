@@ -20,7 +20,6 @@ static files. Other features add routes and templates. Spec: `specs/004-web.md`.
   hostname in `ALLOWED_HOSTS`, netloc equals `Host`; malformed or missing gives 403.
 - `templates` (autoescape on); call `add_template_dir(path)` to register a feature's templates.
 - `get_session` yields an `AsyncSession`; `RuntimeError` if the app has no sessionmaker.
-
 - Cookie `daily_briefing_session`; every response gets `X-Frame-Options: DENY` and CSP `frame-ancestors 'none'`.
 
 ## Never
