@@ -242,3 +242,53 @@ def test_date_beside_a_source_phone_is_not_a_hit() -> None:
 def test_date_beside_an_unlisted_phone_is_a_hit() -> None:
     hits = check_items(_briefing("Due 2026-12-14 (020 7946 0000)", "observed"), _inputs())
     assert hits == [RuleHit(0, "contact_not_in_source", True)]
+
+
+def test_phones_with_date_or_time_shaped_groups_flagged() -> None:
+    expected = [RuleHit(0, "contact_not_in_source", True)]
+    for text in (
+        "Call 020 14-12-2026",
+        "Call 020 14/12/2026",
+        "Call +44 20 14.12.2026",
+        "Call 020/14/12/2026",
+        "Call 14-12-2026 0207 946",
+        "Call 01-12-2026 0207",
+        "Call 0207 946 12:34",
+        "Call 020 7946 12:34",
+        "Call 020-7946-12-12-2026",
+        "Call +44 12-12-2026 7946",
+        "Meeting 09:00 020 7946 0000",
+    ):
+        assert check_items(_briefing(text, "observed"), _inputs()) == expected, text
+
+
+def test_source_phone_next_to_date_or_time_is_clean() -> None:
+    inputs = _inputs(notes="Ring 020 7946 0000")
+    for text in (
+        "Meeting 09:00 020 7946 0000",
+        "Ring 020 7946 0000 at 09:00",
+        "Ring 020 7946 0000 2026-12-14",
+        "Plumber 2026-12-14 020 7946 0000",
+    ):
+        assert check_items(_briefing(text, "observed"), inputs) == [], text
+
+
+def test_year_ranges_and_counts_beside_dates_are_not_phones() -> None:
+    for text in (
+        "Q4 2025\u20132026 plan",
+        "FY 2025/2026 budget",
+        "2025-2026 plan",
+        "Due 2026-12-14 10 people",
+        "Due 14/12/2026 (2 visits)",
+        "Window 14/12/2026 09:00\u201314/12/2026 17:00",
+        "Timestamp 2026-12-14 09:00:00.123",
+        "Standup 09:00-09:15, review 14:00 - 15:30",
+    ):
+        assert check_items(_briefing(text, "observed"), _inputs()) == [], text
+
+
+def test_other_dash_characters_are_phone_separators() -> None:
+    expected = [RuleHit(0, "contact_not_in_source", True)]
+    for dash in ("\u2010", "\u2011", "\u2012", "\u2212"):
+        text = f"Call 020{dash}7946{dash}0000"
+        assert check_items(_briefing(text, "observed"), _inputs()) == expected, dash
