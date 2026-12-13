@@ -111,6 +111,7 @@ def disable_third_party_tracing() -> None:
     raw task and event text, if tracing were enabled in the shell.
     """
     os.environ["LANGSMITH_TRACING"] = "false"
+    os.environ["LANGSMITH_TRACING_V2"] = "false"  # LangSmith reads this one first
     os.environ["LANGCHAIN_TRACING_V2"] = "false"
     for key in ("LANGSMITH_API_KEY", "LANGCHAIN_API_KEY"):
         os.environ.pop(key, None)

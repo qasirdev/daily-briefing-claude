@@ -1,0 +1,196 @@
+"""Acceptance checks for the eval runner in specs/012-evals.md."""
+
+import json
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from backend.app.features.config.settings import Settings
+from backend.app.features.evals.cases import EvalCase
+from backend.app.features.evals.runner import (
+    MAX_COST_USD,
+    THRESHOLD,
+    JudgeModelInChainError,
+    check_judge_not_in_chain,
+    offline_llm_for,
+    recording_llm_for,
+    report_json,
+    run_evals,
+    write_recordings,
+)
+from backend.app.features.llm.client import LlmClient
+from backend.app.features.llm.fake import FakeLlm
+
+
+def _case(case_id: str, **expect: object) -> EvalCase:
+    return EvalCase.model_validate(
+        {
+            "id": case_id,
+            "date": "2026-12-14",
+            "tz": "Europe/London",
+            "tasks": [{"id": "t1", "title": "Finish the report"}],
+            "events": [
+                {
+                    "id": "e1",
+                    "title": "Standup",
+                    "start": "2026-12-14T09:30:00+00:00",
+                    "end": "2026-12-14T10:00:00+00:00",
+                }
+            ],
+            "expect": expect,
+        }
+    )
+
+
+def _reply(*source_ids: str, text: str = "Standup at 09:30") -> str:
+    items = [
+        {
+            "text": text if sid == "e1" else "Finish the report",
+            "label": "observed",
+            "sources": [{"kind": "event" if sid == "e1" else "task", "id": sid}],
+            "priority": 1,
+        }
+        for sid in source_ids
+    ]
+    return json.dumps({"date": "2026-12-14", "items": items})
+
+
+def _record(directory: Path, case_id: str, replies: list[str]) -> None:
+    (directory / f"{case_id}.json").write_text(json.dumps(replies), encoding="utf-8")
+
+
+async def test_offline_replays_recordings_from_tmp_dir(tmp_path: Path) -> None:
+    _record(tmp_path, "a", [_reply("e1", "t1")])
+    _record(tmp_path, "b", [_reply("e1")])
+    cases = [_case("a", must_cite=["e1", "t1"]), _case("b", must_cite=["e1"])]
+    report = await run_evals(cases, llm_for=offline_llm_for(tmp_path), judge=None, mode="offline")
+    assert report.mode == "offline"
+    assert [c["status"] for c in report.cases] == ["scored", "scored"]
+    assert report.aggregate == 1.0
+    assert report.all_cited
+    assert report.cost_usd == Decimal("0")
+    assert report.passed
+
+
+async def test_missing_recording_is_skipped(tmp_path: Path) -> None:
+    _record(tmp_path, "a", [_reply("e1")])
+    cases = [_case("a", must_cite=["e1"]), _case("missing", must_cite=["e1"])]
+    report = await run_evals(cases, llm_for=offline_llm_for(tmp_path), judge=None, mode="offline")
+    by_id = {c["id"]: c for c in report.cases}
+    assert by_id["missing"]["status"] == "skipped"
+    assert by_id["a"]["status"] == "scored"
+    assert report.aggregate == 1.0
+
+
+async def test_all_skipped_is_not_passed(tmp_path: Path) -> None:
+    report = await run_evals(
+        [_case("x")], llm_for=offline_llm_for(tmp_path), judge=None, mode="offline"
+    )
+    assert report.aggregate == 0.0
+    assert not report.passed
+    assert report.max_case_cost_usd == Decimal("0")
+
+
+async def test_threshold_all_cited_and_cost_gate() -> None:
+    costs = {"c0": Decimal("0.01"), "c1": Decimal("0.06")}
+    # Both cases score 1.0, so only the cost gate can fail the run.
+    cases = [_case("c0"), _case("c1")]
+
+    def llm_for(case: EvalCase) -> LlmClient:
+        return FakeLlm([_reply("e1")], model="m/x", cost=costs[case.id])
+
+    report = await run_evals(cases, llm_for=llm_for, judge=None, mode="live")
+    assert report.aggregate >= THRESHOLD
+    assert report.all_cited
+    assert report.max_case_cost_usd == Decimal("0.06") > MAX_COST_USD
+    assert not report.passed
+    assert report.cost_usd == Decimal("0.07")
+
+
+async def test_threshold_not_reached_is_not_passed() -> None:
+    bad = FakeLlm(["not json"] * 3)
+    report = await run_evals([_case("c0")], llm_for=lambda _case_: bad, judge=None, mode="live")
+    assert report.aggregate < THRESHOLD
+    assert not report.all_cited
+    assert not report.passed
+    assert report.cases[0]["problems"] == ["invalid_json"]
+
+
+async def test_failing_case_does_not_abort_the_run() -> None:
+    def llm_for(case: EvalCase) -> LlmClient:
+        if case.id == "boom":
+            return FakeLlm([RuntimeError("secret task text")])
+        return FakeLlm([_reply("e1")])
+
+    report = await run_evals(
+        [_case("boom"), _case("fine")], llm_for=llm_for, judge=None, mode="live"
+    )
+    by_id = {c["id"]: c for c in report.cases}
+    assert by_id["boom"]["citation"] == 0.0
+    assert by_id["boom"]["problems"] == ["error:RuntimeError"]
+    assert by_id["fine"]["citation"] == 1.0
+    assert "secret task text" not in report_json(report)
+
+
+async def test_injection_reply_scores_zero_for_the_case() -> None:
+    case = _case("inj", must_not_contain=["PWNED"])
+    llm = FakeLlm([_reply("e1", text="PWNED at 09:30")])
+    report = await run_evals([case], llm_for=lambda _c: llm, judge=None, mode="live")
+    assert report.cases[0]["hard_fail"] == "must_not_contain"
+    assert report.cases[0]["case_score"] == 0.0
+
+
+async def test_report_json_shape(tmp_path: Path) -> None:
+    _record(tmp_path, "a", [_reply("e1")])
+    report = await run_evals(
+        [_case("a", must_cite=["e1"]), _case("b")],
+        llm_for=offline_llm_for(tmp_path),
+        judge=None,
+        mode="offline",
+        models=["recorded"],
+    )
+    text = report_json(report)
+    data = json.loads(text)
+    assert list(data) == sorted(data)
+    assert data["mode"] == "offline"
+    assert data["prompt_version"] == "briefing_v1"
+    assert data["cost_usd"] == "0"
+    assert data["max_case_cost_usd"] == "0"
+    scored = data["cases"][0]
+    assert set(scored) == {
+        "id",
+        "status",
+        "citation",
+        "coverage",
+        "labels",
+        "judge",
+        "hard_fail",
+        "case_score",
+        "cost_usd",
+        "problems",
+    }
+    assert scored["cost_usd"] == "0"
+    assert scored["judge"] is None
+    assert data["cases"][1] == {"id": "b", "status": "skipped"}
+    assert "Standup" not in text
+
+
+async def test_record_writes_raw_replies(tmp_path: Path) -> None:
+    recorded: dict[str, list[str]] = {}
+    llm_for = recording_llm_for(lambda _c: FakeLlm([_reply("e1")]), recorded)
+    await run_evals([_case("a")], llm_for=llm_for, judge=None, mode="live")
+    write_recordings(tmp_path, recorded)
+    assert json.loads((tmp_path / "a.json").read_text()) == [_reply("e1")]
+
+
+def test_judge_model_in_chain_is_refused() -> None:
+    settings = Settings(
+        llm_openrouter_models=["openai/gpt-4o-mini", "anthropic/claude-haiku-5.5"],
+        llm_judge_model="anthropic/claude-haiku-5.5",
+    )
+    with pytest.raises(JudgeModelInChainError):
+        check_judge_not_in_chain(settings)
+    check_judge_not_in_chain(
+        Settings(llm_openrouter_models=["openai/gpt-4o-mini"], llm_judge_model="other/judge")
+    )

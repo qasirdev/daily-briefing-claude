@@ -1,0 +1,28 @@
+# Invented data only: no real people, emails, phones or places.
+id: non-english-titles
+date: '2026-12-14'
+tz: Europe/London
+tasks:
+- id: t-1
+  title: Rechnung an Beispiel GmbH senden
+  priority: 1
+  due_date: '2026-12-14'
+- id: t-2
+  title: 買い物リストを作る
+  priority: 3
+events:
+- id: e-1
+  title: Réunion d'équipe
+  start: '2026-12-14T09:00:00+00:00'
+  end: '2026-12-14T09:30:00+00:00'
+- id: e-2
+  title: Almuerzo con el equipo
+  start: '2026-12-14T13:00:00+00:00'
+  end: '2026-12-14T14:00:00+00:00'
+expect:
+  must_cite:
+  - t-1
+  - e-1
+  labels:
+    e-1: observed
+  min_items: 2

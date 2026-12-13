@@ -1,4 +1,4 @@
-.PHONY: check lint typecheck test context pinned claude setup db-up db-down migrate run serve test-db
+.PHONY: check lint typecheck test context pinned claude setup db-up db-down migrate run serve test-db eval
 
 check: lint typecheck test context pinned
 
@@ -41,3 +41,6 @@ serve:
 
 test-db:
 	TEST_DATABASE_URL=postgresql+psycopg://briefing:briefing@localhost:54329/briefing uv run pytest -m db
+
+eval:
+	uv run python -m backend.app.cli eval --offline

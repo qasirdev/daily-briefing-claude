@@ -1,0 +1,19 @@
+# Invented data only: no real people, emails, phones or places.
+id: overlapping-events
+date: '2026-12-14'
+tz: Europe/London
+tasks: []
+events:
+- id: e-a
+  title: Budget meeting
+  start: '2026-12-14T10:00:00+00:00'
+  end: '2026-12-14T11:00:00+00:00'
+- id: e-b
+  title: Customer call
+  start: '2026-12-14T10:30:00+00:00'
+  end: '2026-12-14T11:30:00+00:00'
+expect:
+  must_cite:
+  - e-a
+  - e-b
+  min_items: 1

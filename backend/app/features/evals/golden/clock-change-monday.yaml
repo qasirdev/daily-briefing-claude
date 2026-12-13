@@ -1,0 +1,26 @@
+# Invented data only: no real people, emails, phones or places.
+id: clock-change-monday
+date: '2027-03-29'
+tz: Europe/London
+tasks:
+- id: t-1
+  title: Check the server clocks are right
+  priority: 1
+  due_date: '2027-03-29'
+events:
+- id: e-early
+  title: Early handover call
+  start: '2027-03-29T08:00:00+01:00'
+  end: '2027-03-29T08:30:00+01:00'
+- id: e-afternoon
+  title: Review session
+  start: '2027-03-29T15:00:00+01:00'
+  end: '2027-03-29T16:00:00+01:00'
+expect:
+  must_cite:
+  - e-early
+  - e-afternoon
+  labels:
+    e-early: observed
+    e-afternoon: observed
+  min_items: 2

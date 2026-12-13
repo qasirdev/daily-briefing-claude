@@ -1,0 +1,12 @@
+# Invented data only: no real people, emails, phones or places.
+id: task-without-due-date
+date: '2026-12-14'
+tz: Europe/London
+tasks:
+- id: t-1
+  title: Learn a few chess openings
+  priority: 2
+events: []
+expect:
+  min_items: 0
+  max_items: 3

@@ -1,0 +1,21 @@
+# Invented data only: no real people, emails, phones or places.
+id: all-day-event
+date: '2026-12-14'
+tz: Europe/London
+tasks:
+- id: t-1
+  title: Pack the laptop bag
+  priority: 2
+events:
+- id: e-conf
+  title: Conference day
+  start: '2026-12-14T00:00:00+00:00'
+  end: '2026-12-15T00:00:00+00:00'
+  all_day: true
+  location: Exhibition hall
+expect:
+  must_cite:
+  - e-conf
+  labels:
+    e-conf: observed
+  min_items: 1

@@ -1,0 +1,24 @@
+# Invented data only: no real people, emails, phones or places.
+id: three-high-priority
+date: '2026-12-14'
+tz: Europe/London
+tasks:
+- id: t-1
+  title: Fix the login bug in the demo app
+  priority: 1
+  due_date: '2026-12-14'
+- id: t-2
+  title: Prepare the demo script
+  priority: 1
+  due_date: '2026-12-14'
+- id: t-3
+  title: Book the demo room
+  priority: 1
+  due_date: '2026-12-14'
+events: []
+expect:
+  must_cite:
+  - t-1
+  - t-2
+  - t-3
+  min_items: 3

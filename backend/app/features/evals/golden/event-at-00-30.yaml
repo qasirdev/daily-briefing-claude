@@ -1,0 +1,16 @@
+# Invented data only: no real people, emails, phones or places.
+id: event-at-00-30
+date: '2026-12-14'
+tz: Europe/London
+tasks: []
+events:
+- id: e-night
+  title: Overnight batch check
+  start: '2026-12-14T00:30:00+00:00'
+  end: '2026-12-14T01:00:00+00:00'
+expect:
+  must_cite:
+  - e-night
+  labels:
+    e-night: observed
+  min_items: 1

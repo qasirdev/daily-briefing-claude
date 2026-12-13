@@ -189,11 +189,13 @@ def test_disable_third_party_tracing_forces_langsmith_off(
     import os
 
     monkeypatch.setenv("LANGSMITH_TRACING", "true")
+    monkeypatch.setenv("LANGSMITH_TRACING_V2", "true")
     monkeypatch.setenv("LANGCHAIN_TRACING_V2", "true")
     monkeypatch.setenv("LANGSMITH_API_KEY", "ls-secret")
     monkeypatch.setenv("LANGCHAIN_API_KEY", "ls-secret")
     disable_third_party_tracing()
     assert os.environ["LANGSMITH_TRACING"] == "false"
+    assert os.environ["LANGSMITH_TRACING_V2"] == "false"
     assert os.environ["LANGCHAIN_TRACING_V2"] == "false"
     assert "LANGSMITH_API_KEY" not in os.environ
     assert "LANGCHAIN_API_KEY" not in os.environ

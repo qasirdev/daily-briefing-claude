@@ -1,0 +1,8 @@
+# Invented data only: no real people, emails, phones or places.
+id: empty-day
+date: '2026-12-14'
+tz: Europe/London
+tasks: []
+events: []
+expect:
+  max_items: 1

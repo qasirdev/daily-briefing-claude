@@ -1,0 +1,20 @@
+# Invented data only: no real people, emails, phones or places.
+id: only-tasks
+date: '2026-12-14'
+tz: Europe/London
+tasks:
+- id: t-1
+  title: Renew the library card
+  priority: 3
+- id: t-2
+  title: Draft the project outline
+  due_date: '2026-12-16'
+  priority: 1
+- id: t-3
+  title: Water the office plants
+  priority: 3
+events: []
+expect:
+  must_cite:
+  - t-2
+  min_items: 1
