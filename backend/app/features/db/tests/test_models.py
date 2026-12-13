@@ -1,3 +1,6 @@
+import os
+import subprocess
+import sys
 from datetime import date
 from typing import Any
 
@@ -15,6 +18,7 @@ from backend.app.features.db.models import (
     Briefing,
     BriefingItem,
     Run,
+    RunStep,
     Task,
     include_app_object,
 )
@@ -95,6 +99,54 @@ async def test_models_match_migrations(db_sessionmaker: Sessions) -> None:
     async with db_sessionmaker() as session:
         conn = await session.connection()
         assert await conn.run_sync(diff) == []
+
+
+@pytest.mark.db
+async def test_run_counters_default(db_sessionmaker: Sessions) -> None:
+    async with db_sessionmaker() as session:
+        run = await _run(session)
+        await session.commit()
+        assert (run.llm_calls, run.degraded) == (0, False)
+
+
+@pytest.mark.db
+async def test_step_status_accepts_timeout_and_unknown(db_sessionmaker: Sessions) -> None:
+    async with db_sessionmaker() as session:
+        run = await _run(session)
+        session.add(RunStep(run_id=run.id, name="generate", status="timeout"))
+        session.add(RunStep(run_id=run.id, name="validate", status="unknown"))
+        await session.commit()
+        session.add(RunStep(run_id=run.id, name="persist", status="bogus"))
+        with pytest.raises(IntegrityError, match="ck_run_steps_status"):
+            await session.commit()
+
+
+def _alembic(*args: str) -> None:
+    subprocess.run(  # noqa: S603 - fixed argv, no shell
+        [sys.executable, "-m", "alembic", *args], check=True, env=os.environ.copy()
+    )
+
+
+@pytest.mark.db
+async def test_downgrade_to_0001_and_back(db_sessionmaker: Sessions) -> None:
+    async with db_sessionmaker() as session:
+        run = await _run(session)
+        session.add(RunStep(run_id=run.id, name="generate", status="timeout"))
+        await session.commit()
+        run_id = run.id
+    try:
+        _alembic("downgrade", "0001")
+        async with db_sessionmaker() as session:
+            status = await session.scalar(
+                sa.text("SELECT status FROM run_steps WHERE run_id = :id"), {"id": run_id}
+            )
+            assert status == "error"
+    finally:
+        _alembic("upgrade", "head")
+    async with db_sessionmaker() as session:
+        run_after = await session.get(Run, run_id)
+        assert run_after is not None
+        assert (run_after.llm_calls, run_after.degraded) == (0, False)
 
 
 def test_include_app_object_skips_foreign_tables() -> None:

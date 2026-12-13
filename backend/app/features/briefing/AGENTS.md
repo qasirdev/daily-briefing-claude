@@ -19,8 +19,10 @@ Spec: `specs/010-briefing.md`.
 - `build_messages(inputs) -> (system, user)`; inputs only ever appear inside `render_untrusted`.
 - Models use `extra="forbid"`. Schema max 15 items; the prompt asks for at most 10.
 - Graph: `load_inputs → screen → generate → validate → persist | repair (attempts < 3) | mark_failed`; `repair → validate`. Compile with a checkpointer; `thread_id = str(run_id)`.
-- `run_briefing(deps, checkpointer, *, run_date=None, tz=None, resume_run_id=None)`: new runs need date and tz; resume ignores them, checks `run_exists` (else `unknown_run`, graph untouched), then `ainvoke(None, config)`.
-- Exceptions → `finish_run(failed, error_code=<class name>)`; cancellation is recorded then re-raised; a failing `finish_run` in that path is logged by class name and never replaces the outcome. `persist` → `succeeded/allow`; `mark_failed` → `failed/block/validation_failed`. `RunResult.error_code` mirrors the run.
+- `run_briefing(deps, checkpointer, *, run_date=None, tz=None, resume_run_id=None)`: new runs need date and tz; resume ignores them, checks `run_state` (else `unknown_run`; a terminal budget code is returned as is; graph untouched), then `ainvoke(None, config)`.
+- Every model call goes through `call_llm` (one `limited_call` reservation; step detail `call`/`attempts`/`fallback`). `runs=None` still enforces `deps.limits` in memory.
+- `ainvoke` runs inside `asyncio.timeout(limits.timeout_s)` with `RUN_DEADLINE` set: deadline → `run_timeout` (resumable). `finish_run` once per invocation.
+- Exceptions → `finish_run(failed, error_code=error_code_for(exc))` (budget code or class name); cancellation is recorded then re-raised; a failing `finish_run` in that path is logged by class name and never replaces the outcome. `persist` → `succeeded/allow`; `mark_failed` → `failed/block/validation_failed`. `RunResult.error_code` mirrors the run.
 - New runs first delete the checkpoints of every run older than 14 days (`run_ids_before(run_date-14d)`, no lower bound: fail closed).
 - `SqlBriefingStore.save` upserts by date in one `INSERT … ON CONFLICT` (replacing sets `created_at = now()`); the same run twice is a no-op. Sources stored as `"<kind>:<id>"`.
 

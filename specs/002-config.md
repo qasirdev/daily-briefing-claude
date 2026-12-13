@@ -21,6 +21,9 @@ never sit in plain text in `.env`, in the repo or in Claude's context.
   the raw reference string stays and the command must not use it. An unknown field name is a
   `ValueError`. `load_database_url` resolves only `DATABASE_URL` (migrations).
 - Tests never touch the real keychain or a developer's `.env`.
+- Per-run limits (spec 009): `RUN_MAX_LLM_CALLS` (default 10, ≥ 1), `RUN_MAX_COST_USD` (default
+  `0.05`, > 0), `RUN_TIMEOUT_S` (default 300, > 0); `LLM_MAX_OUTPUT_TOKENS` (default 1500, ≥ 1)
+  caps each model reply.
 
 ## Acceptance checks
 1. `test_resolve_calls_security_with_list_argv`: `KeychainResolver` runs
@@ -51,6 +54,8 @@ never sit in plain text in `.env`, in the repo or in Claude's context.
 17. `test_unknown_resolve_name_is_refused`: an unknown name raises `ValueError` naming it.
 18. `test_resolve_may_depend_on_the_built_settings`: a function `resolve` sees the unresolved settings.
 19. `test_load_database_url_resolves_only_the_database`: only the database service is looked up.
+20. `test_run_limit_defaults`: `run_max_llm_calls == 10`, `run_max_cost_usd == Decimal("0.05")`,
+    `run_timeout_s == 300.0`, `llm_max_output_tokens == 1500`.
 
 ## Out of scope
 - Writing to the keychain (the human does that), token refresh, startup checks that require

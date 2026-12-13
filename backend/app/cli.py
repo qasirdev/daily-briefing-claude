@@ -48,6 +48,7 @@ from backend.app.features.evals.runner import (
     write_recordings,
 )
 from backend.app.features.llm.client import LlmClient, client_from_settings
+from backend.app.features.runs.limits import RunLimits
 from backend.app.features.runs.repo import RunStore, RunView
 from backend.app.features.runs.tracing import disable_third_party_tracing
 from backend.app.features.schedule.schedule import next_run_at
@@ -82,6 +83,9 @@ class RunLike(Protocol):
 
     @property
     def status(self) -> str: ...
+
+    @property
+    def error_code(self) -> str | None: ...
 
 
 class RunLookup(Protocol):
@@ -179,10 +183,18 @@ async def build_deps(settings: Settings) -> AsyncIterator[CliContext]:
                 llm=client_from_settings(settings),
                 store=SqlBriefingStore(maker),
                 runs=runs,
+                limits=RunLimits.from_settings(settings),
             )
             yield CliContext(deps, saver)
     finally:
         await engine.dispose()
+
+
+def _resumable(run: RunLike) -> bool:
+    """An interrupted run, or one that hit the run timeout (budget failures are final)."""
+    return run.status == "in_progress" or (
+        run.status == "failed" and run.error_code == "run_timeout"
+    )
 
 
 async def _run(
@@ -200,7 +212,7 @@ async def _run(
                     print("already done")
                     return 0
                 existing = await runs.find_run_for_day(today)
-                if existing is not None and existing.status == "in_progress":
+                if existing is not None and _resumable(existing):
                     resume_id = existing.id
             async with build_deps(settings) as ctx:
                 result = await run_briefing(

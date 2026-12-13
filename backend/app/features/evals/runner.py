@@ -26,8 +26,10 @@ from backend.app.features.config.settings import Settings
 from backend.app.features.evals.cases import EvalCase
 from backend.app.features.evals.judge import JudgeResult, judge_in_chain
 from backend.app.features.evals.scorers import CaseScores, case_score, score_case
-from backend.app.features.llm.client import LlmClient, LlmReply, LlmUsage
+from backend.app.features.llm.client import LlmClient, LlmReply
 from backend.app.features.llm.fake import FakeLlm
+from backend.app.features.runs.limits import MemoryLimitRecorder
+from backend.app.features.runs.repo import RunState
 
 THRESHOLD = 0.85
 MAX_COST_USD = Decimal("0.05")
@@ -60,17 +62,14 @@ class EvalReport(BaseModel):
     cases: list[dict[str, Any]]
 
 
-class CostRecorder:
-    """Run recorder that only sums the cost of the briefing LLM calls."""
-
-    def __init__(self) -> None:
-        self.cost = Decimal("0")
+class CostRecorder(MemoryLimitRecorder):
+    """Run recorder that sums the cost of the run's LLM calls and enforces the limits."""
 
     async def create_run(self, run_date: date, prompt_version: str) -> uuid.UUID:
         return uuid.uuid4()
 
-    async def add_usage(self, run_id: uuid.UUID, usage: LlmUsage, model: str) -> None:
-        self.cost += usage.cost_usd
+    async def run_state(self, run_id: uuid.UUID) -> RunState | None:
+        return RunState("in_progress", None)
 
     async def record_step(self, *args: Any, **kwargs: Any) -> None:
         return None

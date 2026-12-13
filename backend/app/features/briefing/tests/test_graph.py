@@ -1,6 +1,7 @@
 """Acceptance checks for the briefing graph in specs/010-briefing.md (no database)."""
 
 import uuid
+from decimal import Decimal
 
 import pytest
 from langchain_core.runnables import RunnableConfig
@@ -18,12 +19,15 @@ from backend.app.features.briefing.tests.fakes import (
     RUN_DATE,
     TZ,
     UNKNOWN_SOURCE_REPLY,
+    FakeRuns,
     TaskLoader,
     TokenCalendar,
     calendar,
     make_deps,
 )
+from backend.app.features.llm.client import LlmReply, LlmUsage
 from backend.app.features.llm.fake import FakeLlm
+from backend.app.features.runs.limits import BudgetExceededError, RunLimits
 from backend.app.features.tasks.schemas import TaskOut
 
 
@@ -136,6 +140,32 @@ async def test_screen_flags_carried_to_inputs() -> None:
     state, config = _start()
     result = await graph.ainvoke(state, config)
     assert result["inputs"]["flags"] == {"event:e1": ["instruction_like"]}
+
+
+async def test_step_detail_records_attempts_and_fallback() -> None:
+    runs = FakeRuns()
+    run_id = await runs.create_run(RUN_DATE, "v1")
+    reply = LlmReply(GOOD_REPLY, "fake/model", LlmUsage(1, 1, Decimal("0.001")), attempts=2)
+    graph = build_graph(make_deps(FakeLlm([reply]), runs=runs)).compile(
+        checkpointer=InMemorySaver()
+    )
+    state: BriefingState = {"run_id": str(run_id), "run_date": RUN_DATE.isoformat(), "tz": TZ}
+    result = await graph.ainvoke(state, {"configurable": {"thread_id": str(run_id)}})
+    assert result["outcome"] == "persist"
+    (detail,) = [d for _, name, _, d in runs.steps if name == "generate"]
+    assert detail == {"call": "briefing", "attempts": 2, "fallback": "none"}
+    assert runs.llm_calls[run_id] == 1
+
+
+async def test_limits_enforced_without_run_store() -> None:
+    llm = FakeLlm(["nope", GOOD_REPLY])
+    deps = make_deps(llm, limits=RunLimits(max_llm_calls=1))
+    graph = build_graph(deps).compile(checkpointer=InMemorySaver())
+    state, config = _start()
+    with pytest.raises(BudgetExceededError) as info:
+        await graph.ainvoke(state, config)
+    assert info.value.code == "budget_calls"
+    assert len(llm.calls) == 1
 
 
 async def test_task_out_converts_to_input() -> None:

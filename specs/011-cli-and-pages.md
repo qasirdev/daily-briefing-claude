@@ -4,7 +4,7 @@
 The scheduled `run` command that produces the day's briefing exactly once, the local web pages that show it (`/` and `/runs/{id}`), and the `serve`, `migrate` and `google-auth` commands. Invoked as `uv run python -m backend.app.cli <cmd>` (Makefile: `run`, `serve`, `migrate`).
 
 ## Constraints
-- `run [--date YYYY-MM-DD] [--resume RUN_ID] [--force]`: today is `datetime.now(ZoneInfo(BRIEFING_TZ)).date()`. Any `succeeded` run for the date (`RunStore.has_succeeded_run`, even if a later run failed) without `--force` prints `already done`, exit 0. These lookups run before dependencies are built, so a no-op day never builds the LLM client or calendar source. If the latest run for the date is `in_progress` it is resumed; otherwise a new run starts. `--resume` resumes that id directly. Exit 0 on succeeded, 1 on failed.
+- `run [--date YYYY-MM-DD] [--resume RUN_ID] [--force]`: today is `datetime.now(ZoneInfo(BRIEFING_TZ)).date()`. Any `succeeded` run for the date (`RunStore.has_succeeded_run`, even if a later run failed) without `--force` prints `already done`, exit 0. These lookups run before dependencies are built, so a no-op day never builds the LLM client or calendar source. If the latest run for the date is `in_progress`, or `failed` with `error_code == "run_timeout"`, it is resumed; otherwise (including a `budget_calls`/`budget_cost` failure) a new run starts. `build_deps` passes `RunLimits.from_settings(settings)`. `--resume` resumes that id directly. Exit 0 on succeeded, 1 on failed.
 - The whole command holds `pg_try_advisory_lock(0x6461696C79627269)` on its own unpooled connection (NullPool, autocommit), released with a shielded `pg_advisory_unlock` in `finally` (also on cancellation). If taken: print `another run is in progress`, exit 0. Production `DATABASE_URL` must be a direct or session-mode connection: a transaction-mode pooler breaks session locks.
 - Calendar is `GoogleCalendarSource` when `CALENDAR_SOURCE=google` (closed after the run), else `load_fixture(CALENDAR_FIXTURE_PATH)`.
 - `run` prints only run id, status, item count, error code, problem codes, cost (from the run record) and `next run: <next_run_at(now, tz, briefing_at)>`. Never task or event text (rule 2). The CLI opens no span itself; `run_briefing` wraps the run.
@@ -19,6 +19,8 @@ The scheduled `run` command that produces the day's briefing exactly once, the l
 1. `test_second_run_same_day_is_noop`: a succeeded run for the date gives exit 0, `already done`, no `run_briefing` call and `build_deps` never called.
 1a. `test_succeeded_then_failed_force_still_noop`: a succeeded run followed by a failed forced one is still a no-op.
 2. `test_in_progress_run_is_resumed`: the latest run in progress is passed as `resume_run_id`.
+2a. `test_run_timeout_run_is_auto_resumed`: the latest run `failed` with `run_timeout` is passed as `resume_run_id`.
+2b. `test_budget_failed_run_is_not_resumed`: the latest run `failed` with `budget_calls` → a new run (`resume_run_id is None`).
 3. `test_force_starts_new_run`: `--force` starts a new run despite a succeeded one.
 4. `test_explicit_resume_passes_the_id`: `--resume ID` resumes that id.
 5. `test_run_prints_ids_counts_cost_and_next_run`: output has run id, status, items, cost and next run; the calendar context is closed.

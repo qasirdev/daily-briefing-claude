@@ -1,4 +1,5 @@
 from datetime import time
+from decimal import Decimal
 
 import pytest
 from pydantic import ValidationError
@@ -18,6 +19,14 @@ def test_defaults() -> None:
     assert s.briefing_at == time(9, 0)
     assert s.briefing_tz == "Europe/London"
     assert s.models_chain() == ["openai/gpt-oss-120b", "openai/gpt-4o-mini"]
+
+
+def test_run_limit_defaults() -> None:
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert s.run_max_llm_calls == 10
+    assert s.run_max_cost_usd == Decimal("0.05")
+    assert s.run_timeout_s == 300.0
+    assert s.llm_max_output_tokens == 1500
 
 
 def test_models_csv_parsed_and_capped(monkeypatch: pytest.MonkeyPatch) -> None:

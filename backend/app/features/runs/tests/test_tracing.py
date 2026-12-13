@@ -1,6 +1,7 @@
 """Acceptance checks for specs/009-runs.md (tracing, no database)."""
 
 import asyncio
+import time
 import uuid
 from datetime import datetime
 from decimal import Decimal
@@ -12,8 +13,11 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode, Tracer
 
+from backend.app.features.llm.client import LlmError
 from backend.app.features.runs.tracing import (
     ALLOWED_ATTRIBUTE_KEYS,
+    RUN_DEADLINE,
+    StepResult,
     app_span,
     disable_third_party_tracing,
     set_attrs,
@@ -110,6 +114,13 @@ async def test_all_allowed_attributes_set() -> None:
             items_count=3,
             problems_count=4,
             flags_count=5,
+            llm_role="briefing",
+            llm_calls=1,
+            llm_attempts=2,
+            guard_outcome="allow",
+            drops_count=0,
+            degraded_count=0,
+            proposals_count=0,
         )
     (finished,) = exporter.get_finished_spans()
     attrs = dict(finished.attributes or {})
@@ -169,6 +180,64 @@ async def test_exception_message_not_on_span() -> None:
         assert marker not in repr(dict(span.attributes or {}))
     child = next(s for s in spans if s.name == "briefing.draft")
     assert child.status.status_code == StatusCode.ERROR
+
+
+async def test_step_timeout_when_run_deadline_passed() -> None:
+    tracer, _ = _tracer()
+    recorder = FakeRecorder()
+    token = RUN_DEADLINE.set(time.monotonic() - 1)
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            async with traced_step(recorder, uuid.uuid4(), "generate", tracer=tracer):
+                raise asyncio.CancelledError
+    finally:
+        RUN_DEADLINE.reset(token)
+    (step,) = recorder.steps
+    assert step["status"] == "timeout"
+    assert step["detail"] == {"error": "run_timeout"}
+
+
+async def test_cancel_before_deadline_is_error() -> None:
+    tracer, _ = _tracer()
+    recorder = FakeRecorder()
+    token = RUN_DEADLINE.set(time.monotonic() + 60)
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            async with traced_step(recorder, uuid.uuid4(), "generate", tracer=tracer):
+                raise asyncio.CancelledError
+    finally:
+        RUN_DEADLINE.reset(token)
+    assert recorder.steps[0]["status"] == "error"
+    assert recorder.steps[0]["detail"] == {"error": "CancelledError"}
+
+
+async def test_llm_timeout_recorded_as_timeout() -> None:
+    tracer, _ = _tracer()
+    recorder = FakeRecorder()
+    result = StepResult(detail={"call": "briefing", "attempts": 3, "fallback": "none"})
+    with pytest.raises(LlmError):
+        async with traced_step(recorder, uuid.uuid4(), "generate", tracer=tracer, result=result):
+            raise LlmError("APITimeoutError", timeout=True, attempts=3)
+    (step,) = recorder.steps
+    assert step["status"] == "timeout"
+    assert step["detail"] == {
+        "call": "briefing",
+        "attempts": 3,
+        "fallback": "none",
+        "error": "LlmError",
+    }
+
+
+async def test_step_result_status_and_detail_recorded() -> None:
+    tracer, _ = _tracer()
+    recorder = FakeRecorder()
+    result = StepResult()
+    async with traced_step(recorder, uuid.uuid4(), "classify", tracer=tracer, result=result):
+        result.status = "error"
+        result.detail["outcome"] = "unavailable"
+    (step,) = recorder.steps
+    assert step["status"] == "error"
+    assert step["detail"] == {"outcome": "unavailable"}
 
 
 def test_app_span_marks_error_without_text() -> None:

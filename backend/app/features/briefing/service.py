@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -23,7 +24,8 @@ from backend.app.features.briefing.graph import (
 from backend.app.features.briefing.prompt import PROMPT_VERSION
 from backend.app.features.config.settings import Settings
 from backend.app.features.db.session import libpq_url
-from backend.app.features.runs.tracing import app_span, set_attrs
+from backend.app.features.runs.limits import TERMINAL_ERROR_CODES, BudgetExceededError
+from backend.app.features.runs.tracing import RUN_DEADLINE, app_span, set_attrs
 
 # Checkpoints hold raw task and event text; they are deleted after two weeks. Every
 # expired run is pruned, however long ago (fail closed): `adelete_thread` is a no-op for a
@@ -56,6 +58,14 @@ async def postgres_checkpointer(settings: Settings) -> AsyncIterator[AsyncPostgr
         yield saver
 
 
+def error_code_for(exc: BaseException) -> str:
+    """A run's error code: a budget code, else the class name (exception text can carry
+    task or event text, so it is never used)."""
+    if isinstance(exc, BudgetExceededError):
+        return exc.code
+    return type(exc).__name__
+
+
 async def _finish_failed(runs: RunRecorder, run_id: uuid.UUID, error_code: str) -> None:
     """Record a failed run; a failure to record never replaces the original outcome."""
     try:
@@ -76,8 +86,13 @@ async def run_briefing(
 
     A new run needs `run_date` and `tz`. On resume both are optional and ignored: the
     checkpoint already holds them. Resuming an id with no run record returns a failed
-    result with error code `unknown_run` without touching the graph or the run store.
-    A cancelled run is recorded as failed (`CancelledError`) and the cancellation re-raised.
+    result with error code `unknown_run` without touching the graph or the run store;
+    resuming a run that failed on a budget (terminal) returns its code the same way.
+
+    The graph gets `deps.limits.timeout_s` of wall-clock time per invocation; past it the
+    run is cancelled and recorded as failed with `run_timeout` (resumable). A run
+    cancelled from outside is recorded as failed (`CancelledError`) and the cancellation
+    re-raised. `finish_run` is called once per invocation that runs the graph.
     """
     runs = deps.runs
     if runs is None:
@@ -86,9 +101,13 @@ async def run_briefing(
     with app_span("briefing.run", tracer=deps.tracer) as span:
         payload: BriefingState | None
         if resume_run_id is not None:
-            if not await runs.run_exists(resume_run_id):
+            run_state = await runs.run_state(resume_run_id)
+            if run_state is None:
                 span.set_status(Status(StatusCode.ERROR))
                 return RunResult(resume_run_id, "failed", 0, [], "unknown_run")
+            if run_state.error_code in TERMINAL_ERROR_CODES:
+                span.set_status(Status(StatusCode.ERROR))
+                return RunResult(resume_run_id, "failed", 0, [], run_state.error_code)
             run_id = resume_run_id
             payload = None
         else:
@@ -106,18 +125,30 @@ async def run_briefing(
             }
         set_attrs(span, run_id=str(run_id))
         config: RunnableConfig = {"configurable": {"thread_id": str(run_id)}}
+        # The wall clock restarts on every invocation; the call and cost counters do not.
+        timeout_s = deps.limits.timeout_s
+        deadline_token = RUN_DEADLINE.set(time.monotonic() + timeout_s)
+        timer = asyncio.timeout(timeout_s)
         try:
-            state = await graph.ainvoke(payload, config)
+            async with timer:
+                state = await graph.ainvoke(payload, config)
+        except TimeoutError as exc:
+            span.set_status(Status(StatusCode.ERROR))
+            error_code = "run_timeout" if timer.expired() else error_code_for(exc)
+            await _finish_failed(runs, run_id, error_code)
+            return RunResult(run_id, "failed", 0, [], error_code)
         except asyncio.CancelledError:
+            # Cancelled from outside: `asyncio.timeout` turns its own cancel into TimeoutError.
             span.set_status(Status(StatusCode.ERROR))
             await _finish_failed(runs, run_id, "CancelledError")
             raise
         except Exception as exc:
-            # The class name only: exception text can carry task or event text.
             span.set_status(Status(StatusCode.ERROR))
-            error_code = type(exc).__name__
+            error_code = error_code_for(exc)
             await _finish_failed(runs, run_id, error_code)
             return RunResult(run_id, "failed", 0, [], error_code)
+        finally:
+            RUN_DEADLINE.reset(deadline_token)
         problems = list(state.get("problems") or [])
         set_attrs(span, problems_count=len(problems))
         if state.get("outcome") == "persist":

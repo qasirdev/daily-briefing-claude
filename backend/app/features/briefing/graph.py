@@ -4,15 +4,18 @@ State holds JSON-safe plain data only: never the deps, clients, tokens or secret
 (standing rule 12). Spans and step records carry ids, counts and codes (standing rule 2).
 """
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
+from decimal import Decimal
 from typing import Any, Literal, Protocol, TypedDict
 from zoneinfo import ZoneInfo
 
 from langgraph.graph import END, START, StateGraph
+from opentelemetry import trace
 from opentelemetry.trace import INVALID_SPAN, Span, Tracer
 
 from backend.app.features.briefing.prompt import build_messages, build_repair_messages
@@ -27,11 +30,21 @@ from backend.app.features.briefing.store import BriefingStore
 from backend.app.features.briefing.validate import parse_reply, validate_briefing
 from backend.app.features.calendar.source import CalendarEvent, CalendarSource
 from backend.app.features.llm.client import LlmClient, LlmReply, LlmUsage
-from backend.app.features.runs.tracing import StepRecorder, set_attrs, traced_step
+from backend.app.features.runs.limits import (
+    LimitRecorder,
+    MemoryLimitRecorder,
+    ReserveResult,
+    RunLimits,
+    limited_call,
+)
+from backend.app.features.runs.repo import RunState
+from backend.app.features.runs.tracing import StepRecorder, StepResult, set_attrs, traced_step
 from backend.app.features.screening.screen import LIMITS, screen_text
 from backend.app.features.tasks.schemas import TaskOut
 
 MAX_ATTEMPTS = 3  # 1 generate + 2 repairs
+
+LlmRole = Literal["briefing", "classifier", "judge"]
 
 
 class BriefingState(TypedDict, total=False):
@@ -52,7 +65,13 @@ class RunRecorder(StepRecorder, Protocol):
 
     async def create_run(self, run_date: date, prompt_version: str) -> uuid.UUID: ...
 
-    async def add_usage(self, run_id: uuid.UUID, usage: LlmUsage, model: str) -> None: ...
+    async def reserve_llm_call(
+        self, run_id: uuid.UUID, max_calls: int, max_cost: Decimal
+    ) -> ReserveResult: ...
+
+    async def add_usage(self, run_id: uuid.UUID, usage: LlmUsage, model: str) -> Decimal: ...
+
+    async def run_state(self, run_id: uuid.UUID) -> RunState | None: ...
 
     async def finish_run(
         self,
@@ -75,6 +94,7 @@ class GraphDeps:
     store: BriefingStore
     runs: RunRecorder | None
     tracer: Tracer | None = None
+    limits: RunLimits = field(default_factory=RunLimits)
 
 
 def task_input(task: TaskOut) -> TaskInput:
@@ -143,27 +163,73 @@ def _screen_inputs(state: BriefingState) -> BriefingInputs:
 
 
 def build_graph(deps: GraphDeps) -> StateGraph[BriefingState]:
+    # Without a run store the limits still hold, counted in memory for this graph.
+    limit_recorder: LimitRecorder = deps.runs if deps.runs is not None else MemoryLimitRecorder()
+
     @asynccontextmanager
-    async def step(state: BriefingState, name: str) -> AsyncIterator[Span]:
+    async def step(
+        state: BriefingState, name: str, result: StepResult | None = None
+    ) -> AsyncIterator[Span]:
         if deps.runs is None:
             yield INVALID_SPAN
             return
         async with traced_step(
-            deps.runs, uuid.UUID(state["run_id"]), name, tracer=deps.tracer
+            deps.runs, uuid.UUID(state["run_id"]), name, tracer=deps.tracer, result=result
         ) as span:
             yield span
 
-    async def record_usage(state: BriefingState, span: Span, reply: LlmReply) -> None:
+    async def call_llm(
+        state: BriefingState,
+        role: LlmRole,
+        client: LlmClient,
+        system: str,
+        user: str,
+        schema: dict[str, Any] | None,
+        result: StepResult,
+    ) -> LlmReply:
+        """Every model call: one reservation against the run's limits, usage recorded.
+
+        The step detail gets `call`, `attempts` and `fallback` (codes and counts only).
+        """
+        started = False
+        answered: LlmReply | None = None
+
+        async def call() -> LlmReply:
+            nonlocal started, answered
+            started = True
+            answered = await client.complete(system=system, user=user, json_schema=schema)
+            return answered
+
+        span = trace.get_current_span()
+        try:
+            reply = await limited_call(
+                limit_recorder, uuid.UUID(state["run_id"]), deps.limits, call
+            )
+        except (Exception, asyncio.CancelledError) as exc:
+            # A refused reservation made no attempt; a reply over the cost cap knows its
+            # attempts; otherwise the error may say how many were made.
+            if answered is not None:
+                attempts, fallback = answered.attempts, "local" if answered.fallback else "none"
+            else:
+                attempts = int(getattr(exc, "attempts", 1)) if started else 0
+                fallback = "none"
+            result.detail.update(call=role, attempts=attempts, fallback=fallback)
+            set_attrs(span, llm_role=role, llm_attempts=attempts)
+            raise
+        result.detail.update(
+            call=role, attempts=reply.attempts, fallback="local" if reply.fallback else "none"
+        )
         usage = reply.usage
         set_attrs(
             span,
+            llm_role=role,
+            llm_attempts=reply.attempts,
             llm_model=reply.model,
             llm_input_tokens=usage.input_tokens,
             llm_output_tokens=usage.output_tokens,
             llm_cost_usd=usage.cost_usd,
         )
-        if deps.runs is not None:
-            await deps.runs.add_usage(uuid.UUID(state["run_id"]), usage, reply.model)
+        return reply
 
     async def load_inputs(state: BriefingState) -> BriefingState:
         async with step(state, "load_inputs") as span:
@@ -186,12 +252,12 @@ def build_graph(deps: GraphDeps) -> StateGraph[BriefingState]:
             return {"inputs": inputs.model_dump(mode="json")}
 
     async def generate(state: BriefingState) -> BriefingState:
-        async with step(state, "generate") as span:
+        result = StepResult()
+        async with step(state, "generate", result):
             system, user = build_messages(BriefingInputs.model_validate(state["inputs"]))
-            reply = await deps.llm.complete(
-                system=system, user=user, json_schema=BRIEFING_JSON_SCHEMA
+            reply = await call_llm(
+                state, "briefing", deps.llm, system, user, BRIEFING_JSON_SCHEMA, result
             )
-            await record_usage(state, span, reply)
             return {"reply": reply.text, "attempts": 1}
 
     async def validate(state: BriefingState) -> BriefingState:
@@ -209,16 +275,16 @@ def build_graph(deps: GraphDeps) -> StateGraph[BriefingState]:
             return result
 
     async def repair(state: BriefingState) -> BriefingState:
-        async with step(state, "repair") as span:
+        result = StepResult()
+        async with step(state, "repair", result):
             system, user = build_repair_messages(
                 BriefingInputs.model_validate(state["inputs"]),
                 state["reply"],
                 state["problems"],
             )
-            reply = await deps.llm.complete(
-                system=system, user=user, json_schema=BRIEFING_JSON_SCHEMA
+            reply = await call_llm(
+                state, "briefing", deps.llm, system, user, BRIEFING_JSON_SCHEMA, result
             )
-            await record_usage(state, span, reply)
             return {"reply": reply.text, "attempts": state["attempts"] + 1}
 
     async def persist(state: BriefingState) -> BriefingState:

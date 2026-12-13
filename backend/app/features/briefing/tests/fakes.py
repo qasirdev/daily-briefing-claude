@@ -3,6 +3,7 @@
 import json
 import uuid
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -14,6 +15,8 @@ from backend.app.features.briefing.store import MemoryBriefingStore
 from backend.app.features.calendar.fixture import FixtureCalendarSource
 from backend.app.features.calendar.source import CalendarEvent, CalendarSource
 from backend.app.features.llm.client import LlmClient, LlmUsage
+from backend.app.features.runs.limits import ReserveResult, RunLimits
+from backend.app.features.runs.repo import RunState
 
 RUN_DATE = date(2026, 12, 14)  # GMT in December: London == UTC
 TZ = "Europe/London"
@@ -81,8 +84,11 @@ class FakeRuns:
     def __init__(self, run_dates: dict[uuid.UUID, date] | None = None) -> None:
         self.run_dates: dict[uuid.UUID, date] = dict(run_dates or {})
         self.finished: dict[uuid.UUID, tuple[str, str | None, str | None]] = {}
+        self.finish_calls: list[tuple[str, str | None, str | None]] = []
         self.steps: list[tuple[uuid.UUID, str, str, dict[str, int | str | float]]] = []
         self.usage: list[tuple[uuid.UUID, LlmUsage, str]] = []
+        self.llm_calls: dict[uuid.UUID, int] = {}
+        self.cost: dict[uuid.UUID, Decimal] = {}
 
     def _require(self, run_id: uuid.UUID) -> None:
         if run_id not in self.run_dates:
@@ -108,9 +114,29 @@ class FakeRuns:
         self._require(run_id)
         self.steps.append((run_id, name, status, detail))
 
-    async def add_usage(self, run_id: uuid.UUID, usage: LlmUsage, model: str) -> None:
+    async def reserve_llm_call(
+        self, run_id: uuid.UUID, max_calls: int, max_cost: Decimal
+    ) -> ReserveResult:
+        self._require(run_id)
+        calls = self.llm_calls.get(run_id, 0)
+        if calls >= max_calls:
+            return "budget_calls"
+        if self.cost.get(run_id, Decimal("0")) >= max_cost:
+            return "budget_cost"
+        self.llm_calls[run_id] = calls + 1
+        return "ok"
+
+    async def add_usage(self, run_id: uuid.UUID, usage: LlmUsage, model: str) -> Decimal:
         self._require(run_id)
         self.usage.append((run_id, usage, model))
+        self.cost[run_id] = self.cost.get(run_id, Decimal("0")) + usage.cost_usd
+        return self.cost[run_id]
+
+    async def run_state(self, run_id: uuid.UUID) -> RunState | None:
+        if run_id not in self.run_dates:
+            return None
+        status, _, error_code = self.finished.get(run_id, ("in_progress", None, None))
+        return RunState(status, error_code)
 
     async def finish_run(
         self,
@@ -121,6 +147,7 @@ class FakeRuns:
     ) -> None:
         self._require(run_id)
         self.finished[run_id] = (status, verdict, error_code)
+        self.finish_calls.append((status, verdict, error_code))
 
     async def run_ids_before(self, cutoff: date) -> list[uuid.UUID]:
         return [run_id for run_id, day in self.run_dates.items() if day < cutoff]
@@ -147,6 +174,7 @@ def make_deps(
     load_tasks: TaskLoader | None = None,
     source: CalendarSource | None = None,
     tracer: Tracer | None = None,
+    limits: RunLimits | None = None,
 ) -> GraphDeps:
     return GraphDeps(
         load_tasks=load_tasks or TaskLoader(),
@@ -155,6 +183,7 @@ def make_deps(
         store=store or MemoryBriefingStore(),
         runs=runs,
         tracer=tracer,
+        limits=limits or RunLimits(),
     )
 
 

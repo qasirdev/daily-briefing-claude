@@ -7,9 +7,13 @@ Every briefing run is recorded (steps, models, tokens, cost, verdict; standing r
 - `RunStore` wraps a sessionmaker; each method uses one short session and commits.
 - `add_usage` adds tokens and cost atomically in SQL so concurrent calls never lose an update; `models` is a comma-separated list in first-seen order without duplicates.
 - `get_run` returns a frozen `RunView` with `steps` ordered by `started_at`, then id.
-- `traced_step(recorder, run_id, name, *, tracer=None)` opens span `briefing.<name>` with `run.id` and `step.name`, records the step (`ok`/`error`) on exit, and on exception records `error` with detail `{"error": <exception class name>}`, sets span status ERROR and re-raises.
-- `ALLOWED_ATTRIBUTE_KEYS` = `run.id`, `step.name`, `llm.model`, `llm.input_tokens`, `llm.output_tokens`, `llm.cost_usd`, `items.count`, `problems.count`, `flags.count`. `set_attrs` drops other keys; underscores map to dots (`llm_model` -> `llm.model`); values must be str/int/float/bool (Decimal becomes float). Keyword names are mapped through an explicit table built from the allow-list.
-- `get_run` reads the run and its steps in one transaction (single snapshot).
+- `traced_step(recorder, run_id, name, *, tracer=None)` opens span `briefing.<name>` with `run.id` and `step.name`, records the step on exit (see step statuses below), sets span status ERROR on an exception and re-raises.
+- `ALLOWED_ATTRIBUTE_KEYS` = `run.id`, `step.name`, `llm.model`, `llm.input_tokens`, `llm.output_tokens`, `llm.cost_usd`, `items.count`, `problems.count`, `flags.count` (and the Phase 2 keys below). `set_attrs` drops other keys; underscores map to dots (`llm_model` -> `llm.model`); values must be str/int/float/bool (Decimal becomes float). Keyword names are mapped through an explicit table built from the allow-list.
+- `get_run` reads the run and its steps in one transaction (single snapshot). `RunView` carries `llm_calls` and `degraded`.
+- Step statuses: `ok`, `error`, `timeout`, `unknown` (`StepStatus`). `traced_step(..., result: StepResult | None = None)` records `result.status` and `result.detail` on a normal exit. On an exception it records `{**result.detail, "error": <code>}` with status `timeout` and code `run_timeout` when the exception is `CancelledError`/`TimeoutError` and the run deadline (`RUN_DEADLINE`, a `time.monotonic()` value) has passed; `timeout` and the class name when the exception has `timeout is True`; else `error` and the class name.
+- `ALLOWED_ATTRIBUTE_KEYS` also holds `llm.role`, `llm.calls`, `llm.attempts`, `guard.outcome`, `drops.count`, `degraded.count`, `proposals.count`.
+- Per-run limits (`limits.py`): `RunLimits(max_llm_calls=10, max_cost_usd=0.05, timeout_s=300)`, built from settings by `RunLimits.from_settings`. `limited_call(recorder, run_id, limits, call)` reserves a call first (refused → `BudgetExceededError("budget_calls"|"budget_cost")` and `call` is never awaited), awaits it, records usage, and raises `BudgetExceededError("budget_cost")` when the cumulative cost is over the cap. A call that raises keeps its reservation. One reservation covers the client's own retries and local fallback. `TERMINAL_ERROR_CODES = {"budget_calls", "budget_cost"}`: such runs are never resumed. `MemoryLimitRecorder` keeps the counters in memory for graphs without a run store.
+- `RunStore.reserve_llm_call(run_id, max_calls, max_cost)` is one conditional `UPDATE … RETURNING` (`llm_calls < max_calls AND cost_usd < max_cost`); with no row updated a SELECT picks the code (calls first; unknown run → `LookupError`). `add_usage` returns the cumulative `cost_usd`. `run_state(run_id)` returns `RunState(status, error_code)` or `None`. Counters are cumulative across resumes.
 
 ## Acceptance checks
 1. `test_span_and_step_recorded`: a span `briefing.<name>` with `run.id` and `step.name` exists and an `ok` step is recorded.
@@ -28,6 +32,20 @@ Every briefing run is recorded (steps, models, tokens, cost, verdict; standing r
 14. `test_run_ids_before` (db): `run_ids_before(cutoff)` returns every run with `run_date < cutoff`, including one 30 days older, and no others.
 15. `test_run_exists` (db): `run_exists(id)` is `True` for a created run and `False` for an unknown id.
 16. `test_has_succeeded_run` (db): `has_succeeded_run(day)` is `True` when any run for the date succeeded, even if a later run failed, and `False` otherwise.
+17. `test_run_limits_from_settings`: `RunLimits.from_settings` copies the three settings; the defaults are 10, `0.05`, 300; `TERMINAL_ERROR_CODES` is `budget_calls`, `budget_cost`.
+18. `test_limited_call_refuses_when_calls_spent`: a `budget_calls` refusal raises `BudgetExceededError` with that code (message = code); the call is never awaited.
+19. `test_limited_call_fails_when_cost_crosses_cap`: a cumulative cost of `Decimal("0.051")` raises `budget_cost` after the call, with the usage recorded.
+20. `test_limited_call_at_cap_returns_reply`: a cumulative cost equal to the cap returns the reply.
+21. `test_failed_call_counts_toward_budget`: a call raising `LlmError` keeps its one reservation and the error is re-raised.
+22. `test_memory_recorder_enforces_calls_and_cost`: `MemoryLimitRecorder` refuses the third call of two with `budget_calls`, and refuses with `budget_cost` once the cost reaches the cap.
+23. `test_reserve_llm_call_counts_and_caps` (db): 10 × `ok`, the 11th `budget_calls`, `llm_calls == 10`; an unknown run raises `LookupError`.
+24. `test_reserve_refuses_when_cost_spent` (db): with cost 0.05 spent → `budget_cost`, no call counted.
+25. `test_add_usage_returns_cumulative_cost` (db): 0.001 then 0.002 → `Decimal("0.003")`.
+26. `test_run_state` (db): `RunState("in_progress", None)`, then `("failed", "run_timeout")` after finishing; `None` for an unknown id.
+27. `test_step_timeout_when_run_deadline_passed`: past the deadline, `CancelledError` → `timeout`, `{"error": "run_timeout"}`, re-raised.
+28. `test_cancel_before_deadline_is_error`: a cancel before the deadline is still `error`/`CancelledError`.
+29. `test_llm_timeout_recorded_as_timeout`: `LlmError(timeout=True)` → `timeout`, the result detail plus `error: LlmError`.
+30. `test_step_result_status_and_detail_recorded`: a body setting `status = "error"` and `detail = {"outcome": "unavailable"}` without raising records exactly that.
 
 ## Out of scope
 - Exporters and collector configuration; run listing endpoints.

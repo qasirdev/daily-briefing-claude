@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.features.llm.client import LlmUsage
-from backend.app.features.runs.repo import RunStore
+from backend.app.features.runs.repo import RunState, RunStore
 
 pytestmark = pytest.mark.db
 
@@ -131,3 +131,50 @@ async def test_has_succeeded_run(db_sessionmaker: async_sessionmaker[AsyncSessio
     await store.finish_run(later, "failed", None, "llm_error")
     assert await store.has_succeeded_run(day) is True
     assert await store.has_succeeded_run(date(2026, 12, 15)) is False
+
+
+async def test_reserve_llm_call_counts_and_caps(
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    store = RunStore(db_sessionmaker)
+    run_id = await store.create_run(date(2026, 12, 14), "v1")
+    cap = Decimal("0.05")
+    for _ in range(10):
+        assert await store.reserve_llm_call(run_id, 10, cap) == "ok"
+    assert await store.reserve_llm_call(run_id, 10, cap) == "budget_calls"
+    view = await store.get_run(run_id)
+    assert view is not None
+    assert view.llm_calls == 10
+    assert view.degraded is False
+    with pytest.raises(LookupError):
+        await store.reserve_llm_call(uuid.uuid4(), 10, cap)
+
+
+async def test_reserve_refuses_when_cost_spent(
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    store = RunStore(db_sessionmaker)
+    run_id = await store.create_run(date(2026, 12, 14), "v1")
+    await store.add_usage(run_id, LlmUsage(1, 1, Decimal("0.05")), "a")
+    assert await store.reserve_llm_call(run_id, 10, Decimal("0.05")) == "budget_cost"
+    view = await store.get_run(run_id)
+    assert view is not None
+    assert view.llm_calls == 0
+
+
+async def test_add_usage_returns_cumulative_cost(
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    store = RunStore(db_sessionmaker)
+    run_id = await store.create_run(date(2026, 12, 14), "v1")
+    assert await store.add_usage(run_id, LlmUsage(1, 1, Decimal("0.001")), "a") == Decimal("0.001")
+    assert await store.add_usage(run_id, LlmUsage(1, 1, Decimal("0.002")), "a") == Decimal("0.003")
+
+
+async def test_run_state(db_sessionmaker: async_sessionmaker[AsyncSession]) -> None:
+    store = RunStore(db_sessionmaker)
+    run_id = await store.create_run(date(2026, 12, 14), "v1")
+    assert await store.run_state(run_id) == RunState("in_progress", None)
+    await store.finish_run(run_id, "failed", None, "run_timeout")
+    assert await store.run_state(run_id) == RunState("failed", "run_timeout")
+    assert await store.run_state(uuid.uuid4()) is None

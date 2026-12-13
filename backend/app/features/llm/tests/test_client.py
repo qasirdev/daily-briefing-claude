@@ -50,6 +50,7 @@ def _client(
     *,
     local: LocalModel | None = None,
     max_retries: int = 0,
+    max_output_tokens: int | None = None,
 ) -> OpenRouterClient:
     return OpenRouterClient(
         SecretStr("sk-or-test"),
@@ -59,6 +60,8 @@ def _client(
         5.0,
         local=local,
         max_retries=max_retries,
+        max_output_tokens=max_output_tokens,
+        backoff_s=(0.0, 0.0),
         http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
     )
 
@@ -187,6 +190,65 @@ async def test_retries_then_succeeds_on_503() -> None:
     responses = [httpx2.Response(503, headers={"retry-after-ms": "1"}), _ok()]
     client = _client(lambda request: responses.pop(0), max_retries=1)
     assert (await client.complete(system="s", user="u")).text == "hello"
+
+
+async def test_max_tokens_sent() -> None:
+    bodies: list[dict[str, Any]] = []
+    await _client(_recording(bodies), max_output_tokens=1500).complete(system="s", user="u")
+    assert bodies[0]["max_tokens"] == 1500
+
+
+def test_client_from_settings_passes_max_output_tokens() -> None:
+    settings = Settings(_env_file=None, openrouter_api_key=SecretStr("k"))  # type: ignore[call-arg]
+    assert client_from_settings(settings).max_output_tokens == 1500
+
+
+async def test_timeout_error_marks_llm_error_timeout() -> None:
+    calls: list[int] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        calls.append(1)
+        raise httpx2.ReadTimeout("timed out", request=request)
+
+    with pytest.raises(LlmError) as info:
+        await _client(handler, max_retries=2).complete(system="s", user="secret meeting")
+    assert info.value.timeout is True
+    assert info.value.attempts == 3
+    assert len(calls) == 3
+    assert "secret meeting" not in str(info.value)
+
+
+async def test_reply_reports_attempts_and_fallback() -> None:
+    responses = [httpx2.Response(503), httpx2.Response(503), _ok()]
+    reply = await _client(lambda request: responses.pop(0), max_retries=2).complete(
+        system="s", user="u"
+    )
+    assert reply.attempts == 3
+    assert reply.fallback is False
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.host == "openrouter.test":
+            return httpx2.Response(503)
+        return _ok("llama-3-8b", None)
+
+    local = LocalModel("http://local.test/v1", "local/llama-3-8b")
+    reply = await _client(handler, local=local, max_retries=2).complete(system="s", user="u")
+    assert reply.fallback is True
+    assert reply.attempts == 4
+
+
+async def test_non_retryable_error_not_retried() -> None:
+    calls: list[int] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        calls.append(1)
+        return httpx2.Response(401, json={"error": "x"})
+
+    with pytest.raises(LlmError) as info:
+        await _client(handler, max_retries=2).complete(system="s", user="u")
+    assert len(calls) == 1
+    assert info.value.attempts == 1
+    assert info.value.timeout is False
 
 
 def test_client_from_settings_requires_key() -> None:

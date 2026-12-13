@@ -44,14 +44,22 @@ def run_view(run_id: uuid.UUID, status: str = "succeeded", cost: str = "0.012345
         cost_usd=Decimal(cost),
         verdict=None,
         error_code=None,
+        llm_calls=1,
+        degraded=False,
         steps=[],
     )
 
 
 class FakeRuns:
-    def __init__(self, existing_status: str | None, succeeded: bool = False) -> None:
+    def __init__(
+        self,
+        existing_status: str | None,
+        succeeded: bool = False,
+        existing_error: str | None = None,
+    ) -> None:
         self.existing_status = existing_status
         self.succeeded = succeeded
+        self.existing_error = existing_error
 
     async def has_succeeded_run(self, run_date: date) -> bool:
         return self.succeeded
@@ -59,7 +67,9 @@ class FakeRuns:
     async def find_run_for_day(self, run_date: date) -> Any:
         if self.existing_status is None:
             return None
-        return SimpleNamespace(id=EXISTING_ID, status=self.existing_status)
+        return SimpleNamespace(
+            id=EXISTING_ID, status=self.existing_status, error_code=self.existing_error
+        )
 
     async def get_run(self, run_id: uuid.UUID) -> RunView | None:
         return run_view(run_id)
@@ -73,6 +83,7 @@ class Env:
         self.closed = False
         self.result = RunResult(RUN_ID, "succeeded", 3, [])
         self.existing_status: str | None = None
+        self.existing_error: str | None = None
         self.succeeded = False
         self.deps_built = 0
 
@@ -83,7 +94,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> Env:
 
     @asynccontextmanager
     async def open_runs(settings: Settings) -> AsyncIterator[cli.RunLookup]:
-        yield FakeRuns(state.existing_status, state.succeeded)
+        yield FakeRuns(state.existing_status, state.succeeded, state.existing_error)
 
     @asynccontextmanager
     async def build_deps(settings: Settings) -> AsyncIterator[cli.CliContext]:
@@ -133,6 +144,20 @@ def test_in_progress_run_is_resumed(env: Env) -> None:
     env.existing_status = "in_progress"
     assert cli.main(["run", "--date", "2026-12-14"]) == 0
     assert [c["resume_run_id"] for c in env.calls] == [EXISTING_ID]
+
+
+def test_run_timeout_run_is_auto_resumed(env: Env) -> None:
+    env.existing_status = "failed"
+    env.existing_error = "run_timeout"
+    assert cli.main(["run", "--date", "2026-12-14"]) == 0
+    assert [c["resume_run_id"] for c in env.calls] == [EXISTING_ID]
+
+
+def test_budget_failed_run_is_not_resumed(env: Env) -> None:
+    env.existing_status = "failed"
+    env.existing_error = "budget_calls"
+    assert cli.main(["run", "--date", "2026-12-14"]) == 0
+    assert [c["resume_run_id"] for c in env.calls] == [None]
 
 
 def test_force_starts_new_run(env: Env) -> None:

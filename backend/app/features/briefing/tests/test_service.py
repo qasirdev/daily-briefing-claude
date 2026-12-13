@@ -5,6 +5,7 @@ import logging
 import os
 import uuid
 from datetime import timedelta
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -32,8 +33,9 @@ from backend.app.features.briefing.tests.fakes import (
     make_deps,
 )
 from backend.app.features.config.settings import Settings
-from backend.app.features.llm.client import LlmError, LlmReply
+from backend.app.features.llm.client import LlmError, LlmReply, LlmUsage
 from backend.app.features.llm.fake import FakeLlm
+from backend.app.features.runs.limits import RunLimits
 from backend.app.features.runs.repo import RunStore
 
 # RunStore must satisfy the graph's recorder protocol (checked by mypy).
@@ -257,6 +259,115 @@ async def test_run_span_has_no_exception_text() -> None:
             assert "SECRET-MARKER" not in repr(dict(event.attributes or {}))
     run_span = next(s for s in spans if s.name == "briefing.run")
     assert run_span.status.description is None
+
+
+async def test_call_budget_stops_run() -> None:
+    runs = FakeRuns()
+    store = MemoryBriefingStore()
+    llm = FakeLlm(["nope", "nope", GOOD_REPLY])
+    deps = make_deps(llm, runs=runs, store=store, limits=RunLimits(max_llm_calls=2))
+    result = await run_briefing(deps, InMemorySaver(), run_date=RUN_DATE, tz=TZ)
+    assert (result.status, result.error_code) == ("failed", "budget_calls")
+    assert len(llm.calls) == 2
+    assert runs.llm_calls[result.run_id] == 2
+    assert runs.finished[result.run_id] == ("failed", None, "budget_calls")
+    assert store.saved == {}
+    refused = [detail for _, name, status, detail in runs.steps if name == "repair"][-1]
+    assert refused == {
+        "call": "briefing",
+        "attempts": 0,
+        "fallback": "none",
+        "error": "BudgetExceededError",
+    }
+
+
+async def test_cost_budget_stops_run() -> None:
+    runs = FakeRuns()
+    store = MemoryBriefingStore()
+    second = LlmReply(GOOD_REPLY, "fake/model", LlmUsage(0, 0, Decimal("0.03")), attempts=2)
+    llm = FakeLlm(["nope", second], cost=Decimal("0.03"))
+    deps = make_deps(llm, runs=runs, store=store)
+    result = await run_briefing(deps, InMemorySaver(), run_date=RUN_DATE, tz=TZ)
+    assert (result.status, result.error_code) == ("failed", "budget_cost")
+    assert runs.cost[result.run_id] == Decimal("0.06")
+    assert store.saved == {}
+    repair = [(status, detail) for _, name, status, detail in runs.steps if name == "repair"]
+    assert repair == [
+        (
+            "error",
+            {"call": "briefing", "attempts": 2, "fallback": "none", "error": "BudgetExceededError"},
+        )
+    ]
+
+
+async def test_budget_failure_not_resumed() -> None:
+    saver = InMemorySaver()
+    runs = FakeRuns()
+    loader = TaskLoader()
+    deps = make_deps(
+        FakeLlm(["nope", "nope"]), runs=runs, load_tasks=loader, limits=RunLimits(max_llm_calls=2)
+    )
+    first = await run_briefing(deps, saver, run_date=RUN_DATE, tz=TZ)
+    assert first.error_code == "budget_calls"
+    llm = FakeLlm([GOOD_REPLY])
+    resumed = await run_briefing(
+        make_deps(llm, runs=runs, load_tasks=loader), saver, resume_run_id=first.run_id
+    )
+    assert (resumed.status, resumed.error_code) == ("failed", "budget_calls")
+    assert (resumed.items, resumed.problems) == (0, [])
+    assert llm.calls == []
+    assert loader.calls == 1
+    assert runs.finish_calls == [("failed", None, "budget_calls")]
+
+
+class SlowLlm:
+    """Answers after `delay_s`, so a short run timeout fires while the call is pending."""
+
+    def __init__(self, delay_s: float) -> None:
+        self.delay_s = delay_s
+        self.calls = 0
+
+    async def complete(
+        self, *, system: str, user: str, json_schema: dict[str, Any] | None = None
+    ) -> LlmReply:
+        self.calls += 1
+        await asyncio.sleep(self.delay_s)
+        return LlmReply(GOOD_REPLY, "fake/model", LlmUsage(0, 0, Decimal("0.001")))
+
+
+async def _timed_out_run(runs: FakeRuns, saver: InMemorySaver) -> uuid.UUID:
+    deps = make_deps(SlowLlm(1.0), runs=runs, limits=RunLimits(timeout_s=0.05))
+    result = await run_briefing(deps, saver, run_date=RUN_DATE, tz=TZ)
+    assert (result.status, result.error_code) == ("failed", "run_timeout")
+    return result.run_id
+
+
+async def test_run_timeout_cancels_and_is_resumable() -> None:
+    saver = InMemorySaver()
+    runs = FakeRuns()
+    run_id = await _timed_out_run(runs, saver)
+    generate = [(status, detail) for _, name, status, detail in runs.steps if name == "generate"]
+    assert generate == [
+        ("timeout", {"call": "briefing", "attempts": 1, "fallback": "none", "error": "run_timeout"})
+    ]
+    resumed = await run_briefing(make_deps(SlowLlm(0.0), runs=runs), saver, resume_run_id=run_id)
+    assert resumed.status == "succeeded"
+    assert runs.finished[run_id] == ("succeeded", "allow", None)
+
+
+async def test_run_timeout_finishes_run_once() -> None:
+    runs = FakeRuns()
+    await _timed_out_run(runs, InMemorySaver())
+    assert runs.finish_calls == [("failed", None, "run_timeout")]
+
+
+async def test_run_timeout_resume_carries_counters() -> None:
+    saver = InMemorySaver()
+    runs = FakeRuns()
+    run_id = await _timed_out_run(runs, saver)
+    assert runs.llm_calls[run_id] == 1
+    await run_briefing(make_deps(SlowLlm(0.0), runs=runs), saver, resume_run_id=run_id)
+    assert runs.llm_calls[run_id] == 2
 
 
 @pytest.mark.db
