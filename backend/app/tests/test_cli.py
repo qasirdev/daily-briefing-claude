@@ -205,6 +205,90 @@ def test_run_prints_ids_counts_cost_and_next_run(
     assert env.closed
 
 
+def test_escalated_run_prints_held_for_review_and_exits_0(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.result = RunResult(RUN_ID, "succeeded", 3, [], verdict="escalate")
+    assert cli.main(["run", "--date", "2026-12-14"]) == 0
+    assert "held for review" in capsys.readouterr().out
+
+
+def test_allowed_run_does_not_print_held_for_review(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.result = RunResult(RUN_ID, "succeeded", 3, [], verdict="allow")
+    assert cli.main(["run", "--date", "2026-12-14"]) == 0
+    assert "held for review" not in capsys.readouterr().out
+
+
+def _refusal(
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    *,
+    classifier: str,
+    judge: str,
+) -> str:
+    settings = make_settings()
+    settings.llm_classifier_model = classifier
+    settings.llm_judge_model = judge
+    monkeypatch.setattr(cli, "load_settings", lambda **_: settings)
+    assert cli.main(["run", "--date", "2026-12-14"]) == 1
+    assert env.deps_built == 0 and env.calls == []
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    return captured.err.strip()
+
+
+def test_run_refused_when_classifier_in_chain(
+    env: Env, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    err = _refusal(env, monkeypatch, capsys, classifier="openai/gpt-4o-mini:free", judge="a/judge")
+    assert err == "run refused: LLM_CLASSIFIER_MODEL must not be in the briefing model chain"
+
+
+def test_run_refused_when_judge_in_chain(
+    env: Env, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    err = _refusal(env, monkeypatch, capsys, classifier="a/classifier", judge="openai/gpt-oss-120b")
+    assert err == "run refused: LLM_JUDGE_MODEL must not be in the briefing model chain"
+
+
+def test_run_refused_when_classifier_equals_judge(
+    env: Env, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    err = _refusal(env, monkeypatch, capsys, classifier="a/model:free", judge="a/model")
+    assert err == "run refused: LLM_CLASSIFIER_MODEL must differ from LLM_JUDGE_MODEL"
+
+
+async def test_build_deps_builds_classifier_and_judge_clients(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pydantic import SecretStr
+
+    @asynccontextmanager
+    async def checkpointer(settings: Settings) -> AsyncIterator[Any]:
+        yield SimpleNamespace()
+
+    built: list[tuple[list[str] | None, bool]] = []
+
+    def fake_client(
+        settings: Settings, *, models: list[str] | None = None, local_fallback: bool = True
+    ) -> Any:
+        built.append((models, local_fallback))
+        return SimpleNamespace(models=models)
+
+    monkeypatch.setattr(cli, "postgres_checkpointer", checkpointer)
+    monkeypatch.setattr(cli, "client_from_settings", fake_client)
+    settings = make_settings()
+    settings.openrouter_api_key = SecretStr("sk-or-test")
+    async with cli.build_deps(settings) as ctx:
+        assert ctx.graph_deps.classifier is not None and ctx.graph_deps.judge is not None
+    assert (None, True) in built
+    assert ([settings.llm_classifier_model], False) in built
+    assert ([settings.llm_judge_model], False) in built
+
+
 def test_failed_run_exits_1(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
     env.result = RunResult(RUN_ID, "failed", 0, ["wrong_date"], "validation_failed")
     assert cli.main(["run", "--date", "2026-12-14"]) == 1

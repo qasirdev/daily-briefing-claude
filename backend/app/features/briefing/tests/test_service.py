@@ -32,6 +32,8 @@ from backend.app.features.briefing.tests.fakes import (
     FailingFinishRuns,
     FakeRuns,
     TaskLoader,
+    classifier_reply,
+    judge_reply,
     make_deps,
 )
 from backend.app.features.calendar.source import CalendarAuthError, CalendarError
@@ -71,6 +73,41 @@ async def test_success_records_verdict_allow() -> None:
     assert store.saved[RUN_DATE][0] == result.run_id
 
 
+async def test_escalated_run_succeeds_with_verdict_escalate() -> None:
+    runs = FakeRuns()
+    store = MemoryBriefingStore()
+    deps = make_deps(
+        FakeLlm([GOOD_REPLY]),
+        runs=runs,
+        store=store,
+        classifier=FakeLlm([classifier_reply("ok", "unsure")]),
+        judge=FakeLlm([judge_reply({"item:1": "unsure"})]),
+    )
+    result = await run_briefing(deps, InMemorySaver(), run_date=RUN_DATE, tz=TZ)
+    assert (result.status, result.verdict, result.items) == ("succeeded", "escalate", 2)
+    assert runs.finished[result.run_id] == ("succeeded", "escalate", None)
+    assert store.saved[RUN_DATE][2] == "needs_review"
+
+
+async def test_blocked_run_records_code() -> None:
+    runs = FakeRuns()
+    store = MemoryBriefingStore()
+    deps = make_deps(
+        FakeLlm([GOOD_REPLY]),
+        runs=runs,
+        store=store,
+        classifier=FakeLlm([classifier_reply("unsafe", "unsafe", category="harmful_advice")]),
+    )
+    result = await run_briefing(deps, InMemorySaver(), run_date=RUN_DATE, tz=TZ)
+    assert (result.status, result.verdict, result.error_code) == (
+        "failed",
+        "block",
+        "all_items_dropped",
+    )
+    assert runs.finished[result.run_id] == ("failed", "block", "all_items_dropped")
+    assert store.saved == {}
+
+
 async def test_validation_failure_records_block() -> None:
     runs = FakeRuns()
     deps = make_deps(FakeLlm([UNKNOWN_SOURCE_REPLY] * 3), runs=runs)
@@ -91,9 +128,15 @@ async def test_run_records_steps_and_usage() -> None:
         ("screen", "ok"),
         ("generate", "ok"),
         ("validate", "ok"),
+        ("guard", "ok"),
+        ("classify", "ok"),
+        ("decide", "ok"),
         ("persist", "ok"),
     ]
-    assert [(run_id, model) for run_id, _, model in runs.usage] == [(result.run_id, "fake/model")]
+    assert [(run_id, model) for run_id, _, model in runs.usage] == [
+        (result.run_id, "fake/model"),
+        (result.run_id, "fake/model"),
+    ]
 
 
 async def test_resume_after_failure_finishes_run() -> None:
@@ -379,7 +422,7 @@ async def test_run_timeout_resume_carries_counters() -> None:
     run_id = await _timed_out_run(runs, saver)
     assert runs.llm_calls[run_id] == 1
     await run_briefing(make_deps(SlowLlm(0.0), runs=runs), saver, resume_run_id=run_id)
-    assert runs.llm_calls[run_id] == 2
+    assert runs.llm_calls[run_id] == 3  # timed-out draft, resumed draft, classifier
 
 
 class WrappingLlm:

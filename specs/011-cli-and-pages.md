@@ -53,6 +53,12 @@ The scheduled `run` command that produces the day's briefing exactly once, the l
 29. `test_stopped_at_names_only_a_final_failed_step`: a run resumed after a `timeout` that then failed validation (final steps `ok`) shows no `Stopped at`; final `unknown` then `error` `generate` shows `Stopped at: generate`; a succeeded run shows none.
 30. `test_run_exits_1_when_database_unavailable`: an unreachable database prints `error: database_unavailable` to stderr (no traceback, host or password) and exits 1 without building the dependencies.
 31. `test_missing_fixture_is_not_reported_as_database_unavailable`: a missing calendar fixture still raises `FileNotFoundError`; only the driver-level `DB_CONNECTION_ERRORS` tuple (`OperationalError`/`InterfaceError`) maps to `database_unavailable`. That tuple can also catch a non-connection failure such as a deadlock or cancelled query (see the comment in `db/session.py`).
+32. `test_escalated_run_prints_held_for_review_and_exits_0`: a result with verdict `escalate` prints `held for review` and exits 0; an `allow` result prints no such line.
+33. `test_run_refused_when_classifier_in_chain`: a classifier model in the briefing chain (`:free`-insensitive) prints `run refused: LLM_CLASSIFIER_MODEL must not be in the briefing model chain` to stderr and exits 1; `build_deps` is never called.
+34. `test_run_refused_when_judge_in_chain`: the same for `LLM_JUDGE_MODEL`.
+35. `test_run_refused_when_classifier_equals_judge`: equal models (`:free`-insensitive) print `run refused: LLM_CLASSIFIER_MODEL must differ from LLM_JUDGE_MODEL`, exit 1, no `build_deps`.
+36. `test_build_deps_builds_classifier_and_judge_clients`: the classifier and judge clients are built from their own model with no local fallback.
+37. `test_held_briefing_not_shown_as_published` (db): today's `needs_review` briefing shows `Today's briefing is held for review.`, none of its items and no older published briefing.
 
 ## Out of scope
 - The eval command (Task 13), scheduling the job (launchd), HTTPS, multi-user.

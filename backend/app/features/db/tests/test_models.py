@@ -156,6 +156,66 @@ async def test_downgrade_to_0001_and_back(db_sessionmaker: Sessions) -> None:
         assert (run_after.llm_calls, run_after.degraded) == (0, False)
 
 
+@pytest.mark.db
+async def test_run_verdict_accepts_escalate(db_sessionmaker: Sessions) -> None:
+    async with db_sessionmaker() as session:
+        run = await _run(session)
+        run.verdict = "escalate"
+        await session.commit()
+        run.verdict = "repair"
+        with pytest.raises(IntegrityError, match="ck_runs_verdict"):
+            await session.commit()
+
+
+@pytest.mark.db
+async def test_briefing_status_check(db_sessionmaker: Sessions) -> None:
+    async with db_sessionmaker() as session:
+        run = await _run(session)
+        briefing = Briefing(run_id=run.id, briefing_date=date(2026, 12, 14))
+        session.add(briefing)
+        await session.commit()
+        assert (briefing.status, briefing.reviewed_at) == ("published", None)
+        for status in ("needs_review", "discarded"):
+            briefing.status = status
+            await session.commit()
+        briefing.status = "bogus"
+        with pytest.raises(IntegrityError, match="ck_briefings_status"):
+            await session.commit()
+
+
+@pytest.mark.db
+async def test_downgrade_removes_held_briefings(db_sessionmaker: Sessions) -> None:
+    async with db_sessionmaker() as session:
+        held_run, kept_run = await _run(session), await _run(session)
+        session.add(
+            Briefing(
+                run_id=held_run.id,
+                briefing_date=date(2026, 12, 14),
+                status="needs_review",
+                items=[BriefingItem(position=0, text="held", label="observed", priority=1)],
+            )
+        )
+        session.add(
+            Briefing(run_id=kept_run.id, briefing_date=date(2026, 12, 15), status="published")
+        )
+        held_run.verdict = "escalate"
+        await session.commit()
+        held_id, kept_id = held_run.id, kept_run.id
+    try:
+        _alembic("downgrade", "0002")
+        async with db_sessionmaker() as session:
+            ids = (await session.execute(sa.text("SELECT run_id FROM briefings"))).scalars().all()
+            assert list(ids) == [kept_id]
+            items = await session.scalar(sa.text("SELECT count(*) FROM briefing_items"))
+            assert items == 0
+            verdict = await session.scalar(
+                sa.text("SELECT verdict FROM runs WHERE id = :id"), {"id": held_id}
+            )
+            assert verdict == "block"
+    finally:
+        _alembic("upgrade", "head")
+
+
 def test_include_app_object_skips_foreign_tables() -> None:
     foreign = sa.Table("checkpoints", sa.MetaData(), sa.Column("thread_id", sa.Text))
     assert include_app_object(foreign, "checkpoints", "table", True, None) is False

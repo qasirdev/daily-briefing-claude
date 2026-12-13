@@ -49,7 +49,7 @@ class Run(Base):
     __tablename__ = "runs"
     __table_args__ = (
         CheckConstraint("status IN ('in_progress', 'succeeded', 'failed')", name="ck_runs_status"),
-        CheckConstraint("verdict IN ('allow', 'block')", name="ck_runs_verdict"),
+        CheckConstraint("verdict IN ('allow', 'escalate', 'block')", name="ck_runs_verdict"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -98,12 +98,19 @@ class Briefing(Base):
     __table_args__ = (
         UniqueConstraint("run_id", name="uq_briefings_run_id"),
         UniqueConstraint("briefing_date", name="uq_briefings_briefing_date"),
+        CheckConstraint(
+            "status IN ('published', 'needs_review', 'discarded')", name="ck_briefings_status"
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     run_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("runs.id"))
     briefing_date: Mapped[date] = mapped_column(Date)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    status: Mapped[str] = mapped_column(
+        String(20), default="published", server_default=sql_text("'published'")
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     items: Mapped[list["BriefingItem"]] = relationship(
         back_populates="briefing",

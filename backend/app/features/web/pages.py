@@ -47,6 +47,8 @@ async def briefing_page(
     today = datetime.now(ZoneInfo(request.app.state.briefing_tz)).date()
     view = await store.latest_for(today)
     older = False
+    if view is not None and view.status == "discarded":
+        view = None  # a discarded briefing is not shown; fall back to the latest published
     if view is None:
         view = await store.latest()
         older = view is not None
