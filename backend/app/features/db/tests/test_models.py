@@ -251,16 +251,16 @@ async def test_proposal_kind_status_position_checks(db_sessionmaker: Sessions) -
 @pytest.mark.db
 async def test_proposal_defaults_and_cascade(db_sessionmaker: Sessions) -> None:
     async with db_sessionmaker() as session:
-        run = await _run(session)
-        proposal = _action_proposal(run.id)
+        run_id = (await _run(session)).id  # read before the rollback expires the run
+        proposal = _action_proposal(run_id)
         session.add(proposal)
         await session.commit()
         assert (proposal.status, proposal.sources, proposal.decided_at) == ("proposed", [], None)
-        session.add(_action_proposal(run.id))
+        session.add(_action_proposal(run_id))
         with pytest.raises(IntegrityError, match="uq_action_proposals_run_position"):
             await session.commit()
         await session.rollback()
-        await session.execute(sa.delete(Run).where(Run.id == run.id))
+        await session.execute(sa.delete(Run).where(Run.id == run_id))
         await session.commit()
         assert (await session.execute(select(ActionProposal))).scalars().all() == []
 
