@@ -64,11 +64,13 @@ class FakeRuns:
         succeeded: bool = False,
         existing_error: str | None = None,
         last_confirmed: str | None = None,
+        unknown_ids: frozenset[uuid.UUID] = frozenset(),
     ) -> None:
         self.existing_status = existing_status
         self.succeeded = succeeded
         self.existing_error = existing_error
         self.last_confirmed = last_confirmed
+        self.unknown_ids = unknown_ids
 
     async def has_succeeded_run(self, run_date: date) -> bool:
         return self.succeeded
@@ -81,6 +83,8 @@ class FakeRuns:
         )
 
     async def get_run(self, run_id: uuid.UUID) -> RunView | None:
+        if run_id in self.unknown_ids:
+            return None
         return run_view(run_id, last_confirmed_step=self.last_confirmed)
 
 
@@ -94,6 +98,7 @@ class Env:
         self.existing_status: str | None = None
         self.existing_error: str | None = None
         self.last_confirmed: str | None = None
+        self.unknown_ids: set[uuid.UUID] = set()
         self.succeeded = False
         self.deps_built = 0
 
@@ -105,7 +110,11 @@ def env(monkeypatch: pytest.MonkeyPatch) -> Env:
     @asynccontextmanager
     async def open_runs(settings: Settings) -> AsyncIterator[cli.RunLookup]:
         yield FakeRuns(
-            state.existing_status, state.succeeded, state.existing_error, state.last_confirmed
+            state.existing_status,
+            state.succeeded,
+            state.existing_error,
+            state.last_confirmed,
+            frozenset(state.unknown_ids),
         )
 
     @asynccontextmanager
@@ -214,6 +223,10 @@ def test_cli_resume_prints_last_confirmed_step(
     env.last_confirmed = None  # crashed before any step was confirmed
     assert cli.main(["run", "--resume", str(RUN_ID)]) == 0
     assert "resuming after: start" in capsys.readouterr().out
+
+    env.unknown_ids = {RUN_ID}  # no such run: no resume line, only the error
+    assert cli.main(["run", "--resume", str(RUN_ID)]) == 0
+    assert "resuming after" not in capsys.readouterr().out
 
     env.existing_status = None  # a new run is not a resume
     assert cli.main(["run", "--date", "2026-12-14"]) == 0

@@ -487,6 +487,52 @@ async def test_calendar_auth_failure_fails_run_not_degraded() -> None:
     assert runs.degraded == [degraded.run_id]
 
 
+async def test_crash_during_resumed_timeout_records_unknown() -> None:
+    saver = InMemorySaver()
+    runs = FakeRuns()
+    run_id = await _timed_out_run(runs, saver)
+    with pytest.raises(Crash):
+        await run_briefing(make_deps(CrashingLlm(), runs=runs), saver, resume_run_id=run_id)
+    # The resume reopened the run, so the crash leaves it `in_progress`, not `run_timeout`.
+    assert runs.reopened == [run_id]
+    assert await runs.run_state(run_id) == RunState("in_progress", None)
+
+    resumed = await run_briefing(make_deps(SlowLlm(0.0), runs=runs), saver, resume_run_id=run_id)
+    assert resumed.status == "succeeded"
+    generate = [status for _, name, status, _ in runs.steps if name == "generate"]
+    assert generate == ["timeout", "unknown", "ok"]
+    (unknown,) = [d for _, _, status, d in runs.steps if status == "unknown"]
+    assert unknown == {"reason": "interrupted"}
+    assert runs.reopened == [run_id]  # an in_progress run is not reopened again
+
+
+class CrashAfterMarkRuns(FakeRuns):
+    """The process dies right after `mark_degraded(True)` commits, before the checkpoint."""
+
+    async def mark_degraded(self, run_id: uuid.UUID, degraded: bool = True) -> None:
+        await super().mark_degraded(run_id, degraded)
+        if degraded:
+            raise Crash
+
+
+async def test_clean_rerun_clears_stale_degraded_flag() -> None:
+    saver = InMemorySaver()
+    runs = CrashAfterMarkRuns()
+    down = FailingCalendar(CalendarError("Google Calendar request failed: HTTP 503"))
+    with pytest.raises(Crash):
+        await run_briefing(
+            make_deps(FakeLlm([]), runs=runs, source=down), saver, run_date=RUN_DATE, tz=TZ
+        )
+    (run_id,) = runs.run_dates
+    assert runs.degraded_flag[run_id] is True
+
+    resumed = await run_briefing(
+        make_deps(FakeLlm([GOOD_REPLY]), runs=runs), saver, resume_run_id=run_id
+    )
+    assert (resumed.status, resumed.degraded) == ("succeeded", [])
+    assert runs.degraded_flag[run_id] is False
+
+
 @pytest.mark.db
 async def test_postgres_checkpointer_setup() -> None:
     url = os.environ.get("TEST_DATABASE_URL")

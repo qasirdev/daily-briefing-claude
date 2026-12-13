@@ -216,8 +216,8 @@ async def _run(
                     resume_id = existing.id
             if resume_id is not None:
                 before = await runs.get_run(resume_id)
-                after = before.last_confirmed_step if before is not None else None
-                print(f"resuming after: {after or 'start'}")
+                if before is not None:  # an unknown id gets only `error: unknown_run`
+                    print(f"resuming after: {before.last_confirmed_step or 'start'}")
             async with build_deps(settings) as ctx:
                 result = await run_briefing(
                     ctx.graph_deps,

@@ -92,7 +92,9 @@ class RunRecorder(StepRecorder, Protocol):
 
     async def run_ids_before(self, cutoff: date) -> list[uuid.UUID]: ...
 
-    async def mark_degraded(self, run_id: uuid.UUID) -> None: ...
+    async def mark_degraded(self, run_id: uuid.UUID, degraded: bool = True) -> None: ...
+
+    async def reopen_run(self, run_id: uuid.UUID) -> bool: ...
 
 
 @dataclass
@@ -256,8 +258,10 @@ def build_graph(deps: GraphDeps) -> StateGraph[BriefingState]:
                 events = []
                 degraded = ["calendar"]
                 result.detail.update(calendar="degraded", error=type(exc).__name__)
-                if deps.runs is not None:
-                    await deps.runs.mark_degraded(uuid.UUID(state["run_id"]))
+            if deps.runs is not None:
+                # Written every time: a clean re-run of this node (after a crash between an
+                # earlier `mark_degraded` and the checkpoint) clears the stale flag.
+                await deps.runs.mark_degraded(uuid.UUID(state["run_id"]), bool(degraded))
             set_attrs(span, items_count=len(tasks) + len(events), degraded_count=len(degraded))
             return {
                 "raw": {

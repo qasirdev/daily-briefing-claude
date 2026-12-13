@@ -3,6 +3,7 @@
 import re
 import uuid
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -14,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from backend.app.features.briefing.schema import Briefing, BriefingItem, Source
 from backend.app.features.briefing.store import SqlBriefingStore
 from backend.app.features.llm.client import LlmUsage
-from backend.app.features.runs.repo import RunStore
+from backend.app.features.runs.repo import RunStore, RunView, StepView
 from backend.app.features.web.app import create_app
 from backend.app.features.web.testing import SAME_ORIGIN, TOKEN, make_settings
 
@@ -149,7 +150,8 @@ async def test_run_page_shows_limits_status_and_detail(
     t0 = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
     load_detail: dict[str, int | str | float] = {"calendar": "degraded", "error": "CalendarError"}
     await runs.record_step(run_id, "load_inputs", "ok", t0, t0, load_detail)
-    await runs.record_step(run_id, "screen", "ok", t0 + timedelta(seconds=1), t0, {})
+    t1 = t0 + timedelta(seconds=1)
+    await runs.record_step(run_id, "screen", "ok", t1, t1, {})
     await runs.record_step(
         run_id,
         "generate",
@@ -177,6 +179,60 @@ async def test_run_page_404(client: httpx.AsyncClient) -> None:
         assert response.status_code == 404
         assert response.headers["content-type"].startswith("text/html")
         assert "Run not found" in response.text
+
+
+def _step(step_id: int, name: str, status: str) -> StepView:
+    at = datetime(2026, 12, 14, 9, 0, step_id, tzinfo=UTC)
+    return StepView(step_id, name, status, at, at, {})
+
+
+class OneRun:
+    def __init__(self, view: RunView) -> None:
+        self.view = view
+
+    async def get_run(self, run_id: uuid.UUID) -> RunView | None:
+        return self.view
+
+
+def test_stopped_at_names_only_a_final_failed_step() -> None:
+    from fastapi.testclient import TestClient
+
+    earlier = [_step(1, "screen", "ok"), _step(2, "generate", "timeout")]
+    later = [_step(3, "generate", "ok"), _step(4, "validate", "ok"), _step(5, "mark_failed", "ok")]
+    at = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
+    view = RunView(
+        id=uuid.uuid4(),
+        run_date=today(),
+        status="failed",
+        started_at=at,
+        finished_at=at,
+        models=None,
+        prompt_version="briefing_v1",
+        input_tokens=0,
+        output_tokens=0,
+        cost_usd=Decimal(0),
+        verdict="block",
+        error_code="validation_failed",
+        llm_calls=3,
+        degraded=False,
+        steps=earlier + later,
+        last_confirmed_step="mark_failed",
+    )
+    app = create_app(make_settings(), None)
+    app.state.run_store = OneRun(view)
+    client = TestClient(app, follow_redirects=False)
+    client.post("/login", data={"token": TOKEN}, headers=SAME_ORIGIN)
+    # Resumed after a timeout, then failed validation: every later step is ok.
+    assert "Stopped at" not in client.get(f"/runs/{view.id}").text
+
+    app.state.run_store = OneRun(
+        replace(
+            view, steps=[*earlier, _step(3, "generate", "unknown"), _step(4, "generate", "error")]
+        )
+    )
+    assert "Stopped at: generate" in client.get(f"/runs/{view.id}").text
+    app.state.run_store = OneRun(replace(view, status="succeeded", steps=earlier))
+    assert "Stopped at" not in client.get(f"/runs/{view.id}").text
 
 
 def test_pages_require_login() -> None:

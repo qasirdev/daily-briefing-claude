@@ -83,8 +83,11 @@ class CostRecorder(MemoryLimitRecorder):
     async def run_ids_before(self, cutoff: date) -> list[uuid.UUID]:
         return []
 
-    async def mark_degraded(self, run_id: uuid.UUID) -> None:
+    async def mark_degraded(self, run_id: uuid.UUID, degraded: bool = True) -> None:
         return None
+
+    async def reopen_run(self, run_id: uuid.UUID) -> bool:
+        return False
 
 
 class RecordingLlm:

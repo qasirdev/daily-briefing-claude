@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.features.db.models import Run, RunStep
 from backend.app.features.llm.client import LlmUsage
-from backend.app.features.runs.limits import ReserveResult
+from backend.app.features.runs.limits import TERMINAL_ERROR_CODES, ReserveResult
 from backend.app.features.runs.tracing import StepStatus
 
 
@@ -194,14 +194,40 @@ class RunStore:
             _require_row(result, run_id)
             await session.commit()
 
-    async def mark_degraded(self, run_id: uuid.UUID) -> None:
-        """Flag the run as built from incomplete inputs (the reasons live in step detail)."""
+    async def mark_degraded(self, run_id: uuid.UUID, degraded: bool = True) -> None:
+        """Set whether the run was built from incomplete inputs (reasons live in step detail).
+
+        `False` clears a flag left by an earlier attempt that a clean re-run replaced.
+        """
         async with self._sessionmaker() as session:
             result = await session.execute(
-                update(Run).where(Run.id == run_id).values(degraded=True)
+                update(Run).where(Run.id == run_id).values(degraded=degraded)
             )
             _require_row(result, run_id)
             await session.commit()
+
+    async def reopen_run(self, run_id: uuid.UUID) -> bool:
+        """Set a failed, resumable run back to `in_progress` before it is resumed.
+
+        One conditional UPDATE: only a `failed` run whose error code is not terminal (a
+        budget code) is reopened; its `error_code` and `finished_at` are cleared. Returns
+        whether a row changed. A crash during the resumed invocation then leaves the run
+        `in_progress`, so the next resume records the interrupted step as `unknown`.
+        """
+        async with self._sessionmaker() as session:
+            reopened = await session.scalar(
+                update(Run)
+                .where(
+                    Run.id == run_id,
+                    Run.status == "failed",
+                    Run.error_code.is_not(None),
+                    Run.error_code.not_in(sorted(TERMINAL_ERROR_CODES)),
+                )
+                .values(status="in_progress", error_code=None, finished_at=None)
+                .returning(Run.id)
+            )
+            await session.commit()
+        return reopened is not None
 
     async def find_run_for_day(self, run_date: date) -> Run | None:
         async with self._sessionmaker() as session:

@@ -15,7 +15,7 @@ from backend.app.features.briefing.store import MemoryBriefingStore
 from backend.app.features.calendar.fixture import FixtureCalendarSource
 from backend.app.features.calendar.source import CalendarEvent, CalendarSource
 from backend.app.features.llm.client import LlmClient, LlmUsage
-from backend.app.features.runs.limits import ReserveResult, RunLimits
+from backend.app.features.runs.limits import TERMINAL_ERROR_CODES, ReserveResult, RunLimits
 from backend.app.features.runs.repo import RunState
 
 RUN_DATE = date(2026, 12, 14)  # GMT in December: London == UTC
@@ -102,7 +102,9 @@ class FakeRuns:
         self.usage: list[tuple[uuid.UUID, LlmUsage, str]] = []
         self.llm_calls: dict[uuid.UUID, int] = {}
         self.cost: dict[uuid.UUID, Decimal] = {}
-        self.degraded: list[uuid.UUID] = []
+        self.degraded: list[uuid.UUID] = []  # one entry per `mark_degraded(id, True)`
+        self.degraded_flag: dict[uuid.UUID, bool] = {}
+        self.reopened: list[uuid.UUID] = []
 
     def _require(self, run_id: uuid.UUID) -> None:
         if run_id not in self.run_dates:
@@ -166,9 +168,19 @@ class FakeRuns:
     async def run_ids_before(self, cutoff: date) -> list[uuid.UUID]:
         return [run_id for run_id, day in self.run_dates.items() if day < cutoff]
 
-    async def mark_degraded(self, run_id: uuid.UUID) -> None:
+    async def mark_degraded(self, run_id: uuid.UUID, degraded: bool = True) -> None:
         self._require(run_id)
-        self.degraded.append(run_id)
+        self.degraded_flag[run_id] = degraded
+        if degraded:
+            self.degraded.append(run_id)
+
+    async def reopen_run(self, run_id: uuid.UUID) -> bool:
+        status, _, error_code = self.finished.get(run_id, ("in_progress", None, None))
+        if status != "failed" or error_code in TERMINAL_ERROR_CODES:
+            return False
+        self.finished[run_id] = ("in_progress", None, None)
+        self.reopened.append(run_id)
+        return True
 
 
 class FailingFinishRuns(FakeRuns):

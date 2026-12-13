@@ -72,9 +72,10 @@ async def test_get_run_includes_steps_in_order(
     store = RunStore(db_sessionmaker)
     run_id = await store.create_run(date(2026, 12, 14), "v1")
     t0 = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
-    await store.record_step(run_id, "second", "ok", t0 + timedelta(seconds=2), t0, {"n": 1})
+    t2, t5 = t0 + timedelta(seconds=2), t0 + timedelta(seconds=5)
+    await store.record_step(run_id, "second", "ok", t2, t2, {"n": 1})
     await store.record_step(run_id, "first", "ok", t0, t0, {})
-    await store.record_step(run_id, "third", "error", t0 + timedelta(seconds=5), t0, {"error": "X"})
+    await store.record_step(run_id, "third", "error", t5, t5, {"error": "X"})
     view = await store.get_run(run_id)
     assert view is not None
     assert [s.name for s in view.steps] == ["first", "second", "third"]
@@ -189,10 +190,9 @@ async def test_get_run_names_last_confirmed_step(
     assert view is not None and view.last_confirmed_step is None
     t0 = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
     await store.record_step(run_id, "load_inputs", "ok", t0, t0, {})
-    await store.record_step(run_id, "screen", "ok", t0 + timedelta(seconds=1), t0, {})
-    await store.record_step(
-        run_id, "generate", "error", t0 + timedelta(seconds=2), t0, {"error": "LlmError"}
-    )
+    t1, t2 = t0 + timedelta(seconds=1), t0 + timedelta(seconds=2)
+    await store.record_step(run_id, "screen", "ok", t1, t1, {})
+    await store.record_step(run_id, "generate", "error", t2, t2, {"error": "LlmError"})
     view = await store.get_run(run_id)
     assert view is not None
     assert view.last_confirmed_step == "screen"
@@ -212,5 +212,32 @@ async def test_degraded_run_does_not_count_as_done(
     full = await store.create_run(day, "v1")
     await store.finish_run(full, "succeeded", "allow", None)
     assert await store.has_succeeded_run(day) is True
+    await store.mark_degraded(degraded, False)  # a clean re-run clears a stale flag
+    view = await store.get_run(degraded)
+    assert view is not None and view.degraded is False
     with pytest.raises(LookupError):
         await store.mark_degraded(uuid.uuid4())
+
+
+async def test_reopen_run_only_reopens_resumable_failure(
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    store = RunStore(db_sessionmaker)
+    day = date(2026, 12, 14)
+    timed_out = await store.create_run(day, "v1")
+    await store.finish_run(timed_out, "failed", None, "run_timeout")
+    assert await store.reopen_run(timed_out) is True
+    view = await store.get_run(timed_out)
+    assert view is not None
+    assert (view.status, view.error_code, view.finished_at) == ("in_progress", None, None)
+    assert await store.reopen_run(timed_out) is False  # already in progress
+
+    budget = await store.create_run(day, "v1")
+    await store.finish_run(budget, "failed", None, "budget_calls")
+    done = await store.create_run(day, "v1")
+    await store.finish_run(done, "succeeded", "allow", None)
+    assert await store.reopen_run(budget) is False
+    assert await store.reopen_run(done) is False
+    assert await store.run_state(budget) == RunState("failed", "budget_calls")
+    assert await store.run_state(done) == RunState("succeeded", None)
+    assert await store.reopen_run(uuid.uuid4()) is False

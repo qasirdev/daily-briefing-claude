@@ -98,6 +98,7 @@ async def run_briefing(
     resuming a run that failed on a budget (terminal) returns its code the same way.
     Resuming a run still `in_progress` (its process died mid-step) first records the next
     pending node as an `unknown` step (`reason=interrupted`): it may have had effects.
+    Resuming a failed, resumable run first reopens it (`in_progress`, code cleared).
 
     The graph gets `deps.limits.timeout_s` of wall-clock time per invocation; past it the
     run is cancelled and recorded as failed with `run_timeout` (resumable). A run
@@ -127,6 +128,10 @@ async def run_briefing(
                     await runs.record_step(
                         run_id, pending[0], "unknown", now, now, {"reason": "interrupted"}
                     )
+            elif run_state.status == "failed":
+                # Back to in_progress, so a crash during this invocation is detected above
+                # on the next resume.
+                await runs.reopen_run(run_id)
         else:
             if run_date is None or tz is None:
                 raise ValueError("a new run needs run_date and tz")

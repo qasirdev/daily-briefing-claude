@@ -75,10 +75,11 @@ async def run_page(
         }
         for step in run.steps
     ]
-    # A failed run stopped at its last step that did not finish `ok`.
+    # A failed run stopped at its final step when that step did not finish `ok`; earlier
+    # non-ok steps were followed by a resume and are not where it stopped.
     stopped_at = None
-    if run.status == "failed":
-        stopped_at = next((s.name for s in reversed(run.steps) if s.status != "ok"), None)
+    if run.status == "failed" and run.steps and run.steps[-1].status != "ok":
+        stopped_at = run.steps[-1].name
     return templates.TemplateResponse(
         request, "run.html", {"run": run, "steps": steps, "stopped_at": stopped_at}
     )
