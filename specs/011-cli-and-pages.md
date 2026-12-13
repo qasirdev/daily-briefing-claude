@@ -11,6 +11,8 @@ The scheduled `run` command that produces the day's briefing exactly once, the l
 - Logging: `httpx` and `httpcore` loggers are set to WARNING so request URLs (they hold the calendar id) never reach INFO logs.
 - `serve [--port 8000]` runs uvicorn on `127.0.0.1` only and disposes its engine on shutdown. `migrate` is `alembic upgrade head`. `google-auth` runs the consent helper.
 - `GET /` shows today's briefing, else the latest marked `from <date>`, else `No briefing yet`. Each item: priority, an `observed`/`suggested` badge, text, source chips (task: link `/tasks#task-<id>`; event: `event <first 8 chars>`), and a link to the run page. A degraded briefing (`BriefingView.degraded`, joined from `runs.degraded`) shows the banner `Some inputs could not be read; this briefing may be incomplete.` with a link to the run. Autoescape stays on.
+- `GET /` for a `needs_review` briefing of today shows the banner `Held for review`, the `codes` of the run's latest `decide` step (plain escaped text), the items, and a form with hidden `run_id` and Publish / Discard buttons. A `discarded` briefing of today shows `Today's briefing was discarded.` (no items, no degraded banner) with no fallback to an older one.
+- `POST /briefings/{briefing_id}/review` (login and same-origin) takes form fields `run_id` and `action` (`publish`|`discard`). One conditional UPDATE needs the id, the run, status `needs_review` and `briefing_date` equal to today in `BRIEFING_TZ`; a read then picks the outcome. A malformed briefing id (checked first) or an unknown one gives 404; a malformed `run_id` or other action gives 422. `changed` gives 303 `/`. 409 `conflict.html`: `already_reviewed` (`This briefing was already reviewed.`, also a briefing never held), `replaced` (`This briefing changed; reload the page.`), `expired` (`This briefing is from an earlier day; it can no longer be reviewed.`). Nothing changes on any non-303 outcome.
 - `GET /runs/{id}`: status, verdict, models, tokens, cost, `LLM calls`, `Degraded`, `Last confirmed step`, and steps with status (`ok`/`error`/`timeout`/`unknown`), duration in ms and detail as sorted `key=value` codes (e.g. `attempts`, `fallback`). A failed run whose final step is not `ok` shows `Stopped at: <that step>`; earlier non-`ok` steps followed by a resume do not count, and it is omitted when the final step is `ok`. Unknown or malformed id gives a small HTML 404 page. Both pages require login.
 - LangSmith upload is forced off in `main()` and `create_app` via `disable_third_party_tracing()` (sets `LANGSMITH_TRACING` and `LANGCHAIN_TRACING_V2` to `false`, removes `LANGSMITH_API_KEY`/`LANGCHAIN_API_KEY`), because graph state holds raw task and event text (rules 2, 12).
 - Web hardening: session cookie `daily_briefing_session`; every response, 500s included, carries `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`; a non-integer `priority` on `POST /tasks` re-renders the tasks page with 422. Logout clears the cookie, but a stolen signed cookie stays valid until it expires (residual risk, documented in `web/AGENTS.md`).
@@ -59,8 +61,21 @@ The scheduled `run` command that produces the day's briefing exactly once, the l
 35. `test_run_refused_when_judge_in_chain`: the same for `LLM_JUDGE_MODEL`.
 36. `test_run_refused_when_classifier_equals_judge`: equal models (`:free`-insensitive) print `run refused: LLM_CLASSIFIER_MODEL must differ from LLM_JUDGE_MODEL`, exit 1, no `build_deps`.
 37. `test_build_deps_builds_classifier_and_judge_clients`: the classifier and judge clients are built from their own model with no local fallback.
-38. `test_held_briefing_not_shown_as_published` (db): today's `needs_review` briefing shows `Today's briefing is held for review.`, none of its items and no older published briefing.
-39. `test_discarded_briefing_falls_back_to_latest_published` (db): today's `discarded` briefing is not shown; the latest published one is, marked `from <date>`.
+38. `test_held_briefing_not_shown_as_published` (db): today's `needs_review` briefing shows `Held for review` and its items, and no older published briefing.
+39. `test_discarded_briefing_shows_discarded_message_without_fallback` (db): today's `discarded` briefing shows `Today's briefing was discarded.`, none of its items and no older published briefing.
+40. `test_held_briefing_shows_banner_codes_and_buttons` (db): the `Held for review` banner, the `decide` step's reason codes (plain text, escaped), the items, and a form with the hidden `run_id` and Publish / Discard buttons.
+41. `test_publish_makes_briefing_normal` (db): Publish gives 303 to `/`; the briefing shows as normal with no buttons.
+42. `test_discard_shows_discarded_message` (db): Discard gives 303 to `/`, which shows `Today's briefing was discarded.`.
+43. `test_second_review_is_409` (db): a second review of the same briefing gives 409 `This briefing was already reviewed.`.
+44. `test_review_of_replaced_briefing_is_409` (db): posting run A's `run_id` after run B took the date gives 409 `This briefing changed; reload the page.`; B stays `needs_review`.
+45. `test_force_after_discard_publishes` (db): after Discard, a later published run shows its items with no discarded message.
+46. `test_review_requires_login_and_same_origin`: anonymous gives 303 to `/login`; a missing or foreign Origin gives 403.
+47. `test_review_unknown_id_404` (db): an unknown or malformed briefing id gives 404.
+48. `test_review_bad_action_rejected` (db): `action=delete` or a malformed `run_id` gives 422 and changes nothing.
+49. `test_malformed_id_with_bad_action_is_404` (db): a malformed briefing id gives 404 even with a bad `action` and `run_id`.
+50. `test_reason_codes_are_escaped` (db): a reason code containing `<` and `&` is rendered escaped.
+51. `test_review_after_midnight_refused` (db): a held briefing of yesterday gives 409 with the earlier-day text for Publish and Discard and stays `needs_review`.
+52. `test_review_expiry_uses_briefing_tz_across_dst` (db): with the clock at 2027-10-30 23:30 UTC (00:30 BST on 31 Oct), the 30 Oct briefing is refused and the 31 Oct one can be published.
 
 ## Out of scope
 - The eval command (Task 13), scheduling the job (launchd), HTTPS, multi-user.

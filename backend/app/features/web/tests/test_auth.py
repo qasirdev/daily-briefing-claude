@@ -18,6 +18,7 @@ from backend.app.features.web.testing import (
     SAME_ORIGIN,
     TOKEN,
     EmptyBriefingStore,
+    EmptyRunStore,
     login,
     make_settings,
 )
@@ -27,6 +28,7 @@ from backend.app.features.web.testing import (
 def app() -> FastAPI:
     application = create_app(make_settings(), None)
     application.state.briefing_store = EmptyBriefingStore()
+    application.state.run_store = EmptyRunStore()
 
     @application.get("/api/ping", dependencies=[Depends(require_user)])
     async def ping() -> dict[str, bool]:

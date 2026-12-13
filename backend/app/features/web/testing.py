@@ -1,5 +1,6 @@
 """Shared helpers for web tests: same-origin header, token, settings factory, login."""
 
+import uuid
 from datetime import date
 
 from fastapi.testclient import TestClient
@@ -7,6 +8,7 @@ from pydantic import SecretStr
 
 from backend.app.features.briefing.store import BriefingView
 from backend.app.features.config.settings import Settings
+from backend.app.features.runs.repo import RunView
 
 TOKEN = "correct-token-0123456"  # noqa: S105
 SECRET = "s" * 32  # noqa: S105
@@ -38,4 +40,11 @@ class EmptyBriefingStore:
         return None
 
     async def latest(self) -> BriefingView | None:
+        return None
+
+
+class EmptyRunStore:
+    """A run reader with no runs, for tests that need no database."""
+
+    async def get_run(self, run_id: uuid.UUID) -> RunView | None:
         return None

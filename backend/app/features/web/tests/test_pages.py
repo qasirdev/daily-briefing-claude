@@ -97,12 +97,12 @@ async def test_held_briefing_not_shown_as_published(
     )
     await SqlBriefingStore(db_sessionmaker).save(run_id, held, "needs_review")
     page = (await client.get("/")).text
-    assert "Today's briefing is held for review." in page
-    assert "Held text" not in page and "Published earlier" not in page
+    assert "Held for review" in page and "Held text" in page
+    assert "Published earlier" not in page
 
 
 @pytest.mark.db
-async def test_discarded_briefing_falls_back_to_latest_published(
+async def test_discarded_briefing_shows_discarded_message_without_fallback(
     client: httpx.AsyncClient, db_sessionmaker: async_sessionmaker[AsyncSession]
 ) -> None:
     older = today() - timedelta(days=2)
@@ -116,8 +116,9 @@ async def test_discarded_briefing_falls_back_to_latest_published(
         )
         await session.commit()
     page = (await client.get("/")).text
-    assert "Published earlier" in page and f"from {older.isoformat()}" in page
-    assert "Discarded text" not in page and "held for review" not in page
+    assert "Today's briefing was discarded." in page
+    assert "Published earlier" not in page and "Discarded text" not in page
+    assert "Held for review" not in page
 
 
 @pytest.mark.db
