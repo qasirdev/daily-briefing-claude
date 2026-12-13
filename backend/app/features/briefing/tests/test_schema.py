@@ -180,3 +180,33 @@ def test_args_screened_bidi_and_control_chars() -> None:
 def test_old_briefing_without_proposals_parses() -> None:
     b = Briefing.model_validate({"date": "2026-12-14", "items": []})
     assert b.proposals == []
+
+
+def test_marker_check_ignores_joiners() -> None:
+    for bad in ("<‌!--", "<!-‍-", "-‍->", "x <!‌-- y"):
+        with pytest.raises(ValidationError):
+            RememberArgs.model_validate({"line": bad})
+
+
+def test_blank_looking_title_and_line_rejected() -> None:
+    for blank in ("‍", "ㅤ", "⠀", "ᅟᅠ", "ﾠ", " ㅤ‌ "):
+        with pytest.raises(ValidationError):
+            CreateTaskArgs.model_validate({"title": blank})
+        with pytest.raises(ValidationError):
+            RememberArgs.model_validate({"line": blank})
+    assert CreateTaskArgs.model_validate({"title": "Café"}).title == "Café"
+
+
+def test_update_task_empty_notes_is_not_a_change() -> None:
+    with pytest.raises(ValidationError):
+        UpdateTaskArgs.model_validate({"task_id": "t1", "notes": ""})
+    with pytest.raises(ValidationError):
+        UpdateTaskArgs.model_validate({"task_id": "t1", "notes": "‮"})
+    args = UpdateTaskArgs.model_validate({"task_id": "t1", "title": "x", "notes": ""})
+    assert args.notes is None
+
+
+def test_iso_date_digits_are_ascii_only() -> None:
+    for bad in ("٢٠٢٦-12-14", "２０２６-12-14", "2026-12-14\n"):
+        with pytest.raises(ValidationError):
+            CreateTaskArgs.model_validate({"title": "x", "due_date": bad})

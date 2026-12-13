@@ -14,7 +14,7 @@ from pydantic import (
     model_validator,
 )
 
-from backend.app.features.screening.screen import screen_text
+from backend.app.features.screening.screen import JOINERS, screen_text
 
 PROPOSAL_KINDS = ("create_task", "update_task", "complete_task", "remember")
 MAX_PROPOSALS = 5
@@ -22,7 +22,9 @@ REASON_MAX = 200
 # Line separators beyond \n: screening keeps U+2028/U+2029 (categories Zl/Zp).
 LINE_BREAKS = ("\n", "\r", "\u2028", "\u2029")
 _ARGS_SCREEN_MAX = 10_000
-_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_ISO_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+# Blank-looking characters that screening keeps (Lo/So/Mn fillers).
+_BLANKS = dict.fromkeys(map(ord, "\u3164\u2800\u115f\u1160\uffa0"))
 
 
 def _screen_args(value: Any) -> Any:
@@ -40,14 +42,21 @@ def _single_line(value: str) -> str:
     return value
 
 
+def _not_blank(value: str) -> str:
+    if not value.translate(JOINERS).translate(_BLANKS).strip():
+        raise ValueError("blank")
+    return value
+
+
 def _no_marker(value: str) -> str:
-    if "<!--" in value or "-->" in value:
+    plain = value.translate(JOINERS)
+    if "<!--" in plain or "-->" in plain:
         raise ValueError("comment marker not allowed")
     return value
 
 
 def _iso_date(value: Any) -> Any:
-    if isinstance(value, str) and not _ISO_DATE_RE.match(value):
+    if isinstance(value, str) and not _ISO_DATE_RE.fullmatch(value):
         raise ValueError("ISO date required")
     if isinstance(value, int | float):
         raise ValueError("ISO date required")
@@ -62,6 +71,7 @@ _Title = Annotated[
     _Stripped,
     Field(min_length=1, max_length=200),
     AfterValidator(_single_line),
+    AfterValidator(_not_blank),
 ]
 _Notes = Annotated[_Text, Field(max_length=2000)]
 _TaskId = Annotated[_Text, Field(min_length=1, max_length=256)]
@@ -105,6 +115,8 @@ class UpdateTaskArgs(BaseModel):
 
     @model_validator(mode="after")
     def _needs_a_change(self) -> "UpdateTaskArgs":
+        if self.notes == "":
+            self.notes = None  # empty notes is "no change", not a clear
         changes = (self.title, self.notes, self.due_date, self.priority)
         if all(c is None for c in changes):
             raise ValueError("nothing to update")

@@ -139,6 +139,11 @@ Defines what the model must return (a short list of cited, labelled items), the 
 102. `test_proposal_problem_has_no_model_text`: proposal problem codes never contain ids or keys from the reply.
 103. `test_prompt_v2_describes_proposals`: `PROMPT_VERSION == "briefing_v2"`; the prompt names the four kinds, the cap of 5, `<user_preferences>`; `briefing_v1.md` is unchanged.
 
+104. `test_marker_check_ignores_joiners`: `<` + ZWNJ + `!--` and similar joiner-split markers are rejected in a `remember` line.
+105. `test_blank_looking_title_and_line_rejected`: titles and lines made only of joiners or blank fillers (U+3164, U+2800, U+115F/U+1160, U+FFA0) are rejected.
+106. `test_update_task_empty_notes_is_not_a_change`: empty-after-screening `notes` becomes `None` and does not count as an update.
+107. `test_iso_date_digits_are_ascii_only`: non-ASCII digits and a trailing newline are rejected in `due_date`.
+
 ## Out of scope
 - The CLI, pages and scheduling (spec 011); scoring (evals).
 
