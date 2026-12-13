@@ -1,8 +1,11 @@
 """Acceptance checks for the briefing service in specs/010-briefing.md."""
 
+import asyncio
+import logging
 import os
 import uuid
 from datetime import timedelta
+from typing import Any
 
 import pytest
 from langchain_core.runnables import RunnableConfig
@@ -14,6 +17,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from backend.app.features.briefing.graph import BriefingState, RunRecorder, build_graph
 from backend.app.features.briefing.service import (
     CHECKPOINT_RETENTION_DAYS,
+    PRUNE_WINDOW_DAYS,
     postgres_checkpointer,
     run_briefing,
 )
@@ -23,12 +27,13 @@ from backend.app.features.briefing.tests.fakes import (
     RUN_DATE,
     TZ,
     UNKNOWN_SOURCE_REPLY,
+    FailingFinishRuns,
     FakeRuns,
     TaskLoader,
     make_deps,
 )
 from backend.app.features.config.settings import Settings
-from backend.app.features.llm.client import LlmError
+from backend.app.features.llm.client import LlmError, LlmReply
 from backend.app.features.llm.fake import FakeLlm
 from backend.app.features.runs.repo import RunStore
 
@@ -46,6 +51,7 @@ async def test_failed_run_recorded_with_error_code() -> None:
     result = await run_briefing(deps, InMemorySaver(), run_date=RUN_DATE, tz=TZ)
     assert result.status == "failed"
     assert result.items == 0
+    assert result.error_code == "LlmError"
     assert runs.finished[result.run_id] == ("failed", None, "LlmError")
 
 
@@ -67,6 +73,7 @@ async def test_validation_failure_records_block() -> None:
     result = await run_briefing(deps, InMemorySaver(), run_date=RUN_DATE, tz=TZ)
     assert result.status == "failed"
     assert any(p.startswith("unknown_source:") for p in result.problems)
+    assert result.error_code == "validation_failed"
     assert runs.finished[result.run_id] == ("failed", "block", "validation_failed")
 
 
@@ -99,15 +106,15 @@ async def test_resume_after_failure_finishes_run() -> None:
         tz=TZ,
     )
     assert first.status == "failed"
+    # run_date and tz are optional on resume and ignored: the checkpoint has them.
     resumed = await run_briefing(
         make_deps(FakeLlm([GOOD_REPLY]), runs=runs, load_tasks=loader, store=store),
         saver,
-        run_date=RUN_DATE,
-        tz=TZ,
         resume_run_id=first.run_id,
     )
     assert resumed.run_id == first.run_id
     assert resumed.status == "succeeded"
+    assert resumed.error_code is None
     assert runs.finished[first.run_id] == ("succeeded", "allow", None)
     assert loader.calls == 1
     assert len(runs.run_dates) == 1
@@ -115,16 +122,86 @@ async def test_resume_after_failure_finishes_run() -> None:
 
 async def test_resume_without_checkpoint_fails() -> None:
     runs = FakeRuns()
+    run_id = await runs.create_run(RUN_DATE, "v1")
+    result = await run_briefing(
+        make_deps(FakeLlm([]), runs=runs), InMemorySaver(), resume_run_id=run_id
+    )
+    assert result.status == "failed"
+    assert result.error_code == "EmptyInputError"
+    assert runs.finished[run_id] == ("failed", None, "EmptyInputError")
+
+
+async def test_resume_unknown_run_fails() -> None:
+    runs = FakeRuns()
+    loader = TaskLoader()
     missing = uuid.uuid4()
     result = await run_briefing(
-        make_deps(FakeLlm([]), runs=runs),
+        make_deps(FakeLlm([]), runs=runs, load_tasks=loader),
         InMemorySaver(),
-        run_date=RUN_DATE,
-        tz=TZ,
         resume_run_id=missing,
     )
     assert result.status == "failed"
-    assert runs.finished[missing] == ("failed", None, "EmptyInputError")
+    assert result.error_code == "unknown_run"
+    assert runs.finished == {}
+    assert runs.steps == []
+    assert loader.calls == 0
+
+
+async def test_new_run_needs_date_and_tz() -> None:
+    runs = FakeRuns()
+    with pytest.raises(ValueError, match="run_date and tz"):
+        await run_briefing(make_deps(FakeLlm([]), runs=runs), InMemorySaver(), run_date=RUN_DATE)
+    assert runs.run_dates == {}
+
+
+class BlockingLlm:
+    """Waits forever, so the test can cancel the run while the model call is pending."""
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+
+    async def complete(
+        self, *, system: str, user: str, json_schema: dict[str, Any] | None = None
+    ) -> LlmReply:
+        self.started.set()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+
+async def _cancel_mid_run(runs: FakeRuns) -> None:
+    llm = BlockingLlm()
+    task = asyncio.create_task(
+        run_briefing(make_deps(llm, runs=runs), InMemorySaver(), run_date=RUN_DATE, tz=TZ)
+    )
+    await llm.started.wait()
+    task.cancel()
+    await task
+
+
+async def test_cancellation_recorded_and_reraised() -> None:
+    runs = FakeRuns()
+    with pytest.raises(asyncio.CancelledError):
+        await _cancel_mid_run(runs)
+    (run_id,) = runs.run_dates
+    assert runs.finished[run_id] == ("failed", None, "CancelledError")
+
+
+async def test_finish_failure_keeps_original_outcome(caplog: pytest.LogCaptureFixture) -> None:
+    runs = FailingFinishRuns()
+    deps = make_deps(FakeLlm([LlmError("RateLimitError (HTTP 429)")]), runs=runs)
+    with caplog.at_level(logging.WARNING):
+        result = await run_briefing(deps, InMemorySaver(), run_date=RUN_DATE, tz=TZ)
+    assert result.status == "failed"
+    assert result.error_code == "LlmError"
+    assert "RuntimeError" in caplog.text
+    assert "SECRET-MARKER" not in caplog.text
+
+
+async def test_finish_failure_on_cancel_still_reraises(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING), pytest.raises(asyncio.CancelledError):
+        await _cancel_mid_run(FailingFinishRuns())
+    assert "RuntimeError" in caplog.text
+    assert "SECRET-MARKER" not in caplog.text
 
 
 async def test_old_checkpoints_pruned() -> None:
@@ -133,6 +210,7 @@ async def test_old_checkpoints_pruned() -> None:
     runs = FakeRuns(
         {old_id: RUN_DATE - timedelta(days=15), recent_id: RUN_DATE - timedelta(days=1)}
     )
+    cutoff = RUN_DATE - timedelta(days=14)
     saver = InMemorySaver()
     for run_id in (old_id, recent_id):
         graph = build_graph(make_deps(FakeLlm([GOOD_REPLY]))).compile(checkpointer=saver)
@@ -147,6 +225,9 @@ async def test_old_checkpoints_pruned() -> None:
     assert await saver.aget_tuple(_config(old_id)) is None
     assert await saver.aget_tuple(_config(recent_id)) is not None
     assert await saver.aget_tuple(_config(result.run_id)) is not None
+    # Only the newly expired week is queried, so pruning work stays constant.
+    assert runs.prune_queries == [(cutoff - timedelta(days=PRUNE_WINDOW_DAYS), cutoff)]
+    assert PRUNE_WINDOW_DAYS == 7
 
 
 async def test_run_span_has_no_exception_text() -> None:

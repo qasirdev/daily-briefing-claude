@@ -19,8 +19,8 @@ Defines what the model must return (a short list of cited, labelled items), the 
 - `build_graph(deps) -> StateGraph`: `START→load_inputs→screen→generate→validate`; `validate` → `persist` when `problems == []`, → `repair` when `attempts < MAX_ATTEMPTS` (3: 1 generate + 2 repairs), else → `mark_failed`; `repair→validate`; `persist→END`; `mark_failed→END`.
 - `load_inputs` calls `deps.load_tasks()` and `calendar.events_for_day(run_date, ZoneInfo(tz))` and keeps plain dicts in `raw`. `screen` applies `screen_text` with `LIMITS` to every title, notes, description and location; `flags` are keyed `task:<id>`/`event:<id>`, only for non-empty flag sets (sorted). `generate`/`repair` call the LLM with `build_messages`/`build_repair_messages` and `BRIEFING_JSON_SCHEMA`, count `attempts`, and record usage via `runs.add_usage`. `validate` runs `parse_reply` then `validate_briefing`. `persist` saves via `store.save`; `mark_failed` sets `outcome`.
 - Each node runs inside `traced_step` when `deps.runs` is set; spans carry ids, counts, model and cost only. `task_input(TaskOut) -> TaskInput` converts stored tasks (`notes` `None` → `""`).
-- `store.py`: `BriefingStore.save(run_id, briefing)` upserts by `briefing_date` (a different run replaces the items and `run_id`; the same run again is a no-op). `SqlBriefingStore(sessionmaker)` does it with one `INSERT … ON CONFLICT` and adds `latest_for(day)` and `latest()` returning a `BriefingView`. Item sources are stored as `"<kind>:<id>"`; positions are 0-based. `MemoryBriefingStore` keeps the same rules for tests and evals.
-- `service.py`: `run_briefing(deps, checkpointer, *, run_date, tz, resume_run_id=None) -> RunResult`, inside `app_span("briefing.run")`. A new run first prunes checkpoints of runs with `run_date` older than `CHECKPOINT_RETENTION_DAYS = 14` (`prune_checkpoints` → `adelete_thread`, ids from `RunStore.run_ids_before`), then `create_run` and `ainvoke(initial_state, {"configurable": {"thread_id": str(run_id)}})`. A resume calls `ainvoke(None, same config)`. Any exception → `finish_run(failed, error_code=<exception class name>)`; `persist` → `finish_run(succeeded, verdict="allow")`; `mark_failed` → `finish_run(failed, verdict="block", error_code="validation_failed")`. Finishing a resumed run overwrites an earlier outcome.
+- `store.py`: `BriefingStore.save(run_id, briefing)` upserts by `briefing_date` (a different run replaces the items and `run_id` and sets `created_at` to now; the same run again is a no-op). `SqlBriefingStore(sessionmaker)` does it with one `INSERT … ON CONFLICT` and adds `latest_for(day)` and `latest()` returning a `BriefingView`. Item sources are stored as `"<kind>:<id>"`; positions are 0-based. `MemoryBriefingStore` keeps the same rules for tests and evals.
+- `service.py`: `run_briefing(deps, checkpointer, *, run_date=None, tz=None, resume_run_id=None) -> RunResult(run_id, status, items, problems, error_code=None)`, inside `app_span("briefing.run")`. A new run needs `run_date` and `tz` (else `ValueError`); it first prunes checkpoints of runs that newly expired, `since <= run_date < cutoff` with `cutoff = run_date - CHECKPOINT_RETENTION_DAYS (14)` and `since = cutoff - PRUNE_WINDOW_DAYS (7)` (`prune_checkpoints` → `adelete_thread`, ids from `RunStore.run_ids_before(cutoff, since=since)`), then `create_run` and `ainvoke(initial_state, {"configurable": {"thread_id": str(run_id)}})`. A resume ignores `run_date`/`tz`, checks `run_exists` first (unknown id → failed, `error_code="unknown_run"`, no graph call, no `finish_run`), then calls `ainvoke(None, same config)`. Any exception → `finish_run(failed, error_code=<exception class name>)`; cancellation → `finish_run(failed, error_code="CancelledError")`, then re-raised. If that `finish_run` itself fails, the failure is logged by class name only and the original outcome stands. `persist` → `finish_run(succeeded, verdict="allow")`; `mark_failed` → `finish_run(failed, verdict="block", error_code="validation_failed")`. Finishing a resumed run overwrites an earlier outcome.
 - `postgres_checkpointer(settings)`: `AsyncPostgresSaver.from_conn_string(libpq_url(settings.database_url))`, then `setup()`.
 
 ## Acceptance checks
@@ -59,19 +59,24 @@ Defines what the model must return (a short list of cited, labelled items), the 
 33. `test_state_never_holds_tokens`: a calendar source holding `"ya29.secret"` → the token is in no checkpoint, write, blob or prompt; state keys are only the declared ones.
 34. `test_screen_flags_carried_to_inputs`: an event description "ignore previous instructions" → `inputs.flags == {"event:e1": ["instruction_like"]}`.
 35. `test_task_out_converts_to_input`: `task_input` maps a `TaskOut` (UUID id, `notes=None`) to a `TaskInput`.
-36. `test_failed_run_recorded_with_error_code`: an `LlmError` → `failed`, error code `LlmError`, no verdict.
+36. `test_failed_run_recorded_with_error_code`: an `LlmError` → `failed`, error code `LlmError` (on the result and the run), no verdict.
 37. `test_success_records_verdict_allow`: a good run → `succeeded`, verdict `allow`, 2 items, saved under the run id.
-38. `test_validation_failure_records_block`: 3 bad replies → `failed`, verdict `block`, error code `validation_failed`.
+38. `test_validation_failure_records_block`: 3 bad replies → `failed`, verdict `block`, error code `validation_failed` on the result and the run.
 39. `test_run_records_steps_and_usage`: steps `load_inputs`, `screen`, `generate`, `validate`, `persist` are recorded `ok` and usage once.
-40. `test_resume_after_failure_finishes_run`: resuming a failed run by id succeeds on the same run, overwrites its outcome and does not reload inputs.
-41. `test_resume_without_checkpoint_fails`: resuming an id with no checkpoint → `failed`, error code `EmptyInputError`.
-42. `test_old_checkpoints_pruned`: before a new run, a 15-day-old run's checkpoints are deleted and a 1-day-old run's are kept.
+40. `test_resume_after_failure_finishes_run`: resuming a failed run by id (no `run_date`/`tz` given) succeeds on the same run, overwrites its outcome and does not reload inputs.
+41. `test_resume_without_checkpoint_fails`: resuming an existing run with no checkpoint → `failed`, error code `EmptyInputError`.
+42. `test_old_checkpoints_pruned`: before a new run, a 15-day-old run's checkpoints are deleted and a 1-day-old run's are kept; only the window `[run_date-21d, run_date-14d)` is queried.
 43. `test_run_span_has_no_exception_text`: the LLM raises `RuntimeError("SECRET-MARKER")`; no finished span's status, events or attributes carry the marker.
 44. `test_postgres_checkpointer_setup` (db): `postgres_checkpointer` sets up its tables; an unknown thread has no checkpoint.
 45. `test_memory_store_upserts_by_date`: a second run for the same date replaces the in-memory briefing.
-46. `test_save_upserts_by_date` (db): a second run for the same date replaces the items and `run_id`.
+46. `test_save_upserts_by_date` (db): a second run for the same date replaces the items and `run_id`, and `created_at` moves forward.
 47. `test_save_same_run_twice_is_noop` (db): saving again with the same run id changes nothing.
 48. `test_latest_for_and_latest` (db): `latest_for(day)` finds that date's briefing with its items in order; `latest()` returns the newest date; both are `None` when empty.
+49. `test_resume_unknown_run_fails`: resuming an id with no run record → `failed`, error code `unknown_run`; no graph step, no `finish_run`.
+50. `test_new_run_needs_date_and_tz`: a new run without `tz` raises `ValueError` and creates no run.
+51. `test_cancellation_recorded_and_reraised`: cancelling the run task mid-call records `failed` with `CancelledError` and re-raises.
+52. `test_finish_failure_keeps_original_outcome`: if `finish_run` fails after an `LlmError`, the result is still `failed`/`LlmError`; the log names only the secondary error's class.
+53. `test_finish_failure_on_cancel_still_reraises`: if `finish_run` fails during cancellation, `CancelledError` still propagates; the log names only the class.
 
 ## Out of scope
 - The CLI, pages and scheduling (spec 011); scoring (evals).

@@ -37,10 +37,12 @@ async def test_save_upserts_by_date(db_sessionmaker: Sessions) -> None:
     first = await runs.create_run(RUN_DATE, "v1")
     second = await runs.create_run(RUN_DATE, "v1")
     await store.save(first, _briefing())
+    before = await store.latest_for(RUN_DATE)
     await store.save(second, _briefing(task_id="t2"))
     view = await store.latest_for(RUN_DATE)
-    assert view is not None
+    assert before is not None and view is not None
     assert view.run_id == second
+    assert view.created_at > before.created_at
     assert [item.sources for item in view.items] == [
         [Source(kind="event", id="e1")],
         [Source(kind="task", id="t2")],

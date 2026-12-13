@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Protocol
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -78,7 +78,7 @@ class SqlBriefingStore:
         # A different run for the same date takes the row over; the same run is a no-op.
         upsert = row.on_conflict_do_update(
             constraint="uq_briefings_briefing_date",
-            set_={"run_id": row.excluded.run_id},
+            set_={"run_id": row.excluded.run_id, "created_at": func.now()},
             where=BriefingRow.run_id != row.excluded.run_id,
         ).returning(BriefingRow.id)
         async with self._sessionmaker() as session:

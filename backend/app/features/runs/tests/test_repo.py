@@ -106,9 +106,18 @@ async def test_finish_run_overwrites_previous_outcome(
 async def test_run_ids_before(db_sessionmaker: async_sessionmaker[AsyncSession]) -> None:
     store = RunStore(db_sessionmaker)
     cutoff = date(2026, 12, 1)
-    old = await store.create_run(date(2026, 11, 16), "v1")
-    older = await store.create_run(date(2026, 11, 1), "v1")
+    since = date(2026, 11, 24)
+    edge = await store.create_run(since, "v1")
+    inside = await store.create_run(date(2026, 11, 30), "v1")
+    await store.create_run(date(2026, 11, 23), "v1")  # expired earlier: outside the window
     await store.create_run(cutoff, "v1")
     await store.create_run(date(2026, 12, 14), "v1")
-    assert sorted(await store.run_ids_before(cutoff)) == sorted([old, older])
-    assert await store.run_ids_before(date(2026, 11, 1)) == []
+    assert sorted(await store.run_ids_before(cutoff, since=since)) == sorted([edge, inside])
+    assert await store.run_ids_before(date(2026, 11, 1), since=date(2026, 10, 25)) == []
+
+
+async def test_run_exists(db_sessionmaker: async_sessionmaker[AsyncSession]) -> None:
+    store = RunStore(db_sessionmaker)
+    run_id = await store.create_run(date(2026, 12, 14), "v1")
+    assert await store.run_exists(run_id) is True
+    assert await store.run_exists(uuid.uuid4()) is False

@@ -76,13 +76,21 @@ class TaskLoader:
 
 
 class FakeRuns:
-    """In-memory stand-in for `RunStore`."""
+    """In-memory stand-in for `RunStore`; like it, rejects unknown run ids."""
 
     def __init__(self, run_dates: dict[uuid.UUID, date] | None = None) -> None:
         self.run_dates: dict[uuid.UUID, date] = dict(run_dates or {})
         self.finished: dict[uuid.UUID, tuple[str, str | None, str | None]] = {}
         self.steps: list[tuple[uuid.UUID, str, str, dict[str, int | str | float]]] = []
         self.usage: list[tuple[uuid.UUID, LlmUsage, str]] = []
+        self.prune_queries: list[tuple[date, date]] = []
+
+    def _require(self, run_id: uuid.UUID) -> None:
+        if run_id not in self.run_dates:
+            raise LookupError(f"unknown run {run_id}")
+
+    async def run_exists(self, run_id: uuid.UUID) -> bool:
+        return run_id in self.run_dates
 
     async def create_run(self, run_date: date, prompt_version: str) -> uuid.UUID:
         run_id = uuid.uuid4()
@@ -98,9 +106,11 @@ class FakeRuns:
         finished_at: datetime,
         detail: dict[str, int | str | float],
     ) -> None:
+        self._require(run_id)
         self.steps.append((run_id, name, status, detail))
 
     async def add_usage(self, run_id: uuid.UUID, usage: LlmUsage, model: str) -> None:
+        self._require(run_id)
         self.usage.append((run_id, usage, model))
 
     async def finish_run(
@@ -110,10 +120,25 @@ class FakeRuns:
         verdict: Any,
         error_code: str | None,
     ) -> None:
+        self._require(run_id)
         self.finished[run_id] = (status, verdict, error_code)
 
-    async def run_ids_before(self, cutoff: date) -> list[uuid.UUID]:
-        return [run_id for run_id, day in self.run_dates.items() if day < cutoff]
+    async def run_ids_before(self, cutoff: date, *, since: date) -> list[uuid.UUID]:
+        self.prune_queries.append((since, cutoff))
+        return [run_id for run_id, day in self.run_dates.items() if since <= day < cutoff]
+
+
+class FailingFinishRuns(FakeRuns):
+    """`finish_run` always fails, as if the database went away mid-run."""
+
+    async def finish_run(
+        self,
+        run_id: uuid.UUID,
+        status: Any,
+        verdict: Any,
+        error_code: str | None,
+    ) -> None:
+        raise RuntimeError("db down: SECRET-MARKER")
 
 
 def make_deps(
