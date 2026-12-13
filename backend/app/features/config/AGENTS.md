@@ -9,8 +9,10 @@ Spec: `specs/002-config.md`.
 - No tables, no endpoints.
 
 ## Contracts
-- `load_settings(resolver=None, **overrides) -> Settings`: builds settings, then resolves every
-  `str`/`SecretStr` value that starts with `keychain:`. Default resolver is `KeychainResolver()`.
+- `load_settings(resolver=None, resolve=None, **overrides) -> Settings`: builds settings, then resolves
+  `str`/`SecretStr` values that start with `keychain:`; with `resolve` (names, or a function of the
+  settings) only those, others become `None` (optional) or stay raw (non-nullable: never use them);
+  unknown names raise `ValueError`. Each CLI command passes the least set it needs.
 - `Settings.models_chain() -> list[str]`: the OpenRouter models, or `[llm_primary_model]`.
 - `SecretResolver.resolve(service) -> str`; `DictResolver` for tests; `SecretNotFoundError`.
 

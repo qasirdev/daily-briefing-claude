@@ -83,6 +83,11 @@ for job in "${JOBS[@]}"; do
   render "$REPO/deploy/launchd/daily-briefing.$job.plist.template" "$dest"
   plutil -lint "$dest"
   launchctl bootout "$DOMAIN/$(label "$job")" 2>/dev/null || true
+  # bootout is asynchronous: wait (up to ~5 s) until the job is gone before bootstrapping.
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    launchctl print "$DOMAIN/$(label "$job")" >/dev/null 2>&1 || break
+    sleep 0.5
+  done
   launchctl bootstrap "$DOMAIN" "$dest"
 done
 printf 'installed: briefing runs Monday to Friday at %02d:%02d, logs in %s\n' "$hour" "$minute" "$LOGDIR"

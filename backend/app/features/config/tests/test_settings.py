@@ -4,7 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from backend.app.features.config.keychain import DictResolver, SecretNotFoundError
-from backend.app.features.config.settings import Settings, load_settings
+from backend.app.features.config.settings import Settings, load_database_url, load_settings
 
 
 @pytest.fixture(autouse=True)
@@ -111,3 +111,27 @@ def test_resolve_none_resolves_everything() -> None:
     s = load_settings(resolver, _env_file=None, **refs)
     assert sorted(resolver.calls) == ["a", "b"]
     assert s.google_refresh_token is not None
+
+
+def test_unknown_resolve_name_is_refused() -> None:
+    with pytest.raises(ValueError, match="google_client_secrt"):
+        load_settings(LoggingResolver({}), resolve=["google_client_secrt"], _env_file=None)
+
+
+def test_resolve_may_depend_on_the_built_settings() -> None:
+    resolver = LoggingResolver({"a": "1"})
+    refs = {"openrouter_api_key": "keychain:a", "google_client_secret": "keychain:b"}
+    load_settings(
+        resolver,
+        resolve=lambda s: ["openrouter_api_key"] if s.calendar_source == "fixture" else [],
+        _env_file=None,
+        **refs,
+    )
+    assert resolver.calls == ["a"]
+
+
+def test_load_database_url_resolves_only_the_database() -> None:
+    resolver = LoggingResolver({"db": "postgresql+psycopg://u:p@h/d"})
+    refs = {"database_url": "keychain:db", "openrouter_api_key": "keychain:or"}
+    assert load_database_url(resolver, _env_file=None, **refs) == "postgresql+psycopg://u:p@h/d"
+    assert resolver.calls == ["db"]

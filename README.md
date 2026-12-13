@@ -9,7 +9,7 @@ The app is the vehicle; the way it is built is the exhibit. It is built with the
 plugin (hooks, reviewer agents, skills: see `plugins/fde-harness/README.md`).
 
 ## How it is built: the harness loop
-1. Interview to a spec in `specs/` (every spec lists acceptance checks that become tests, one-to-one).
+1. Interview to a spec in `specs/` (every spec lists acceptance checks, and each has a test).
 2. Scaffold the feature folder with the harness script.
 3. Implement test-first in small steps; `make check` must pass.
 4. A fresh-context reviewer (which never saw the author's reasoning) reviews each change.
@@ -46,7 +46,7 @@ offline replay, which is a development aid and never counts as the gate.
 
 ## Security posture
 - Secrets are `keychain:<service>` references in `.env`, resolved inside the app process; no secret is in the repo.
-- Google access is the read-only calendar scope; access tokens never enter graph state, prompts, logs or checkpoints.
+- Google access is the read-only calendar events scope (`calendar.events.readonly`); access tokens never enter graph state, prompts, logs or checkpoints.
 - Task and event text is screened and wrapped as untrusted data before it reaches a model, and is never logged.
 - Every HTTP endpoint requires login; the app refuses to start without an access token and session secret.
 - LangSmith upload is forced off, and requests ask OpenRouter for providers that do not collect data.

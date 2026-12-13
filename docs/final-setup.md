@@ -10,7 +10,7 @@ history. Add `-U` to update an item that already exists.
 ## 1. Prerequisites
 
 1. `brew install uv gh gitleaks`, then `make setup` (enables the pre-commit secret scan) and `uv sync`.
-2. For the test phase (steps 2 to 8) you can use the local dev Postgres: `make db-up`. Step 5 switches to the production database.
+2. The database the app uses is set in step 5. Steps 5 to 8 run against that database with the TEST Google account; step 9 then switches to the real account.
 3. Copy the settings file and keep it out of git: `cp .env.example .env`. It holds only
    `keychain:<service>` references and non-secret settings. The app reads it from the repo directory
    (`env_file=".env"` is relative to the working directory; both launchd jobs set `WorkingDirectory`
@@ -50,7 +50,7 @@ The access token is what you type on the `/login` page.
 1. Create a Google Cloud project.
 2. Enable the Google Calendar API.
 3. OAuth consent screen: user type External, publishing status Testing. Add your test Google account as a
-   test user. The app asks for the read-only calendar scope only.
+   test user. The app asks for the read-only calendar events scope (`calendar.events.readonly`) only.
 4. Create an OAuth client of type Desktop app. Put the client id in `.env` as `GOOGLE_CLIENT_ID=...`
    (not secret) and the client secret into the keychain:
    `security add-generic-password -s daily-briefing-google-client-secret -a "$USER" -w`
@@ -60,20 +60,7 @@ The access token is what you type on the `/login` page.
    exist yet). Your browser opens; approve. The refresh token is printed once. Store it:
    `security add-generic-password -U -s daily-briefing-google-refresh-token -a "$USER" -w`
 6. In `.env` set `CALENDAR_SOURCE=google` (and `CALENDAR_ID=primary`, or the test calendar's id). Verify
-   with the smoke checks in step 8 against the test account.
-7. Repeat with the REAL account: add it as a test user, run `google-auth` signed in as the real account and
-   update the keychain item with the new refresh token (`-U`). Do this only after step 2.5.
-8. Token expiry (do this before the week of runs). A refresh token issued while the consent screen is in
-   Testing expires 7 days after it is issued. For the real account, switch the consent screen to
-   "In production" first, then run `google-auth` so the token is issued after the switch. The app is
-   unverified, so Google shows an "unverified app" warning on consent; as the owner you click through it.
-   `calendar.readonly` is a sensitive scope, so Google verification is only needed beyond personal use.
-   If you stay in Testing instead, re-run `uv run python -m backend.app.cli google-auth` and update the keychain item
-   every 7 days.
-   When a token has expired, the run fails: `run` prints `status: failed` and `error: CalendarError`
-   (Google rejects the refresh with HTTP 400). The same error shows on the run page `/runs/<id>`.
-   Fix it by re-running the `google-auth` command above, updating the keychain item, and then
-   `uv run python -m backend.app.cli run --resume <run id>` (or `make run` for a new run).
+   with the smoke checks in step 8 (after the database and migrate steps) against the test account.
 
 ## 5. Production database
 
@@ -106,7 +93,23 @@ then set `DATABASE_URL=keychain:daily-briefing-database-url` in `.env`. Any sett
 5. On `/` open a run link: `/runs/<id>` shows status, models, tokens, cost and step durations.
 6. Every briefing item shows a source and an observed or suggested label.
 
-## 9. Schedule it
+## 9. Switch to your real account
+
+1. Repeat step 4 with the REAL account: add it as a test user, run `google-auth` signed in as the real account and
+   update the keychain item with the new refresh token (`-U`). Do this only after step 2.5 (no-training providers).
+2. Token expiry (do this before the week of runs). A refresh token issued while the consent screen is in
+   Testing expires 7 days after it is issued. For the real account, switch the consent screen to
+   "In production" first, then run `google-auth` so the token is issued after the switch. The app is
+   unverified, so Google shows an "unverified app" warning on consent; as the owner you click through it.
+   `calendar.events.readonly` is a sensitive scope, so Google verification is only needed beyond personal use.
+   If you stay in Testing instead, re-run `uv run python -m backend.app.cli google-auth` and update the keychain item
+   every 7 days.
+   When a token has expired, the run fails: `run` prints `status: failed` and `error: CalendarError`
+   (Google rejects the refresh with HTTP 400). The same error shows on the run page `/runs/<id>`.
+   Fix it by re-running the `google-auth` command above, updating the keychain item, and then
+   `uv run python -m backend.app.cli run --resume <run id>` (or `make run` for a new run).
+
+## 10. Schedule it
 
 ```
 scripts/install_launchd.sh            # 09:00 Monday to Friday; or --at HH:MM
@@ -126,13 +129,13 @@ sudo pmset repeat wakeorpoweron MTWRF 08:55:00
 If the Mac was asleep at 09:00, launchd runs the missed job when it wakes. That is safe: the CLI treats a day
 that already has a succeeded run as a no-op, and an advisory lock stops two runs at once.
 
-## 10. A week of runs
+## 11. A week of runs
 
 Each weekday check `/` for the briefing and `/runs/<id>` for status, cost (target under $0.05 per run) and
 steps; read the logs for ids, counts and codes only. A failed run resumes from its last checkpoint with
 `uv run python -m backend.app.cli run --resume <run id>`.
 
-## 11. Turn on the eval gate
+## 12. Turn on the eval gate
 
 1. The CI key from step 2.4 makes `.github/workflows/evals.yml` run live (`eval --live --record`). Until it
    is set, the workflow runs offline and the gate is not active.
@@ -141,13 +144,13 @@ steps; read the logs for ids, counts and codes only. A failed run resumes from i
 3. Download the `eval-live` artifact, copy `backend/app/features/evals/recordings/` into the repo, and commit
    them so `make eval` replays real replies.
 
-## 12. Phase 1 exit checklist
+## 13. Phase 1 exit checklist
 
 - [ ] Google consent screen in production, or re-auth scheduled every 7 days.
 - [ ] A real briefing on each weekday for one week, produced by the launchd job.
 - [ ] Every briefing item cites a task id or calendar event id from that run's input (`/runs/<id>`, evals).
 - [ ] Each item labelled observed or suggested.
-- [ ] The eval gate is active in CI and passing (step 11).
+- [ ] The eval gate is active in CI and passing (step 12).
 - [ ] Cost and tokens recorded for each run; cost under $0.05.
 - [ ] A part-way failure resumes from its checkpoint (`run --resume`), no repeated steps.
 - [ ] No real calendar data in the repo, CI, logs or demo; `.env` holds only `keychain:` references.

@@ -15,6 +15,11 @@ never sit in plain text in `.env`, in the repo or in Claude's context.
 - Secret fields are `SecretStr`; `repr(settings)` never shows a secret.
 - `LLM_OPENROUTER_MODELS` is comma-separated, at most 3 entries; empty falls back to
   `LLM_PRIMARY_MODEL`.
+- `load_settings(resolver=None, resolve=None, **overrides)`: with `resolve` (field names, or a function of the
+  built settings) only those `keychain:` references are looked up (least privilege, rule 12). An
+  unrequested reference on an optional field becomes `None`; on a non-nullable field (`DATABASE_URL`)
+  the raw reference string stays and the command must not use it. An unknown field name is a
+  `ValueError`. `load_database_url` resolves only `DATABASE_URL` (migrations).
 - Tests never touch the real keychain or a developer's `.env`.
 
 ## Acceptance checks
@@ -40,6 +45,12 @@ never sit in plain text in `.env`, in the repo or in Claude's context.
     resolves a reference.
 14. `test_allowed_hosts_csv_parsed`: `ALLOWED_HOSTS` is split on commas and trimmed; the default is
     `127.0.0.1` and `localhost`.
+15. `test_resolve_subset_looks_up_only_requested_services`: with `resolve=["google_client_secret"]` the
+    resolver sees only that service and the other secret fields are `None`.
+16. `test_resolve_none_resolves_everything`: without `resolve` every reference is resolved.
+17. `test_unknown_resolve_name_is_refused`: an unknown name raises `ValueError` naming it.
+18. `test_resolve_may_depend_on_the_built_settings`: a function `resolve` sees the unresolved settings.
+19. `test_load_database_url_resolves_only_the_database`: only the database service is looked up.
 
 ## Out of scope
 - Writing to the keychain (the human does that), token refresh, startup checks that require

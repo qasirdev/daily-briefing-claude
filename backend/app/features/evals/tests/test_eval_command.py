@@ -57,8 +57,10 @@ def test_record_without_live_is_refused() -> None:
 def test_live_with_judge_in_chain_exits_before_any_llm_call(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    settings = Settings(
-        llm_openrouter_models=["openai/gpt-oss-120b:free"], llm_judge_model="openai/gpt-oss-120b"
+    settings = Settings(  # type: ignore[call-arg]
+        _env_file=None,
+        llm_openrouter_models=["openai/gpt-oss-120b:free"],
+        llm_judge_model="openai/gpt-oss-120b",
     )
     monkeypatch.setattr(cli, "load_settings", lambda **_: settings)
 
@@ -75,13 +77,13 @@ def test_live_with_judge_in_chain_exits_before_any_llm_call(
 def test_live_without_api_key_is_refused_with_fixed_message(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    settings = Settings(openrouter_api_key=None, llm_judge_model="anthropic/claude-haiku-5.5")
+    settings = Settings(_env_file=None, openrouter_api_key=None)  # type: ignore[call-arg]
     monkeypatch.setattr(cli, "load_settings", lambda **_: settings)
     assert cli.main(["eval", "--live", "--report", str(tmp_path / "r.json")]) == 1
     assert "eval refused: OPENROUTER_API_KEY is not set" in capsys.readouterr().err
 
 
-def test_unexpected_value_error_propagates_without_its_text(
+def test_unexpected_value_error_propagates_and_cli_prints_nothing_of_it(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     def boom(_directory: Path) -> list[object]:

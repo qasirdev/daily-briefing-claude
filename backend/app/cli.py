@@ -59,6 +59,15 @@ RUN_LOCK_KEY = 0x6461696C79627269
 # Least privilege (rule 12): these commands resolve only the secrets they use.
 GOOGLE_AUTH_SECRETS = ("google_client_id", "google_client_secret")
 LIVE_EVAL_SECRETS = ("openrouter_api_key",)
+SERVE_SECRETS = ("database_url", "app_access_token", "session_secret")
+RUN_GOOGLE_SECRETS = ("google_client_id", "google_client_secret", "google_refresh_token")
+
+
+def _run_secrets(settings: Settings) -> list[str]:
+    google = list(RUN_GOOGLE_SECRETS) if settings.calendar_source == "google" else []
+    return ["database_url", "openrouter_api_key", *google]
+
+
 ROOT = Path(__file__).resolve().parents[2]
 EVALS_DIR = Path(__file__).parent / "features" / "evals"
 
@@ -321,8 +330,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args.command == "google-auth":
         settings = load_settings(resolve=GOOGLE_AUTH_SECRETS)
+    elif args.command == "serve":
+        settings = load_settings(resolve=SERVE_SECRETS)
     else:
-        settings = load_settings()
+        settings = load_settings(resolve=_run_secrets)
     if args.command == "run":
         return asyncio.run(_run(settings, args.date, args.resume, args.force))
     if args.command == "serve":
