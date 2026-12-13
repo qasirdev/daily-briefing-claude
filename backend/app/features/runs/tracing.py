@@ -65,7 +65,11 @@ async def traced_step(
 ) -> AsyncIterator[Span]:
     active = tracer or trace.get_tracer("daily_briefing")
     started_at = datetime.now(UTC)
-    with active.start_as_current_span(f"briefing.{name}", record_exception=False) as span:
+    # The SDK would put "<Class>: <message>" in the status description; exception text can
+    # hold event or task text, so status is set by hand below, without a description.
+    with active.start_as_current_span(
+        f"briefing.{name}", record_exception=False, set_status_on_exception=False
+    ) as span:
         set_attrs(span, run_id=str(run_id), step_name=name)
         try:
             yield span

@@ -159,3 +159,7 @@ def test_invalid_timezone_raises() -> None:
     inputs.tz = "Mars/Olympus"
     with pytest.raises(ValueError, match="invalid timezone"):
         validate_briefing(_briefing(), inputs)
+
+
+def test_deeply_nested_json_is_invalid_json() -> None:
+    assert parse_reply("[" * 100000) == "invalid_json"

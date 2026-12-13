@@ -22,6 +22,7 @@ Every briefing run is recorded (steps, models, tokens, cost, verdict; standing r
 8. `test_record_failure_does_not_mask_original_error`: if recording the step fails, the original exception still propagates.
 9. `test_cancellation_recorded_as_error_and_reraised`: `CancelledError` is recorded as an `error` step and re-raised.
 10. `test_unknown_run_raises` (db): `add_usage` and `finish_run` on an unknown run id raise `LookupError`.
+11. `test_exception_message_not_on_span`: a raised exception's message appears nowhere on the span, its events or a parent span; status is `ERROR` without a description.
 
 ## Out of scope
 - Exporters and collector configuration; run listing endpoints.

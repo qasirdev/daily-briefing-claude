@@ -1,6 +1,7 @@
 """Parse and check model replies before they are saved (spec 010).
 
-Problem codes carry ids and positions only, never reply or source text (standing rule 2).
+Problem codes carry positions and known field names only: no reply, id or source text
+(standing rules 2 and 4).
 """
 
 import json
@@ -27,7 +28,7 @@ def parse_reply(text: str) -> Briefing | str:
         body = fence.group(1).strip()
     try:
         data = json.loads(body)
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         return "invalid_json"
     try:
         return Briefing.model_validate(data)

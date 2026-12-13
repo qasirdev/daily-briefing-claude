@@ -143,3 +143,23 @@ async def test_cancellation_recorded_as_error_and_reraised() -> None:
             raise asyncio.CancelledError
     assert recorder.steps[0]["status"] == "error"
     assert recorder.steps[0]["detail"] == {"error": "CancelledError"}
+
+
+async def test_exception_message_not_on_span() -> None:
+    tracer, exporter = _tracer()
+    marker = "SECRET-MARKER"
+    with pytest.raises(ValueError):
+        with tracer.start_as_current_span(
+            "parent", record_exception=False, set_status_on_exception=False
+        ):
+            async with traced_step(FakeRecorder(), uuid.uuid4(), "draft", tracer=tracer):
+                raise ValueError(marker)
+    spans = exporter.get_finished_spans()
+    assert {s.name for s in spans} == {"parent", "briefing.draft"}
+    for span in spans:
+        assert marker not in (span.status.description or "")
+        for event in span.events:
+            assert marker not in repr(dict(event.attributes or {}))
+        assert marker not in repr(dict(span.attributes or {}))
+    child = next(s for s in spans if s.name == "briefing.draft")
+    assert child.status.status_code == StatusCode.ERROR

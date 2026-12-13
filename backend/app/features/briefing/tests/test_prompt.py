@@ -65,3 +65,8 @@ def test_repair_problems_inside_untrusted_block() -> None:
     assert "wrong_date" in block and "duplicate_item:1" in block and "prev" in block
     outside = tail.replace(block, "")
     assert "wrong_date" not in outside and "duplicate_item" not in outside
+
+
+def test_prompt_asks_for_24_hour_times() -> None:
+    system, _ = build_messages(_inputs())
+    assert "24-hour" in system and "HH:MM" in system

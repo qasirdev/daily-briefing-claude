@@ -41,6 +41,8 @@ Defines what the model must return (a short list of cited, labelled items), the 
 24. `test_non_object_reply_schema_root`: a non-object reply gives `schema:root`.
 25. `test_invalid_timezone_raises`: a bad tz raises `ValueError("invalid timezone")`.
 26. `test_naive_event_datetime_treated_as_utc`: naive datetimes are read as UTC.
+27. `test_deeply_nested_json_is_invalid_json`: deeply nested JSON gives `invalid_json`.
+28. `test_prompt_asks_for_24_hour_times`: the system prompt asks for 24-hour `HH:MM` times.
 
 ## Out of scope
 - Calling the model, retries and persistence (the agent task); scoring (evals).
