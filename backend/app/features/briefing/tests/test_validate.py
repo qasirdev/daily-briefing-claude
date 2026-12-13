@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, date, datetime
 
 import pytest
@@ -163,3 +164,60 @@ def test_invalid_timezone_raises() -> None:
 
 def test_deeply_nested_json_is_invalid_json() -> None:
     assert parse_reply("[" * 100000) == "invalid_json"
+
+
+def _with_proposals(*proposals: dict[str, object]) -> Briefing:
+    return Briefing.model_validate(
+        {"date": "2026-12-14", "items": [], "proposals": list(proposals)}
+    )
+
+
+def _proposal(kind: str, args: dict[str, object], src_id: str = "t1") -> dict[str, object]:
+    return {
+        "kind": kind,
+        "args": args,
+        "reason": "Because.",
+        "sources": [{"kind": "task", "id": src_id}],
+    }
+
+
+def test_proposal_unknown_source_flagged() -> None:
+    b = _with_proposals(
+        _proposal("create_task", {"title": "x"}),
+        _proposal("create_task", {"title": "y"}, src_id="ghost"),
+    )
+    assert validate_briefing(b, _inputs()) == ["proposal_unknown_source:1"]
+
+
+def test_proposal_unknown_task_flagged() -> None:
+    b = _with_proposals(
+        _proposal("update_task", {"task_id": "t1", "title": "x"}),
+        _proposal("complete_task", {"task_id": "nope"}),
+        _proposal("update_task", {"task_id": "nope", "title": "x"}),
+        _proposal("remember", {"line": "likes tea"}),
+    )
+    assert validate_briefing(b, _inputs()) == ["proposal_unknown_task:1", "proposal_unknown_task:2"]
+
+
+def test_schema_code_names_proposal_fields() -> None:
+    bad = _proposal("create_task", {"title": "x", "priority": 9})
+    reply = json.dumps({"date": "2026-12-14", "items": [], "proposals": [bad]})
+    assert parse_reply(reply) == "schema:proposals.0.create_task.args.priority"
+    bad_line = _proposal("remember", {"line": "a\nb"})
+    reply = json.dumps({"date": "2026-12-14", "items": [], "proposals": [bad_line]})
+    assert parse_reply(reply) == "schema:proposals.0.remember.args.line"
+
+
+def test_proposal_problem_has_no_model_text() -> None:
+    model_text = "SECRET-ID-123"
+    b = _with_proposals(
+        _proposal("update_task", {"task_id": model_text, "title": "x"}, src_id=model_text),
+    )
+    problems = validate_briefing(b, _inputs())
+    assert problems == ["proposal_unknown_source:0", "proposal_unknown_task:0"]
+    assert model_text not in "".join(problems)
+    bad = _proposal("create_task", {"title": "x", model_text: 1})
+    reply = json.dumps({"date": "2026-12-14", "items": [], "proposals": [bad]})
+    result = parse_reply(reply)
+    assert isinstance(result, str) and model_text not in result
+    assert result == "schema:proposals.0.create_task.args.?"

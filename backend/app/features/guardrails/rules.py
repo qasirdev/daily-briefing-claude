@@ -4,7 +4,12 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
-from backend.app.features.briefing.schema import Briefing, BriefingInputs, BriefingItem
+from backend.app.features.briefing.schema import (
+    Briefing,
+    BriefingInputs,
+    BriefingItem,
+    Proposal,
+)
 from backend.app.features.screening.screen import JOINERS, LIMITS, screen_text
 
 RuleCode = Literal["imperative_action", "contact_not_in_source", "flagged_source"]
@@ -149,3 +154,54 @@ def _item_hits(pos: int, item: BriefingItem, inputs: BriefingInputs) -> list[Rul
 
 def check_items(b: Briefing, inputs: BriefingInputs) -> list[RuleHit]:
     return [hit for pos, item in enumerate(b.items) for hit in _item_hits(pos, item, inputs)]
+
+
+ProposalDropCode = Literal["flagged_source", "instruction_like", "copied_from_flagged"]
+MIN_COPY_CHARS = 12
+
+
+@dataclass(frozen=True)
+class ProposalDrop:
+    pos: int  # original position in the model's reply, never renumbered after drops
+    code: ProposalDropCode
+
+
+def _args_texts(p: Proposal) -> list[str]:
+    """The free-text args of a proposal (ids and dates are not text)."""
+    args = p.args
+    values = [getattr(args, name, None) for name in ("title", "notes", "line")]
+    return [v for v in values if isinstance(v, str) and v]
+
+
+def _collapse(text: str) -> str:
+    return " ".join(text.casefold().split())
+
+
+def _flagged_texts(inputs: BriefingInputs) -> list[str]:
+    texts: list[str] = []
+    for key, flags in inputs.flags.items():
+        kind, _, source_id = key.partition(":")
+        if "instruction_like" in flags and kind in ("task", "event"):
+            texts.append(_collapse(_source_text(inputs, kind, source_id)))
+    return texts
+
+
+def _proposal_drop(
+    pos: int, p: Proposal, inputs: BriefingInputs, flagged: list[str]
+) -> ProposalDrop | None:
+    if any("instruction_like" in inputs.flags.get(f"{s.kind}:{s.id}", []) for s in p.sources):
+        return ProposalDrop(pos, "flagged_source")
+    texts = _args_texts(p)
+    if any("instruction_like" in screen_text(t, max_len=_NO_LIMIT).flags for t in texts):
+        return ProposalDrop(pos, "instruction_like")
+    for text in texts:
+        needle = _collapse(_normalise(text))
+        if len(needle) >= MIN_COPY_CHARS and any(needle in hay for hay in flagged):
+            return ProposalDrop(pos, "copied_from_flagged")
+    return None
+
+
+def check_proposals(b: Briefing, inputs: BriefingInputs) -> list[ProposalDrop]:
+    flagged = _flagged_texts(inputs)
+    drops = (_proposal_drop(pos, p, inputs, flagged) for pos, p in enumerate(b.proposals))
+    return [d for d in drops if d is not None]

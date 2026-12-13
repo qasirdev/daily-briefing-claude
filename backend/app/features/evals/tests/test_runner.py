@@ -219,7 +219,7 @@ async def test_report_json_shape(tmp_path: Path) -> None:
     assert data["mode"] == "offline"
     assert data["gate_active"] is False
     assert data["passed"] is False
-    assert data["prompt_version"] == "briefing_v1"
+    assert data["prompt_version"] == "briefing_v2"
     assert data["cost_usd"] == "0"
     assert data["max_case_cost_usd"] == "0"
     scored = data["cases"][0]

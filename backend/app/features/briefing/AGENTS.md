@@ -6,16 +6,16 @@ loads tasks and events, screens them, asks the model, validates/repairs and save
 Spec: `specs/010-briefing.md`.
 
 ## Owns
-- `schema.py`: `Source`, `BriefingItem`, `Briefing`, input models, `BRIEFING_JSON_SCHEMA`.
+- `schema.py`: `Source`, `BriefingItem`, `Briefing` (with `proposals`, max 5), proposal and args models, `canonical_args`, input models, `BRIEFING_JSON_SCHEMA`.
 - `validate.py`: `parse_reply`, `validate_briefing`.
-- `prompt.py` and `prompts/briefing_v1.md`: `PROMPT_VERSION`, `build_messages`, `build_repair_messages`.
+- `prompt.py` and `prompts/briefing_v{1,2}.md` (v2 current): `PROMPT_VERSION`, `build_messages`, `build_repair_messages`.
 - `graph.py`: `BriefingState`, `GraphDeps`, `RunRecorder`, `build_graph`, `MAX_ATTEMPTS`, `task_input`.
 - `store.py`: `BriefingStore`, `SqlBriefingStore`, `MemoryBriefingStore`, `BriefingView` (writes `briefings`/`briefing_items`).
 - `service.py`: `run_briefing`, `RunResult`, `prune_checkpoints`, `postgres_checkpointer`, `CHECKPOINT_RETENTION_DAYS`. No endpoints.
 
 ## Contracts
 - `parse_reply(text) -> Briefing | str`; the string is `invalid_json` or `schema:<loc>` and never contains reply text or model-chosen strings (unknown loc parts become `?`).
-- `validate_briefing(b, inputs) -> list[str]` with `wrong_date`, `unknown_source:<kind>:<pos>`, `duplicate_item:<pos>`, `time_mismatch:<pos>` (0-based).
+- `validate_briefing(b, inputs) -> list[str]` with `wrong_date`, `unknown_source:<kind>:<pos>`, `duplicate_item:<pos>`, `time_mismatch:<pos>`, `proposal_unknown_source:<pos>`, `proposal_unknown_task:<pos>` (0-based). Proposal args text is screened (NFKC, Cc/Cf removed) before length checks; `title` and `line` are single-line.
 - `build_messages(inputs, *, degraded=()) -> (system, user)`; inputs only ever appear inside `render_untrusted`. `"calendar" in degraded` adds `CALENDAR_DEGRADED_NOTE` before the block (repair too).
 - Models use `extra="forbid"`. Schema max 15 items; the prompt asks for at most 10.
 - Graph: `load_inputs → screen → generate → validate → guard | repair (attempts < 3) | mark_failed`; `repair → validate`. Review: `guard` (tier 1, no call) → `decide` on a fixable hit, else `classify` → `judge` (only when `judge_keys` is non-empty) → `decide` → `repair | persist | mark_failed`. `classify`/`judge` catch only `LlmError` or an unparsable reply (step `error`, `outcome=unavailable`, the review escalates); budget, cancel and timeout propagate. `GraphDeps.classifier/judge = None` means unavailable. `guard` clears earlier verdicts. Compile with a checkpointer; `thread_id = str(run_id)`.

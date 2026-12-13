@@ -5,7 +5,7 @@ Pure review layer for a draft briefing: tier-1 rules, classifier and judge messa
 Spec: `specs/013-guardrails.md`.
 
 ## Owns
-- `rules.py`: `RuleHit`, `FIXABLE`, `check_items`.
+- `rules.py`: `RuleHit`, `FIXABLE`, `check_items`, `ProposalDrop`, `check_proposals` (codes `flagged_source`, `instruction_like`, `copied_from_flagged`; `pos` is the original reply position).
 - `classify.py`: `ItemVerdict`, `item_key`, `proposal_key`, `build_classifier_messages`, `build_judge_messages`, `parse_verdicts`, `VERDICT_JSON_SCHEMA`, versions.
 - `decide.py`: `Decision`, `judge_keys`, `decide`.
 - `prompts/classifier_v1.md`, `prompts/judge_v1.md`.

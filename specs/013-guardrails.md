@@ -102,6 +102,11 @@ A pure review layer for a draft briefing. Tier 1 rules catch cheap, explainable 
 77. `test_short_prefix_before_a_date_is_flagged`: `Call 44 14-12-2026` and similar are flagged.
 78. `test_more_date_time_and_range_negatives`: more date, time and year-range strings give no hit.
 
+79. `test_proposal_citing_flagged_source_dropped`: a proposal citing an `instruction_like` source gets `flagged_source`.
+80. `test_instruction_like_remember_dropped`: instruction-like args text (any text arg, joiner-split too) gets `instruction_like`.
+81. `test_proposal_copying_flagged_text_dropped`: an arg of at least 12 characters copied (casefolded, whitespace-collapsed) from a flagged source gets `copied_from_flagged`, even when the proposal cites a clean source.
+82. `test_proposal_drops_keep_original_positions`: `ProposalDrop.pos` is the index in the model's reply; survivors are not renumbered.
+
 ## Out of scope
 - Calling the classifier or judge, the graph nodes, persistence of verdicts (the graph task).
 - Proposal-specific tier-1 drops (flagged source, instruction-like args), done where proposals are validated.

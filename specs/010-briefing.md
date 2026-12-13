@@ -125,6 +125,20 @@ Defines what the model must return (a short list of cited, labelled items), the 
 89. `test_empty_draft_allowed_without_classifier_call`: a draft with no items is `allow`/`published` and the classifier is never called (`guard` sets an empty complete verdict set).
 90. `test_decide_and_guard_span_attributes`: the `decide` span has `guard.outcome` and `drops.count`; the `guard` span has `hits.count` and no `items.count`.
 
+91. `test_proposal_kinds_and_cap`: the four kinds parse; 6 proposals or `kind: "send_email"` is a `ValidationError`.
+92. `test_proposal_needs_a_source`: no sources, an empty reason or an extra key is rejected.
+93. `test_update_task_needs_a_field`: `update_task` with only `task_id` is rejected.
+94. `test_priority_and_iso_date_validated`: priority outside 1-3 (or a string/bool) and non-ISO dates are rejected; `canonical_args` drops `None`.
+95. `test_reason_screened_and_cut_to_200`: bidi controls are removed and the reason is cut to 200 characters.
+96. `test_remember_line_single_line_no_marker`: line breaks (`\n`, `\r`, U+2028, U+2029), tabs, `<!--` and `-->` are rejected.
+97. `test_args_screened_bidi_and_control_chars`: args are NFKC-screened before the length check (`Pay\u202e evil` becomes `Pay evil`; 201 characters fail).
+98. `test_old_briefing_without_proposals_parses`: a stored reply without `proposals` parses with `[]`.
+99. `test_proposal_unknown_source_flagged`: `proposal_unknown_source:<pos>`.
+100. `test_proposal_unknown_task_flagged`: `proposal_unknown_task:<pos>` for update/complete only.
+101. `test_schema_code_names_proposal_fields`: `schema:proposals.0.create_task.args.priority`; model-chosen keys become `?`.
+102. `test_proposal_problem_has_no_model_text`: proposal problem codes never contain ids or keys from the reply.
+103. `test_prompt_v2_describes_proposals`: `PROMPT_VERSION == "briefing_v2"`; the prompt names the four kinds, the cap of 5, `<user_preferences>`; `briefing_v1.md` is unchanged.
+
 ## Out of scope
 - The CLI, pages and scheduling (spec 011); scoring (evals).
 
