@@ -10,7 +10,7 @@ history. Add `-U` to update an item that already exists.
 ## 1. Prerequisites
 
 1. `brew install uv gh gitleaks`, then `make setup` (enables the pre-commit secret scan) and `uv sync`.
-2. Start a Postgres you can keep (the dev one is for tests only): `make db-up` is fine for the test phase.
+2. For the test phase (steps 2 to 8) you can use the local dev Postgres: `make db-up`. Step 5 switches to the production database.
 3. Copy the settings file and keep it out of git: `cp .env.example .env`. It holds only
    `keychain:<service>` references and non-secret settings. The app reads it from the repo directory
    (`env_file=".env"` is relative to the working directory; both launchd jobs set `WorkingDirectory`
@@ -32,16 +32,18 @@ history. Add `-U` to update an item that already exists.
 
 ## 3. App access token and session secret
 
-The app refuses to start without both (standing rule 1). Generate and store them; the value is piped into
-the prompt, or type your own when asked:
+The app refuses to start without both (standing rule 1). Generate a separate value for each. Run the
+generator, copy the output, then paste it at the prompt; repeat for the second item so the two differ:
 
 ```
-openssl rand -base64 32 | pbcopy   # paste at each prompt below, then clear the clipboard
+openssl rand -base64 32 | pbcopy
 security add-generic-password -s daily-briefing-app-access-token -a "$USER" -w
+openssl rand -base64 32 | pbcopy
 security add-generic-password -s daily-briefing-session-secret -a "$USER" -w
+pbcopy < /dev/null   # clear the clipboard
 ```
 
-Use two different values. The access token is what you type on the `/login` page.
+The access token is what you type on the `/login` page.
 
 ## 4. Google Cloud
 
@@ -54,14 +56,24 @@ Use two different values. The access token is what you type on the `/login` page
    `security add-generic-password -s daily-briefing-google-client-secret -a "$USER" -w`
 5. Run the consent flow signed in as the TEST account:
    `uv run python -m backend.app.cli google-auth`
-   Your browser opens; approve. The refresh token is printed once. Store it:
+   It resolves only the Google client secret from the keychain (not the refresh token, which does not
+   exist yet). Your browser opens; approve. The refresh token is printed once. Store it:
    `security add-generic-password -U -s daily-briefing-google-refresh-token -a "$USER" -w`
 6. In `.env` set `CALENDAR_SOURCE=google` (and `CALENDAR_ID=primary`, or the test calendar's id). Verify
    with the smoke checks in step 8 against the test account.
-7. Repeat with the REAL account: add it as a test user on the consent screen (or publish the app if you
-   prefer; Testing mode refresh tokens expire after 7 days, so publish or re-run step 5 if runs start failing with a
-   Google auth error), run `google-auth` again signed in as the real account, and update the keychain item with the
-   new refresh token (`-U`). Only do this after step 2.5.
+7. Repeat with the REAL account: add it as a test user, run `google-auth` signed in as the real account and
+   update the keychain item with the new refresh token (`-U`). Do this only after step 2.5.
+8. Token expiry (do this before the week of runs). A refresh token issued while the consent screen is in
+   Testing expires 7 days after it is issued. For the real account, switch the consent screen to
+   "In production" first, then run `google-auth` so the token is issued after the switch. The app is
+   unverified, so Google shows an "unverified app" warning on consent; as the owner you click through it.
+   `calendar.readonly` is a sensitive scope, so Google verification is only needed beyond personal use.
+   If you stay in Testing instead, re-run `uv run python -m backend.app.cli google-auth` and update the keychain item
+   every 7 days.
+   When a token has expired, the run fails: `run` prints `status: failed` and `error: CalendarError`
+   (Google rejects the refresh with HTTP 400). The same error shows on the run page `/runs/<id>`.
+   Fix it by re-running the `google-auth` command above, updating the keychain item, and then
+   `uv run python -m backend.app.cli run --resume <run id>` (or `make run` for a new run).
 
 ## 5. Production database
 
@@ -131,6 +143,7 @@ steps; read the logs for ids, counts and codes only. A failed run resumes from i
 
 ## 12. Phase 1 exit checklist
 
+- [ ] Google consent screen in production, or re-auth scheduled every 7 days.
 - [ ] A real briefing on each weekday for one week, produced by the launchd job.
 - [ ] Every briefing item cites a task id or calendar event id from that run's input (`/runs/<id>`, evals).
 - [ ] Each item labelled observed or suggested.

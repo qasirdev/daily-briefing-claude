@@ -20,7 +20,9 @@ target_metadata = Base.metadata
 
 
 def _database_url() -> str:
-    return os.environ.get("TEST_DATABASE_URL") or load_settings().database_url
+    return (
+        os.environ.get("TEST_DATABASE_URL") or load_settings(resolve=["database_url"]).database_url
+    )
 
 
 def run_migrations_offline() -> None:

@@ -75,3 +75,45 @@ def test_plain_str_field_resolved_via_ref(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setenv("DATABASE_URL", "keychain:db")
     s = load_settings(DictResolver({"db": "postgresql://x"}), _env_file=None)
     assert s.database_url == "postgresql://x"
+
+
+class LoggingResolver(DictResolver):
+    def __init__(self, values: dict[str, str]) -> None:
+        super().__init__(values)
+        self.calls: list[str] = []
+
+    def resolve(self, service: str) -> str:
+        self.calls.append(service)
+        return super().resolve(service)
+
+
+def test_resolve_subset_looks_up_only_requested_services() -> None:
+    resolver = LoggingResolver({"svc-secret": "s3cret"})
+    s = load_settings(
+        resolver,
+        resolve=["google_client_secret"],
+        _env_file=None,
+        google_client_secret="keychain:svc-secret",
+        google_refresh_token="keychain:svc-refresh",
+        openrouter_api_key="keychain:svc-or",
+        app_access_token="keychain:svc-app",
+    )
+    assert resolver.calls == ["svc-secret"]
+    assert s.google_client_secret is not None
+    assert s.google_client_secret.get_secret_value() == "s3cret"
+    # Unrequested secret refs are never usable: the raw reference does not survive.
+    assert s.google_refresh_token is None
+    assert s.openrouter_api_key is None
+    assert s.app_access_token is None
+
+
+def test_resolve_none_resolves_everything() -> None:
+    resolver = LoggingResolver({"a": "1", "b": "2"})
+    s = load_settings(
+        resolver,
+        _env_file=None,
+        google_client_secret="keychain:a",
+        google_refresh_token="keychain:b",
+    )
+    assert sorted(resolver.calls) == ["a", "b"]
+    assert s.google_refresh_token is not None

@@ -1,7 +1,8 @@
 """Typed app settings. Secrets arrive as `keychain:<service>` references (rule 12)."""
 
+from collections.abc import Collection
 from datetime import time
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 
 from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -69,8 +70,21 @@ class Settings(BaseSettings):
         return list(self.llm_openrouter_models) or [self.llm_primary_model]
 
 
-def load_settings(resolver: SecretResolver | None = None, **overrides: Any) -> Settings:
-    """Build Settings, then replace every `keychain:` reference with its secret."""
+def _nullable(name: str) -> bool:
+    return type(None) in get_args(Settings.model_fields[name].annotation)
+
+
+def load_settings(
+    resolver: SecretResolver | None = None,
+    resolve: Collection[str] | None = None,
+    **overrides: Any,
+) -> Settings:
+    """Build Settings, then replace `keychain:` references with their secrets.
+
+    With `resolve` (field names), only those references are looked up (least privilege,
+    rule 12). Any other reference is dropped to None when the field allows it, so it
+    cannot be used by mistake; a non-nullable field keeps its raw reference string.
+    """
     active = resolver if resolver is not None else KeychainResolver()
     settings = Settings(**overrides)
     for name in Settings.model_fields:
@@ -78,6 +92,10 @@ def load_settings(resolver: SecretResolver | None = None, **overrides: Any) -> S
         is_secret = isinstance(value, SecretStr)
         raw = value.get_secret_value() if isinstance(value, SecretStr) else value
         if not (isinstance(raw, str) and is_ref(raw)):
+            continue
+        if resolve is not None and name not in resolve:
+            if _nullable(name):
+                setattr(settings, name, None)
             continue
         service = raw[len(REF_PREFIX) :]
         try:

@@ -90,4 +90,6 @@ def test_unexpected_value_error_propagates_without_its_text(
     monkeypatch.setattr(cli, "load_cases", boom)
     with pytest.raises(ValueError):
         cli.main(["eval", "--offline", "--report", str(tmp_path / "r.json")])
-    assert "secret task text" not in capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert "secret task text" not in captured.err
+    assert "secret task text" not in captured.out

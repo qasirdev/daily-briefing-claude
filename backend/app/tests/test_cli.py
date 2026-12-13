@@ -339,3 +339,35 @@ def test_main_disables_langsmith_upload(env: Env, monkeypatch: pytest.MonkeyPatc
     assert cli.main(["run", "--date", "2026-12-14"]) == 0
     assert os.environ["LANGSMITH_TRACING"] == "false"
     assert "LANGCHAIN_API_KEY" not in os.environ
+
+
+def test_google_auth_resolves_only_google_client_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    from backend.app.features.config.keychain import DictResolver
+    from backend.app.features.config.settings import load_settings as real_load
+
+    calls: list[str] = []
+
+    class Logging(DictResolver):
+        def resolve(self, service: str) -> str:
+            calls.append(service)
+            return super().resolve(service)
+
+    resolver = Logging({"svc-client-secret": "cs"})
+
+    def fake_load(**kw: Any) -> Any:
+        return real_load(
+            resolver,
+            _env_file=None,
+            google_client_id="cid",
+            google_client_secret="keychain:svc-client-secret",
+            google_refresh_token="keychain:not-yet-created",
+            openrouter_api_key="keychain:svc-or",
+            **kw,
+        )
+
+    flow: list[tuple[str, str]] = []
+    monkeypatch.setattr(cli, "load_settings", fake_load)
+    monkeypatch.setattr(cli, "run_google_auth", lambda cid, cs: flow.append((cid, cs)))
+    assert cli.main(["google-auth"]) == 0
+    assert flow == [("cid", "cs")]
+    assert calls == ["svc-client-secret"]
