@@ -1,6 +1,7 @@
 from datetime import UTC, date, datetime
 
 from backend.app.features.briefing.prompt import (
+    CALENDAR_DEGRADED_NOTE,
     PROMPT_VERSION,
     build_messages,
     build_repair_messages,
@@ -70,3 +71,20 @@ def test_repair_problems_inside_untrusted_block() -> None:
 def test_prompt_asks_for_24_hour_times() -> None:
     system, _ = build_messages(_inputs())
     assert "24-hour" in system and "HH:MM" in system
+
+
+def test_degraded_note_in_user_message() -> None:
+    assert CALENDAR_DEGRADED_NOTE == (
+        "Calendar data was unavailable today: do not say or imply that there are no events."
+    )
+    inputs = _inputs()
+    _, plain = build_messages(inputs)
+    assert CALENDAR_DEGRADED_NOTE not in plain
+    _, user = build_messages(inputs, degraded=["calendar"])
+    assert user.count(CALENDAR_DEGRADED_NOTE) == 1
+    assert user.index(CALENDAR_DEGRADED_NOTE) < user.index("<untrusted_data>")
+    _, ruser = build_repair_messages(inputs, "prev", ["wrong_date"], degraded=["calendar"])
+    assert ruser.count(CALENDAR_DEGRADED_NOTE) == 1
+    assert ruser.index(CALENDAR_DEGRADED_NOTE) < ruser.index("<untrusted_data>")
+    _, other = build_messages(inputs, degraded=["memory"])
+    assert CALENDAR_DEGRADED_NOTE not in other

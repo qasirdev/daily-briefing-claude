@@ -97,15 +97,16 @@ async def test_all_skipped_is_not_passed(tmp_path: Path) -> None:
 
 async def test_threshold_all_cited_and_cost_gate() -> None:
     costs = {"c0": Decimal("0.01"), "c1": Decimal("0.06")}
-    # Both cases score 1.0, so only the cost gate can fail the run.
+    # c1 also crosses the per-run cost limit (spec 009), so its run fails with
+    # `budget_cost`; its cost still counts and the cost gate fails the report.
     cases = [_case("c0"), _case("c1")]
 
     def llm_for(case: EvalCase) -> LlmClient:
         return FakeLlm([_reply("e1")], model="m/x", cost=costs[case.id])
 
     report = await run_evals(cases, llm_for=llm_for, judge=None, mode="live")
-    assert report.aggregate >= THRESHOLD
-    assert report.all_cited
+    assert report.cases[0]["problems"] == []
+    assert report.cases[1]["problems"] == ["error:BudgetExceededError"]
     assert report.max_case_cost_usd == Decimal("0.06") > MAX_COST_USD
     assert not report.passed
     assert report.cost_usd == Decimal("0.07")

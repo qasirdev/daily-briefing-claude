@@ -12,7 +12,11 @@ import pytest
 from pydantic import SecretStr
 
 from backend.app.features.calendar.google import READONLY_SCOPE, GoogleCalendarSource
-from backend.app.features.calendar.source import CalendarError, CalendarScopeError
+from backend.app.features.calendar.source import (
+    CalendarAuthError,
+    CalendarError,
+    CalendarScopeError,
+)
 
 LONDON = ZoneInfo("Europe/London")
 DAY = date(2027, 3, 1)
@@ -173,6 +177,31 @@ async def test_token_never_in_exception_text() -> None:
     assert "rtoken" not in text and "csecret" not in text
     assert "401" in text
     assert len(h.event_requests) == 1
+
+
+async def test_permanent_4xx_raises_calendar_auth_error() -> None:
+    revoked = Harness(
+        lambda r: _ok([]), token=lambda: httpx.Response(400, text="invalid_grant rtoken")
+    )
+    with pytest.raises(CalendarAuthError) as err:
+        await revoked.source().events_for_day(DAY, LONDON)
+    assert (revoked.token_calls, revoked.event_requests, revoked.sleeps) == (1, [], [])
+    assert err.value.status == 400
+    assert str(err.value) == "Google Calendar request failed: HTTP 400"
+
+    forbidden = Harness(lambda r: httpx.Response(403, text="forbidden ya29.secret"))
+    with pytest.raises(CalendarAuthError) as err:
+        await forbidden.source().events_for_day(DAY, LONDON)
+    assert (forbidden.token_calls, len(forbidden.event_requests), forbidden.sleeps) == (1, 1, [])
+    assert err.value.status == 403
+    assert "ya29.secret" not in str(err.value) and "forbidden" not in str(err.value)
+
+    # 429 stays transient: retried twice, then a plain CalendarError.
+    limited = Harness(lambda r: httpx.Response(429))
+    with pytest.raises(CalendarError) as transient:
+        await limited.source().events_for_day(DAY, LONDON)
+    assert not isinstance(transient.value, CalendarAuthError)
+    assert len(limited.event_requests) == 3
 
 
 async def test_time_window_is_local_day() -> None:

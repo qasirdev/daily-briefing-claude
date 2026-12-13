@@ -6,6 +6,7 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Date,
     DateTime,
@@ -65,11 +66,17 @@ class Run(Base):
     )
     verdict: Mapped[str | None] = mapped_column(String(10))
     error_code: Mapped[str | None] = mapped_column(String)
+    llm_calls: Mapped[int] = mapped_column(Integer, default=0, server_default=sql_text("0"))
+    degraded: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sql_text("false"))
 
 
 class RunStep(Base):
     __tablename__ = "run_steps"
-    __table_args__ = (CheckConstraint("status IN ('ok', 'error')", name="ck_run_steps_status"),)
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('ok', 'error', 'timeout', 'unknown')", name="ck_run_steps_status"
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     run_id: Mapped[uuid.UUID] = mapped_column(

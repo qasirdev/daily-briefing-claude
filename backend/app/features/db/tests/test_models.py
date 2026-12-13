@@ -1,24 +1,35 @@
+import asyncio
+import os
+import subprocess
+import sys
+from contextlib import asynccontextmanager
 from datetime import date
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import sqlalchemy as sa
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from sqlalchemy import select
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from backend.app import cli
+from backend.app.features.briefing import service
+from backend.app.features.config.settings import Settings
 from backend.app.features.db.models import (
     Base,
     Briefing,
     BriefingItem,
     Run,
+    RunStep,
     Task,
     include_app_object,
 )
-from backend.app.features.db.session import libpq_url
+from backend.app.features.db.session import libpq_url, make_engine, with_connect_timeout
 
 Sessions = async_sessionmaker[AsyncSession]
 
@@ -97,6 +108,54 @@ async def test_models_match_migrations(db_sessionmaker: Sessions) -> None:
         assert await conn.run_sync(diff) == []
 
 
+@pytest.mark.db
+async def test_run_counters_default(db_sessionmaker: Sessions) -> None:
+    async with db_sessionmaker() as session:
+        run = await _run(session)
+        await session.commit()
+        assert (run.llm_calls, run.degraded) == (0, False)
+
+
+@pytest.mark.db
+async def test_step_status_accepts_timeout_and_unknown(db_sessionmaker: Sessions) -> None:
+    async with db_sessionmaker() as session:
+        run = await _run(session)
+        session.add(RunStep(run_id=run.id, name="generate", status="timeout"))
+        session.add(RunStep(run_id=run.id, name="validate", status="unknown"))
+        await session.commit()
+        session.add(RunStep(run_id=run.id, name="persist", status="bogus"))
+        with pytest.raises(IntegrityError, match="ck_run_steps_status"):
+            await session.commit()
+
+
+def _alembic(*args: str) -> None:
+    subprocess.run(  # noqa: S603 - fixed argv, no shell
+        [sys.executable, "-m", "alembic", *args], check=True, env=os.environ.copy()
+    )
+
+
+@pytest.mark.db
+async def test_downgrade_to_0001_and_back(db_sessionmaker: Sessions) -> None:
+    async with db_sessionmaker() as session:
+        run = await _run(session)
+        session.add(RunStep(run_id=run.id, name="generate", status="timeout"))
+        await session.commit()
+        run_id = run.id
+    try:
+        _alembic("downgrade", "0001")
+        async with db_sessionmaker() as session:
+            status = await session.scalar(
+                sa.text("SELECT status FROM run_steps WHERE run_id = :id"), {"id": run_id}
+            )
+            assert status == "error"
+    finally:
+        _alembic("upgrade", "head")
+    async with db_sessionmaker() as session:
+        run_after = await session.get(Run, run_id)
+        assert run_after is not None
+        assert (run_after.llm_calls, run_after.degraded) == (0, False)
+
+
 def test_include_app_object_skips_foreign_tables() -> None:
     foreign = sa.Table("checkpoints", sa.MetaData(), sa.Column("thread_id", sa.Text))
     assert include_app_object(foreign, "checkpoints", "table", True, None) is False
@@ -105,3 +164,52 @@ def test_include_app_object_skips_foreign_tables() -> None:
     tasks = Base.metadata.tables["tasks"]
     assert include_app_object(tasks, "tasks", "table", False, None) is True
     assert include_app_object(tasks.c.title, "title", "column", False, None) is True
+
+
+def test_connect_timeout_on_every_database_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+
+    url = "postgresql+psycopg://u:p@h:1/d"
+    assert make_engine(url).url.query["connect_timeout"] == "5"
+    assert make_url(with_connect_timeout(f"{url}?connect_timeout=2")).query == {
+        "connect_timeout": "2"
+    }
+    settings = Settings(_env_file=None, database_url=url)  # type: ignore[call-arg]
+
+    engine_urls: list[str] = []
+
+    class StopError(Exception):
+        pass
+
+    def fake_engine(engine_url: str, **_: Any) -> Any:
+        engine_urls.append(engine_url)
+        raise StopError
+
+    monkeypatch.setattr(cli, "create_async_engine", fake_engine)
+
+    async def lock() -> None:
+        async with cli.run_lock(settings):
+            pass
+
+    with pytest.raises(StopError):
+        asyncio.run(lock())
+    assert make_url(engine_urls[0]).query["connect_timeout"] == "5"
+
+    conninfos: list[str] = []
+
+    @asynccontextmanager
+    async def fake_saver(conninfo: str) -> Any:
+        conninfos.append(conninfo)
+        yield SimpleNamespace(setup=_noop)
+
+    async def _noop() -> None:
+        return None
+
+    monkeypatch.setattr(AsyncPostgresSaver, "from_conn_string", fake_saver)
+
+    async def saver() -> None:
+        async with service.postgres_checkpointer(settings):
+            pass
+
+    asyncio.run(saver())
+    assert conninfos[0].startswith("postgresql://")
+    assert "connect_timeout=5" in conninfos[0]

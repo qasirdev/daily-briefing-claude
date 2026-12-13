@@ -70,7 +70,16 @@ async def run_page(
             "name": step.name,
             "status": step.status,
             "ms": int((step.finished_at - step.started_at).total_seconds() * 1000),
+            # Step detail holds codes and counts only (rule 2).
+            "detail": " ".join(f"{key}={value}" for key, value in sorted(step.detail.items())),
         }
         for step in run.steps
     ]
-    return templates.TemplateResponse(request, "run.html", {"run": run, "steps": steps})
+    # A failed run stopped at its final step when that step did not finish `ok`; earlier
+    # non-ok steps were followed by a resume and are not where it stopped.
+    stopped_at = None
+    if run.status == "failed" and run.steps and run.steps[-1].status != "ok":
+        stopped_at = run.steps[-1].name
+    return templates.TemplateResponse(
+        request, "run.html", {"run": run, "steps": steps, "stopped_at": stopped_at}
+    )

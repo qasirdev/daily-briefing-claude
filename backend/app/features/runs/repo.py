@@ -6,11 +6,13 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal
 
-from sqlalchemy import ARRAY, String, any_, case, func, literal, select, update
+from sqlalchemy import ARRAY, String, any_, case, false, func, literal, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.features.db.models import Run, RunStep
 from backend.app.features.llm.client import LlmUsage
+from backend.app.features.runs.limits import TERMINAL_ERROR_CODES, ReserveResult
+from backend.app.features.runs.tracing import StepStatus
 
 
 @dataclass(frozen=True)
@@ -37,10 +39,21 @@ class RunView:
     cost_usd: Decimal
     verdict: str | None
     error_code: str | None
+    llm_calls: int
+    degraded: bool
     steps: list[StepView]
+    # The latest step recorded `ok`: where a resume picks up after (None: from the start).
+    last_confirmed_step: str | None
+
+
+@dataclass(frozen=True)
+class RunState:
+    status: str
+    error_code: str | None
 
 
 def _view(run: Run, steps: list[RunStep]) -> RunView:
+    confirmed = [s.name for s in steps if s.status == "ok"]
     return RunView(
         id=run.id,
         run_date=run.run_date,
@@ -54,10 +67,13 @@ def _view(run: Run, steps: list[RunStep]) -> RunView:
         cost_usd=run.cost_usd,
         verdict=run.verdict,
         error_code=run.error_code,
+        llm_calls=run.llm_calls,
+        degraded=run.degraded,
         steps=[
             StepView(s.id, s.name, s.status, s.started_at, s.finished_at, dict(s.detail))
             for s in steps
         ],
+        last_confirmed_step=confirmed[-1] if confirmed else None,
     )
 
 
@@ -83,7 +99,7 @@ class RunStore:
         self,
         run_id: uuid.UUID,
         name: str,
-        status: Literal["ok", "error"],
+        status: StepStatus,
         started_at: datetime,
         finished_at: datetime,
         detail: dict[str, int | str | float],
@@ -101,9 +117,37 @@ class RunStore:
             )
             await session.commit()
 
-    async def add_usage(self, run_id: uuid.UUID, usage: LlmUsage, model: str) -> None:
-        # One UPDATE does the arithmetic and the models list in SQL, so concurrent
-        # calls serialise on the row lock and never lose an update.
+    async def reserve_llm_call(
+        self, run_id: uuid.UUID, max_calls: int, max_cost: Decimal
+    ) -> ReserveResult:
+        """Count one model call if the run has budget left, in one conditional UPDATE.
+
+        Concurrent reservations serialise on the row lock, so the cap is never exceeded.
+        With no budget left, the code names the spent budget (calls checked first).
+        """
+        async with self._sessionmaker() as session:
+            reserved = await session.scalar(
+                update(Run)
+                .where(Run.id == run_id, Run.llm_calls < max_calls, Run.cost_usd < max_cost)
+                .values(llm_calls=Run.llm_calls + 1)
+                .returning(Run.llm_calls)
+            )
+            await session.commit()
+            if reserved is not None:
+                return "ok"
+            row = (
+                await session.execute(select(Run.llm_calls).where(Run.id == run_id))
+            ).one_or_none()
+        if row is None:
+            raise LookupError(f"unknown run {run_id}")
+        return "budget_calls" if row.llm_calls >= max_calls else "budget_cost"
+
+    async def add_usage(self, run_id: uuid.UUID, usage: LlmUsage, model: str) -> Decimal:
+        """Add one call's tokens and cost; return the run's cumulative cost.
+
+        One UPDATE does the arithmetic and the models list in SQL, so concurrent calls
+        serialise on the row lock and never lose an update.
+        """
         known = literal(model, String).op("=")(
             any_(func.string_to_array(Run.models, ",", type_=ARRAY(String)))
         )
@@ -113,7 +157,7 @@ class RunStore:
             else_=Run.models + "," + model,
         )
         async with self._sessionmaker() as session:
-            result = await session.execute(
+            total = await session.scalar(
                 update(Run)
                 .where(Run.id == run_id)
                 .values(
@@ -122,9 +166,12 @@ class RunStore:
                     cost_usd=Run.cost_usd + usage.cost_usd,
                     models=models,
                 )
+                .returning(Run.cost_usd)
             )
-            _require_row(result, run_id)
             await session.commit()
+        if total is None:
+            raise LookupError(f"unknown run {run_id}")
+        return Decimal(total)
 
     async def finish_run(
         self,
@@ -147,6 +194,41 @@ class RunStore:
             _require_row(result, run_id)
             await session.commit()
 
+    async def mark_degraded(self, run_id: uuid.UUID, degraded: bool = True) -> None:
+        """Set whether the run was built from incomplete inputs (reasons live in step detail).
+
+        `False` clears a flag left by an earlier attempt that a clean re-run replaced.
+        """
+        async with self._sessionmaker() as session:
+            result = await session.execute(
+                update(Run).where(Run.id == run_id).values(degraded=degraded)
+            )
+            _require_row(result, run_id)
+            await session.commit()
+
+    async def reopen_run(self, run_id: uuid.UUID) -> bool:
+        """Set a failed, resumable run back to `in_progress` before it is resumed.
+
+        One conditional UPDATE: only a `failed` run whose error code is not terminal (a
+        budget code) is reopened; its `error_code`, `finished_at` and `verdict` are cleared. Returns
+        whether a row changed. A crash during the resumed invocation then leaves the run
+        `in_progress`, so the next resume records the interrupted step as `unknown`.
+        """
+        async with self._sessionmaker() as session:
+            reopened = await session.scalar(
+                update(Run)
+                .where(
+                    Run.id == run_id,
+                    Run.status == "failed",
+                    Run.error_code.is_not(None),
+                    Run.error_code.not_in(sorted(TERMINAL_ERROR_CODES)),
+                )
+                .values(status="in_progress", error_code=None, finished_at=None, verdict=None)
+                .returning(Run.id)
+            )
+            await session.commit()
+        return reopened is not None
+
     async def find_run_for_day(self, run_date: date) -> Run | None:
         async with self._sessionmaker() as session:
             result = await session.execute(
@@ -158,10 +240,19 @@ class RunStore:
             return result.scalar_one_or_none()
 
     async def has_succeeded_run(self, run_date: date) -> bool:
-        """True if any run for the date succeeded, whatever ran after it."""
+        """True if any full (not degraded) run for the date succeeded, whatever ran after it.
+
+        A degraded run does not count, so a later run can produce the full briefing.
+        """
         async with self._sessionmaker() as session:
             found = await session.scalar(
-                select(Run.id).where(Run.run_date == run_date, Run.status == "succeeded").limit(1)
+                select(Run.id)
+                .where(
+                    Run.run_date == run_date,
+                    Run.status == "succeeded",
+                    Run.degraded == false(),
+                )
+                .limit(1)
             )
             return found is not None
 
@@ -175,6 +266,13 @@ class RunStore:
         async with self._sessionmaker() as session:
             found = await session.scalar(select(Run.id).where(Run.id == run_id))
             return found is not None
+
+    async def run_state(self, run_id: uuid.UUID) -> RunState | None:
+        async with self._sessionmaker() as session:
+            row = (
+                await session.execute(select(Run.status, Run.error_code).where(Run.id == run_id))
+            ).one_or_none()
+        return None if row is None else RunState(row.status, row.error_code)
 
     async def get_run(self, run_id: uuid.UUID) -> RunView | None:
         async with self._sessionmaker() as session:

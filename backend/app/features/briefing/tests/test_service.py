@@ -5,6 +5,7 @@ import logging
 import os
 import uuid
 from datetime import timedelta
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -24,17 +25,21 @@ from backend.app.features.briefing.store import MemoryBriefingStore
 from backend.app.features.briefing.tests.fakes import (
     GOOD_REPLY,
     RUN_DATE,
+    TASK_ONLY_REPLY,
     TZ,
     UNKNOWN_SOURCE_REPLY,
+    FailingCalendar,
     FailingFinishRuns,
     FakeRuns,
     TaskLoader,
     make_deps,
 )
+from backend.app.features.calendar.source import CalendarAuthError, CalendarError
 from backend.app.features.config.settings import Settings
-from backend.app.features.llm.client import LlmError, LlmReply
+from backend.app.features.llm.client import LlmError, LlmReply, LlmUsage
 from backend.app.features.llm.fake import FakeLlm
-from backend.app.features.runs.repo import RunStore
+from backend.app.features.runs.limits import RunLimits
+from backend.app.features.runs.repo import RunState, RunStore
 
 # RunStore must satisfy the graph's recorder protocol (checked by mypy).
 _RUN_STORE_IS_RECORDER: type[RunRecorder] = RunStore
@@ -257,6 +262,275 @@ async def test_run_span_has_no_exception_text() -> None:
             assert "SECRET-MARKER" not in repr(dict(event.attributes or {}))
     run_span = next(s for s in spans if s.name == "briefing.run")
     assert run_span.status.description is None
+
+
+async def test_call_budget_stops_run() -> None:
+    runs = FakeRuns()
+    store = MemoryBriefingStore()
+    llm = FakeLlm(["nope", "nope", GOOD_REPLY])
+    deps = make_deps(llm, runs=runs, store=store, limits=RunLimits(max_llm_calls=2))
+    result = await run_briefing(deps, InMemorySaver(), run_date=RUN_DATE, tz=TZ)
+    assert (result.status, result.error_code) == ("failed", "budget_calls")
+    assert len(llm.calls) == 2
+    assert runs.llm_calls[result.run_id] == 2
+    assert runs.finished[result.run_id] == ("failed", None, "budget_calls")
+    assert store.saved == {}
+    refused = [detail for _, name, status, detail in runs.steps if name == "repair"][-1]
+    assert refused == {
+        "call": "briefing",
+        "attempts": 0,
+        "fallback": "none",
+        "error": "BudgetExceededError",
+    }
+
+
+async def test_cost_budget_stops_run() -> None:
+    runs = FakeRuns()
+    store = MemoryBriefingStore()
+    second = LlmReply(GOOD_REPLY, "fake/model", LlmUsage(0, 0, Decimal("0.03")), attempts=2)
+    llm = FakeLlm(["nope", second], cost=Decimal("0.03"))
+    deps = make_deps(llm, runs=runs, store=store)
+    result = await run_briefing(deps, InMemorySaver(), run_date=RUN_DATE, tz=TZ)
+    assert (result.status, result.error_code) == ("failed", "budget_cost")
+    assert runs.cost[result.run_id] == Decimal("0.06")
+    assert store.saved == {}
+    repair = [(status, detail) for _, name, status, detail in runs.steps if name == "repair"]
+    assert repair == [
+        (
+            "error",
+            {"call": "briefing", "attempts": 2, "fallback": "none", "error": "BudgetExceededError"},
+        )
+    ]
+
+
+async def test_budget_failure_not_resumed() -> None:
+    saver = InMemorySaver()
+    runs = FakeRuns()
+    loader = TaskLoader()
+    deps = make_deps(
+        FakeLlm(["nope", "nope"]), runs=runs, load_tasks=loader, limits=RunLimits(max_llm_calls=2)
+    )
+    first = await run_briefing(deps, saver, run_date=RUN_DATE, tz=TZ)
+    assert first.error_code == "budget_calls"
+    llm = FakeLlm([GOOD_REPLY])
+    resumed = await run_briefing(
+        make_deps(llm, runs=runs, load_tasks=loader), saver, resume_run_id=first.run_id
+    )
+    assert (resumed.status, resumed.error_code) == ("failed", "budget_calls")
+    assert (resumed.items, resumed.problems) == (0, [])
+    assert llm.calls == []
+    assert loader.calls == 1
+    assert runs.finish_calls == [("failed", None, "budget_calls")]
+
+
+class SlowLlm:
+    """Answers after `delay_s`; `started` is set once `complete` is entered."""
+
+    def __init__(self, delay_s: float) -> None:
+        self.delay_s = delay_s
+        self.calls = 0
+        self.started = asyncio.Event()
+
+    async def complete(
+        self, *, system: str, user: str, json_schema: dict[str, Any] | None = None
+    ) -> LlmReply:
+        self.calls += 1
+        self.started.set()
+        await asyncio.sleep(self.delay_s)
+        return LlmReply(GOOD_REPLY, "fake/model", LlmUsage(0, 0, Decimal("0.001")))
+
+
+# The budget leaves `load_inputs` and `screen` ample time on a slow runner; the model
+# call then sleeps far past it, so the timer always fires inside `generate`.
+TIMEOUT_S = 0.5
+
+
+async def _timed_out_run(runs: FakeRuns, saver: InMemorySaver) -> uuid.UUID:
+    llm = SlowLlm(30.0)
+    deps = make_deps(llm, runs=runs, limits=RunLimits(timeout_s=TIMEOUT_S))
+    result = await run_briefing(deps, saver, run_date=RUN_DATE, tz=TZ)
+    assert llm.started.is_set(), "the run timed out before the model was called"
+    assert (result.status, result.error_code) == ("failed", "run_timeout")
+    return result.run_id
+
+
+async def test_run_timeout_cancels_and_is_resumable() -> None:
+    saver = InMemorySaver()
+    runs = FakeRuns()
+    run_id = await _timed_out_run(runs, saver)
+    generate = [(status, detail) for _, name, status, detail in runs.steps if name == "generate"]
+    assert generate == [
+        ("timeout", {"call": "briefing", "attempts": 1, "fallback": "none", "error": "run_timeout"})
+    ]
+    resumed = await run_briefing(make_deps(SlowLlm(0.0), runs=runs), saver, resume_run_id=run_id)
+    assert resumed.status == "succeeded"
+    assert runs.finished[run_id] == ("succeeded", "allow", None)
+
+
+async def test_run_timeout_finishes_run_once() -> None:
+    runs = FakeRuns()
+    await _timed_out_run(runs, InMemorySaver())
+    assert runs.finish_calls == [("failed", None, "run_timeout")]
+
+
+async def test_run_timeout_resume_carries_counters() -> None:
+    saver = InMemorySaver()
+    runs = FakeRuns()
+    run_id = await _timed_out_run(runs, saver)
+    assert runs.llm_calls[run_id] == 1
+    await run_briefing(make_deps(SlowLlm(0.0), runs=runs), saver, resume_run_id=run_id)
+    assert runs.llm_calls[run_id] == 2
+
+
+class WrappingLlm:
+    """Turns the timer's cancellation into another exception, as a wrapping layer might."""
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+
+    async def complete(
+        self, *, system: str, user: str, json_schema: dict[str, Any] | None = None
+    ) -> LlmReply:
+        self.started.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            raise RuntimeError("wrapped cancel") from None
+        raise AssertionError("unreachable")
+
+
+async def test_wrapped_cancel_after_deadline_is_run_timeout() -> None:
+    runs = FakeRuns()
+    llm = WrappingLlm()
+    deps = make_deps(llm, runs=runs, limits=RunLimits(timeout_s=TIMEOUT_S))
+    result = await run_briefing(deps, InMemorySaver(), run_date=RUN_DATE, tz=TZ)
+    assert llm.started.is_set()
+    assert (result.status, result.error_code) == ("failed", "run_timeout")
+    assert runs.finish_calls == [("failed", None, "run_timeout")]
+
+
+class Crash(BaseException):
+    """Stands in for the process dying mid-step: no handler in the app catches it."""
+
+
+class CrashingLlm:
+    async def complete(
+        self, *, system: str, user: str, json_schema: dict[str, Any] | None = None
+    ) -> LlmReply:
+        raise Crash
+
+
+async def test_resume_of_interrupted_run_records_unknown_step() -> None:
+    saver = InMemorySaver()
+    runs = FakeRuns()
+    loader = TaskLoader()
+    with pytest.raises(Crash):
+        await run_briefing(
+            make_deps(CrashingLlm(), runs=runs, load_tasks=loader), saver, run_date=RUN_DATE, tz=TZ
+        )
+    (run_id,) = runs.run_dates
+    assert await runs.run_state(run_id) == RunState("in_progress", None)
+    assert runs.finish_calls == []
+    assert [name for _, name, _, _ in runs.steps] == ["load_inputs", "screen"]
+
+    resumed = await run_briefing(
+        make_deps(FakeLlm([GOOD_REPLY]), runs=runs, load_tasks=loader),
+        saver,
+        resume_run_id=run_id,
+    )
+    assert resumed.status == "succeeded"
+    assert runs.finished[run_id] == ("succeeded", "allow", None)
+    generate = [(status, detail) for _, name, status, detail in runs.steps if name == "generate"]
+    assert generate == [
+        ("unknown", {"reason": "interrupted"}),
+        ("ok", {"call": "briefing", "attempts": 1, "fallback": "none"}),
+    ]
+    assert loader.calls == 1
+
+
+async def test_failed_run_resume_records_no_unknown_step() -> None:
+    saver = InMemorySaver()
+    runs = FakeRuns()
+    first = await run_briefing(
+        make_deps(FakeLlm([LlmError("RateLimitError (HTTP 429)")]), runs=runs),
+        saver,
+        run_date=RUN_DATE,
+        tz=TZ,
+    )
+    assert first.status == "failed"
+    resumed = await run_briefing(
+        make_deps(FakeLlm([GOOD_REPLY]), runs=runs), saver, resume_run_id=first.run_id
+    )
+    assert resumed.status == "succeeded"
+    assert [status for _, _, status, _ in runs.steps if status == "unknown"] == []
+    generate = [status for _, name, status, _ in runs.steps if name == "generate"]
+    assert generate == ["error", "ok"]
+
+
+async def test_calendar_auth_failure_fails_run_not_degraded() -> None:
+    runs = FakeRuns()
+    store = MemoryBriefingStore()
+    llm = FakeLlm([TASK_ONLY_REPLY])
+    source = FailingCalendar(CalendarAuthError(400))
+    deps = make_deps(llm, runs=runs, store=store, source=source)
+    result = await run_briefing(deps, InMemorySaver(), run_date=RUN_DATE, tz=TZ)
+    assert (result.status, result.error_code, result.degraded) == ("failed", "calendar_auth", [])
+    assert runs.finished[result.run_id] == ("failed", None, "calendar_auth")
+    assert runs.degraded == []
+    assert llm.calls == [] and store.saved == {}
+
+    # A transient calendar failure, by contrast, degrades and still succeeds.
+    transient = FailingCalendar(CalendarError("Google Calendar request failed: HTTP 503"))
+    deps = make_deps(FakeLlm([TASK_ONLY_REPLY]), runs=runs, source=transient)
+    degraded = await run_briefing(deps, InMemorySaver(), run_date=RUN_DATE, tz=TZ)
+    assert (degraded.status, degraded.degraded) == ("succeeded", ["calendar"])
+    assert runs.degraded == [degraded.run_id]
+
+
+async def test_crash_during_resumed_timeout_records_unknown() -> None:
+    saver = InMemorySaver()
+    runs = FakeRuns()
+    run_id = await _timed_out_run(runs, saver)
+    with pytest.raises(Crash):
+        await run_briefing(make_deps(CrashingLlm(), runs=runs), saver, resume_run_id=run_id)
+    # The resume reopened the run, so the crash leaves it `in_progress`, not `run_timeout`.
+    assert runs.reopened == [run_id]
+    assert await runs.run_state(run_id) == RunState("in_progress", None)
+
+    resumed = await run_briefing(make_deps(SlowLlm(0.0), runs=runs), saver, resume_run_id=run_id)
+    assert resumed.status == "succeeded"
+    generate = [status for _, name, status, _ in runs.steps if name == "generate"]
+    assert generate == ["timeout", "unknown", "ok"]
+    (unknown,) = [d for _, _, status, d in runs.steps if status == "unknown"]
+    assert unknown == {"reason": "interrupted"}
+    assert runs.reopened == [run_id]  # an in_progress run is not reopened again
+
+
+class CrashAfterMarkRuns(FakeRuns):
+    """The process dies right after `mark_degraded(True)` commits, before the checkpoint."""
+
+    async def mark_degraded(self, run_id: uuid.UUID, degraded: bool = True) -> None:
+        await super().mark_degraded(run_id, degraded)
+        if degraded:
+            raise Crash
+
+
+async def test_clean_rerun_clears_stale_degraded_flag() -> None:
+    saver = InMemorySaver()
+    runs = CrashAfterMarkRuns()
+    down = FailingCalendar(CalendarError("Google Calendar request failed: HTTP 503"))
+    with pytest.raises(Crash):
+        await run_briefing(
+            make_deps(FakeLlm([]), runs=runs, source=down), saver, run_date=RUN_DATE, tz=TZ
+        )
+    (run_id,) = runs.run_dates
+    assert runs.degraded_flag[run_id] is True
+
+    resumed = await run_briefing(
+        make_deps(FakeLlm([GOOD_REPLY]), runs=runs), saver, resume_run_id=run_id
+    )
+    assert (resumed.status, resumed.degraded) == ("succeeded", [])
+    assert runs.degraded_flag[run_id] is False
 
 
 @pytest.mark.db

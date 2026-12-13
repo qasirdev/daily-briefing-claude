@@ -13,6 +13,7 @@ import httpx
 from pydantic import SecretStr
 
 from backend.app.features.calendar.source import (
+    CalendarAuthError,
     CalendarError,
     CalendarEvent,
     CalendarScopeError,
@@ -71,7 +72,11 @@ class GoogleCalendarSource:
         await self.aclose()
 
     async def _send(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
-        """Send with timeout and bounded retries; errors carry the status only."""
+        """Send with timeout and bounded retries; errors carry the status only.
+
+        429, 5xx, timeouts and transport errors are retried. Any other 4xx is permanent
+        (e.g. a revoked refresh token) and raises `CalendarAuthError` at once.
+        """
         for attempt in range(self._max_retries + 1):
             reason: str
             try:
@@ -83,7 +88,7 @@ class GoogleCalendarSource:
                     return resp
                 reason = f"HTTP {resp.status_code}"
                 if resp.status_code != 429 and resp.status_code < 500:
-                    raise CalendarError(f"Google Calendar request failed: {reason}")
+                    raise CalendarAuthError(resp.status_code)
             if attempt >= self._max_retries:
                 raise CalendarError(
                     f"Google Calendar request failed after {attempt + 1} attempts: {reason}"

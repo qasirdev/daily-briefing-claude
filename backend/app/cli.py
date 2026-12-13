@@ -33,7 +33,12 @@ from backend.app.features.calendar.fixture import load_fixture
 from backend.app.features.calendar.google import GoogleCalendarSource
 from backend.app.features.calendar.source import CalendarSource
 from backend.app.features.config.settings import Settings, load_settings
-from backend.app.features.db.session import make_engine, make_sessionmaker
+from backend.app.features.db.session import (
+    DB_CONNECTION_ERRORS,
+    make_engine,
+    make_sessionmaker,
+    with_connect_timeout,
+)
 from backend.app.features.evals.cases import EvalCase, load_cases
 from backend.app.features.evals.judge import judge_from_settings
 from backend.app.features.evals.runner import (
@@ -48,6 +53,7 @@ from backend.app.features.evals.runner import (
     write_recordings,
 )
 from backend.app.features.llm.client import LlmClient, client_from_settings
+from backend.app.features.runs.limits import RunLimits
 from backend.app.features.runs.repo import RunStore, RunView
 from backend.app.features.runs.tracing import disable_third_party_tracing
 from backend.app.features.schedule.schedule import next_run_at
@@ -83,6 +89,9 @@ class RunLike(Protocol):
     @property
     def status(self) -> str: ...
 
+    @property
+    def error_code(self) -> str | None: ...
+
 
 class RunLookup(Protocol):
     async def has_succeeded_run(self, run_date: date) -> bool: ...
@@ -112,7 +121,7 @@ async def run_lock(settings: Settings) -> AsyncIterator[bool]:
     It uses its own unpooled connection, so no pool recycling can drop it. A transaction-mode
     pooler would break session locks: `DATABASE_URL` must be a direct or session-mode URL.
     """
-    engine = create_async_engine(settings.database_url, poolclass=NullPool)
+    engine = create_async_engine(with_connect_timeout(settings.database_url), poolclass=NullPool)
     try:
         async with engine.connect() as conn:
             conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
@@ -179,10 +188,18 @@ async def build_deps(settings: Settings) -> AsyncIterator[CliContext]:
                 llm=client_from_settings(settings),
                 store=SqlBriefingStore(maker),
                 runs=runs,
+                limits=RunLimits.from_settings(settings),
             )
             yield CliContext(deps, saver)
     finally:
         await engine.dispose()
+
+
+def _resumable(run: RunLike) -> bool:
+    """An interrupted run, or one that hit the run timeout (budget failures are final)."""
+    return run.status == "in_progress" or (
+        run.status == "failed" and run.error_code == "run_timeout"
+    )
 
 
 async def _run(
@@ -200,8 +217,12 @@ async def _run(
                     print("already done")
                     return 0
                 existing = await runs.find_run_for_day(today)
-                if existing is not None and existing.status == "in_progress":
+                if existing is not None and _resumable(existing):
                     resume_id = existing.id
+            if resume_id is not None:
+                before = await runs.get_run(resume_id)
+                if before is not None:  # an unknown id gets only `error: unknown_run`
+                    print(f"resuming after: {before.last_confirmed_step or 'start'}")
             async with build_deps(settings) as ctx:
                 result = await run_briefing(
                     ctx.graph_deps,
@@ -219,6 +240,8 @@ async def _run(
         print(f"error: {result.error_code}")
     if result.problems:
         print(f"problems: {', '.join(result.problems)}")
+    if result.degraded:
+        print(f"degraded: {', '.join(result.degraded)}")
     print(f"cost: ${cost}")
     print(f"next run: {next_run_at(datetime.now(UTC), settings.briefing_tz, settings.briefing_at)}")
     return 0 if result.status == "succeeded" else 1
@@ -335,7 +358,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         settings = load_settings(resolve=_run_secrets)
     if args.command == "run":
-        return asyncio.run(_run(settings, args.date, args.resume, args.force))
+        try:
+            return asyncio.run(_run(settings, args.date, args.resume, args.force))
+        except DB_CONNECTION_ERRORS:
+            # Code only: the driver message carries the host and user (rules 2 and 12).
+            print("error: database_unavailable", file=sys.stderr)
+            return 1
     if args.command == "serve":
         _serve(settings, args.port)
         return 0

@@ -40,3 +40,9 @@ input {
 .error {
   color: #b00020;
 }
+
+.banner {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid #e0b000;
+  background: #fff8e1;
+}

@@ -25,5 +25,13 @@ class CalendarScopeError(CalendarError):
     """The granted OAuth scope is not exactly the read-only events scope."""
 
 
+class CalendarAuthError(CalendarError):
+    """A permanent HTTP 4xx (not 429), e.g. a revoked refresh token. Carries the status only."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__(f"Google Calendar request failed: HTTP {status}")
+        self.status = status
+
+
 class CalendarSource(Protocol):
     async def events_for_day(self, day: date, tz: ZoneInfo) -> list[CalendarEvent]: ...

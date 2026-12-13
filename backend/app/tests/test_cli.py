@@ -5,7 +5,7 @@ import logging
 import os
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -21,6 +21,7 @@ from backend.app.features.briefing.graph import GraphDeps
 from backend.app.features.briefing.service import RunResult
 from backend.app.features.config.settings import Settings
 from backend.app.features.db.session import libpq_url
+from backend.app.features.runs.limits import RunLimits
 from backend.app.features.runs.repo import RunView
 from backend.app.features.web.testing import make_settings
 
@@ -29,7 +30,12 @@ RUN_ID = uuid.uuid4()
 EXISTING_ID = uuid.uuid4()
 
 
-def run_view(run_id: uuid.UUID, status: str = "succeeded", cost: str = "0.012345") -> RunView:
+def run_view(
+    run_id: uuid.UUID,
+    status: str = "succeeded",
+    cost: str = "0.012345",
+    last_confirmed_step: str | None = None,
+) -> RunView:
     now = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
     return RunView(
         id=run_id,
@@ -44,14 +50,27 @@ def run_view(run_id: uuid.UUID, status: str = "succeeded", cost: str = "0.012345
         cost_usd=Decimal(cost),
         verdict=None,
         error_code=None,
+        llm_calls=1,
+        degraded=False,
         steps=[],
+        last_confirmed_step=last_confirmed_step,
     )
 
 
 class FakeRuns:
-    def __init__(self, existing_status: str | None, succeeded: bool = False) -> None:
+    def __init__(
+        self,
+        existing_status: str | None,
+        succeeded: bool = False,
+        existing_error: str | None = None,
+        last_confirmed: str | None = None,
+        unknown_ids: frozenset[uuid.UUID] = frozenset(),
+    ) -> None:
         self.existing_status = existing_status
         self.succeeded = succeeded
+        self.existing_error = existing_error
+        self.last_confirmed = last_confirmed
+        self.unknown_ids = unknown_ids
 
     async def has_succeeded_run(self, run_date: date) -> bool:
         return self.succeeded
@@ -59,10 +78,14 @@ class FakeRuns:
     async def find_run_for_day(self, run_date: date) -> Any:
         if self.existing_status is None:
             return None
-        return SimpleNamespace(id=EXISTING_ID, status=self.existing_status)
+        return SimpleNamespace(
+            id=EXISTING_ID, status=self.existing_status, error_code=self.existing_error
+        )
 
     async def get_run(self, run_id: uuid.UUID) -> RunView | None:
-        return run_view(run_id)
+        if run_id in self.unknown_ids:
+            return None
+        return run_view(run_id, last_confirmed_step=self.last_confirmed)
 
 
 class Env:
@@ -73,6 +96,9 @@ class Env:
         self.closed = False
         self.result = RunResult(RUN_ID, "succeeded", 3, [])
         self.existing_status: str | None = None
+        self.existing_error: str | None = None
+        self.last_confirmed: str | None = None
+        self.unknown_ids: set[uuid.UUID] = set()
         self.succeeded = False
         self.deps_built = 0
 
@@ -83,7 +109,13 @@ def env(monkeypatch: pytest.MonkeyPatch) -> Env:
 
     @asynccontextmanager
     async def open_runs(settings: Settings) -> AsyncIterator[cli.RunLookup]:
-        yield FakeRuns(state.existing_status, state.succeeded)
+        yield FakeRuns(
+            state.existing_status,
+            state.succeeded,
+            state.existing_error,
+            state.last_confirmed,
+            frozenset(state.unknown_ids),
+        )
 
     @asynccontextmanager
     async def build_deps(settings: Settings) -> AsyncIterator[cli.CliContext]:
@@ -135,6 +167,20 @@ def test_in_progress_run_is_resumed(env: Env) -> None:
     assert [c["resume_run_id"] for c in env.calls] == [EXISTING_ID]
 
 
+def test_run_timeout_run_is_auto_resumed(env: Env) -> None:
+    env.existing_status = "failed"
+    env.existing_error = "run_timeout"
+    assert cli.main(["run", "--date", "2026-12-14"]) == 0
+    assert [c["resume_run_id"] for c in env.calls] == [EXISTING_ID]
+
+
+def test_budget_failed_run_is_not_resumed(env: Env) -> None:
+    env.existing_status = "failed"
+    env.existing_error = "budget_calls"
+    assert cli.main(["run", "--date", "2026-12-14"]) == 0
+    assert [c["resume_run_id"] for c in env.calls] == [None]
+
+
 def test_force_starts_new_run(env: Env) -> None:
     env.existing_status = "succeeded"
     assert cli.main(["run", "--date", "2026-12-14", "--force"]) == 0
@@ -164,6 +210,35 @@ def test_failed_run_exits_1(env: Env, capsys: pytest.CaptureFixture[str]) -> Non
     assert cli.main(["run", "--date", "2026-12-14"]) == 1
     out = capsys.readouterr().out
     assert "failed" in out and "validation_failed" in out
+
+
+def test_cli_resume_prints_last_confirmed_step(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env.existing_status = "in_progress"
+    env.last_confirmed = "screen"
+    assert cli.main(["run", "--date", "2026-12-14"]) == 0
+    assert "resuming after: screen" in capsys.readouterr().out
+
+    env.last_confirmed = None  # crashed before any step was confirmed
+    assert cli.main(["run", "--resume", str(RUN_ID)]) == 0
+    assert "resuming after: start" in capsys.readouterr().out
+
+    env.unknown_ids = {RUN_ID}  # no such run: no resume line, only the error
+    assert cli.main(["run", "--resume", str(RUN_ID)]) == 0
+    assert "resuming after" not in capsys.readouterr().out
+
+    env.existing_status = None  # a new run is not a resume
+    assert cli.main(["run", "--date", "2026-12-14"]) == 0
+    assert "resuming after" not in capsys.readouterr().out
+
+
+def test_run_prints_degraded(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["run", "--date", "2026-12-14"]) == 0
+    assert "degraded" not in capsys.readouterr().out
+    env.result = RunResult(RUN_ID, "succeeded", 1, [], degraded=["calendar"])
+    assert cli.main(["run", "--date", "2026-12-14"]) == 0
+    assert "degraded: calendar" in capsys.readouterr().out
 
 
 @pytest.mark.db
@@ -292,6 +367,25 @@ def test_http_client_loggers_quiet_below_warning() -> None:
     for name in ("httpx", "httpcore"):
         assert logging.getLogger(name).getEffectiveLevel() == logging.WARNING
         assert not logging.getLogger(name).isEnabledFor(logging.INFO)
+
+
+async def test_build_deps_passes_run_limits_from_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pydantic import SecretStr
+
+    @asynccontextmanager
+    async def checkpointer(settings: Settings) -> AsyncIterator[Any]:
+        yield SimpleNamespace()  # no database: the engine below never connects
+
+    monkeypatch.setattr(cli, "postgres_checkpointer", checkpointer)
+    settings = make_settings()
+    settings.openrouter_api_key = SecretStr("sk-or-test")
+    settings.run_max_llm_calls = 4
+    settings.run_max_cost_usd = Decimal("0.02")
+    settings.run_timeout_s = 9.0
+    async with cli.build_deps(settings) as ctx:
+        assert ctx.graph_deps.limits == RunLimits(4, Decimal("0.02"), 9.0)
 
 
 async def test_default_calendar_is_the_fixture_source() -> None:
@@ -429,3 +523,63 @@ def test_run_with_google_source_resolves_google_secrets(monkeypatch: pytest.Monk
     monkeypatch.setattr(cli, "_run", fake_run)
     assert cli.main(["run"]) == 0
     assert sorted(calls) == ["svc-db", "svc-gid", "svc-gr", "svc-gs", "svc-or"]
+
+
+def test_run_exits_1_when_database_unavailable(
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.undo()  # real run_lock against an unreachable URL
+    settings = make_settings().model_copy(
+        update={"database_url": "postgresql+psycopg://u:secretpw@127.0.0.1:1/x"}
+    )
+    built: list[int] = []
+
+    @asynccontextmanager
+    async def build_deps(settings: Settings) -> AsyncIterator[cli.CliContext]:
+        built.append(1)
+        yield cli.CliContext(SimpleNamespace(), SimpleNamespace())  # type: ignore[arg-type]
+
+    monkeypatch.setattr(cli, "load_settings", lambda **_: settings)
+    monkeypatch.setattr(cli, "build_deps", build_deps)
+    assert cli.main(["run"]) == 1
+    captured = capsys.readouterr()
+    assert "error: database_unavailable" in captured.err
+    assert "Traceback" not in captured.err + captured.out
+    for leak in ("secretpw", "127.0.0.1"):
+        assert leak not in captured.err + captured.out
+    assert built == []
+
+
+def test_missing_fixture_is_not_reported_as_database_unavailable(
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Any,
+) -> None:
+    monkeypatch.undo()
+    settings = make_settings().model_copy(
+        update={"calendar_fixture_path": tmp_path / "missing.json"}
+    )
+
+    @asynccontextmanager
+    async def run_lock(settings: Settings) -> AsyncIterator[bool]:
+        yield True
+
+    @asynccontextmanager
+    async def open_runs(settings: Settings) -> AsyncIterator[cli.RunLookup]:
+        yield FakeRuns(None)
+
+    @asynccontextmanager
+    async def build_deps(settings: Settings) -> AsyncIterator[cli.CliContext]:
+        await cli._open_calendar(settings, AsyncExitStack())
+        yield cli.CliContext(SimpleNamespace(), SimpleNamespace())  # type: ignore[arg-type]
+
+    monkeypatch.setattr(cli, "load_settings", lambda **_: settings)
+    monkeypatch.setattr(cli, "run_lock", run_lock)
+    monkeypatch.setattr(cli, "open_runs", open_runs)
+    monkeypatch.setattr(cli, "build_deps", build_deps)
+    with pytest.raises(FileNotFoundError):
+        cli.main(["run"])
+    assert "database_unavailable" not in capsys.readouterr().err

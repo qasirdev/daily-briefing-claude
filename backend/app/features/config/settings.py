@@ -2,9 +2,10 @@
 
 from collections.abc import Callable, Collection
 from datetime import time
+from decimal import Decimal
 from typing import Annotated, Any, Literal, get_args
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from backend.app.features.config.keychain import (
@@ -36,7 +37,13 @@ class Settings(BaseSettings):
     llm_fallback_model: str = "local/llama-3-8b"
     llm_judge_model: str = "anthropic/claude-haiku-5.5"
     llm_timeout_s: float = 60.0
+    llm_max_output_tokens: int = Field(default=1500, ge=1)
     openrouter_data_collection: Literal["allow", "deny"] = "deny"
+
+    # Per-run limits: a run that hits one stops (spec 009).
+    run_max_llm_calls: int = Field(default=10, ge=1)
+    run_max_cost_usd: Decimal = Field(default=Decimal("0.05"), gt=0)
+    run_timeout_s: float = Field(default=300.0, gt=0)
 
     google_client_id: str | None = None
     google_client_secret: SecretStr | None = None
