@@ -21,8 +21,6 @@ class BriefingReader(Protocol):
 
     async def latest(self) -> BriefingView | None: ...
 
-
-class BriefingReviewer(Protocol):
     async def review(
         self, briefing_id: uuid.UUID, run_id: uuid.UUID, action: ReviewAction
     ) -> ReviewOutcome: ...
@@ -34,13 +32,6 @@ class RunReader(Protocol):
 
 def get_briefing_store(request: Request) -> BriefingReader:
     store: BriefingReader | None = request.app.state.briefing_store
-    if store is None:
-        raise RuntimeError("App was built without a database sessionmaker")
-    return store
-
-
-def get_briefing_reviewer(request: Request) -> BriefingReviewer:
-    store: BriefingReviewer | None = request.app.state.briefing_store
     if store is None:
         raise RuntimeError("App was built without a database sessionmaker")
     return store
@@ -91,20 +82,20 @@ async def review_briefing(
     briefing_id: str,
     run_id: Annotated[str, Form()],
     action: Annotated[str, Form()],
-    store: Annotated[BriefingReviewer, Depends(get_briefing_reviewer)],
+    store: Annotated[BriefingReader, Depends(get_briefing_store)],
 ) -> Response:
-    try:
-        run_uuid = uuid.UUID(run_id)
-    except ValueError:
-        return Response("Invalid review request", status_code=422)
-    if action not in ("publish", "discard"):
-        return Response("Invalid review request", status_code=422)
     try:
         target = uuid.UUID(briefing_id)
     except ValueError:
         return templates.TemplateResponse(
             request, "not_found.html", {"what": "Briefing"}, status_code=404
         )
+    try:
+        run_uuid = uuid.UUID(run_id)
+    except ValueError:
+        return Response("Invalid review request", status_code=422)
+    if action not in ("publish", "discard"):
+        return Response("Invalid review request", status_code=422)
     review_action: ReviewAction = "publish" if action == "publish" else "discard"
     outcome = await store.review(target, run_uuid, review_action)
     if outcome == "changed":

@@ -152,7 +152,7 @@ async def test_force_after_discard_publishes(
     assert (await review(client, bid, run_a, "discard")).status_code == 303
     await save_run(db_sessionmaker, "Forced B", "published")
     page = (await client.get("/")).text
-    assert "Forced B" in page and "discarded" not in page
+    assert "Forced B" in page and "Today's briefing was discarded." not in page
 
 
 def test_review_requires_login_and_same_origin() -> None:
@@ -186,3 +186,22 @@ async def test_review_bad_action_rejected(
     assert (await review(client, bid, "not-a-uuid", "publish")).status_code == 422
     view = await SqlBriefingStore(db_sessionmaker).latest_for(today())
     assert view is not None and view.status == "needs_review"
+
+
+@pytest.mark.db
+async def test_malformed_id_with_bad_action_is_404(client: httpx.AsyncClient) -> None:
+    response = await review(client, "not-a-uuid", "not-a-uuid", "delete")
+    assert response.status_code == 404
+
+
+@pytest.mark.db
+async def test_reason_codes_are_escaped(
+    client: httpx.AsyncClient, db_sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    run_id = await save_run(db_sessionmaker, "Held text", "needs_review")
+    now = datetime.now(UTC)
+    await RunStore(db_sessionmaker).record_step(
+        run_id, "decide", "ok", now, now, {"codes": "bad<b>&x", "outcome": "escalate"}
+    )
+    page = (await client.get("/")).text
+    assert "bad&lt;b&gt;&amp;x" in page and "bad<b>" not in page

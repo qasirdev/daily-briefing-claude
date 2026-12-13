@@ -155,6 +155,8 @@ class SqlBriefingStore:
             )
         if current_run is None:
             return "not_found"
+        # Same run but no longer held covers both "reviewed already" and "never held"
+        # (published straight away): either way it is a 409 and nothing changed.
         return "replaced" if current_run != run_id else "already_reviewed"
 
     async def latest_for(self, day: date) -> BriefingView | None:

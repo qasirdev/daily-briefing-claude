@@ -70,7 +70,8 @@ The scheduled `run` command that produces the day's briefing exactly once, the l
 46. `test_review_requires_login_and_same_origin`: anonymous gives 303 to `/login`; a missing or foreign Origin gives 403.
 47. `test_review_unknown_id_404` (db): an unknown or malformed briefing id gives 404.
 48. `test_review_bad_action_rejected` (db): `action=delete` or a malformed `run_id` gives 422 and changes nothing.
-
+49. `test_malformed_id_with_bad_action_is_404` (db): a malformed briefing id gives 404 even with a bad `action` and `run_id`.
+50. `test_reason_codes_are_escaped` (db): a reason code containing `<` and `&` is rendered escaped.
 
 ## Out of scope
 - The eval command (Task 13), scheduling the job (launchd), HTTPS, multi-user.
