@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Daily briefing{% endblock %}
+{% block content %}
+{% if view %}
+<h1>Daily briefing{% if older %} <small>from {{ view.briefing_date.isoformat() }}</small>{% else %} <small>{{ view.briefing_date.isoformat() }}</small>{% endif %}</h1>
+<p><a href="/runs/{{ view.run_id }}">Run details</a></p>
+<ol>
+  {% for item in view.items %}
+  <li>
+    <span class="priority">P{{ item.priority }}</span>
+    <span class="badge {{ item.label }}">{{ item.label }}</span>
+    {{ item.text }}
+    <span class="sources">
+      {% for source in item.sources %}
+      {% if source.kind == "task" %}<a class="chip" href="/tasks#task-{{ source.id }}">task</a>{% else %}<span class="chip">event {{ source.id[:8] }}</span>{% endif %}
+      {% endfor %}
+    </span>
+  </li>
+  {% else %}
+  <li>Nothing needs attention.</li>
+  {% endfor %}
+</ol>
+{% else %}
+<h1>Daily briefing</h1>
+<p>No briefing yet.</p>
+{% endif %}
+{% endblock %}

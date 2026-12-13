@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.features.web.app import create_app
-from backend.app.features.web.tests.test_auth import SAME_ORIGIN, TOKEN, make_settings
+from backend.app.features.web.testing import SAME_ORIGIN, TOKEN, make_settings
 
 
 @pytest.fixture
@@ -102,3 +102,13 @@ async def test_form_missing_title_shows_error(client: httpx.AsyncClient) -> None
         assert "text/html" in response.headers["content-type"]
         assert "Check the task fields" in response.text
     assert (await client.get("/api/tasks")).json() == []
+
+
+@pytest.mark.db
+async def test_non_integer_priority_rerenders_page_with_422(client: httpx.AsyncClient) -> None:
+    response = await client.post(
+        "/tasks", data={"title": "Call bank", "priority": "high"}, headers=SAME_ORIGIN
+    )
+    assert response.status_code == 422
+    assert "text/html" in response.headers["content-type"]
+    assert "Check the task fields" in response.text

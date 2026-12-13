@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Run {{ run.id }}{% endblock %}
+{% block content %}
+<h1>Run <small>{{ run.run_date.isoformat() }}</small></h1>
+<dl>
+  <dt>Run id</dt><dd>{{ run.id }}</dd>
+  <dt>Status</dt><dd>{{ run.status }}</dd>
+  <dt>Verdict</dt><dd>{{ run.verdict or "none" }}</dd>
+  {% if run.error_code %}<dt>Error</dt><dd>{{ run.error_code }}</dd>{% endif %}
+  <dt>Models</dt><dd>{{ run.models or "none" }}</dd>
+  <dt>Prompt</dt><dd>{{ run.prompt_version or "none" }}</dd>
+  <dt>Tokens</dt><dd>{{ run.input_tokens }} in, {{ run.output_tokens }} out</dd>
+  <dt>Cost</dt><dd>${{ run.cost_usd }}</dd>
+</dl>
+<h2>Steps</h2>
+<table>
+  <thead><tr><th>Step</th><th>Status</th><th>Duration</th></tr></thead>
+  <tbody>
+    {% for step in steps %}
+    <tr><td>{{ step.name }}</td><td>{{ step.status }}</td><td>{{ step.ms }} ms</td></tr>
+    {% else %}
+    <tr><td colspan="3">No steps recorded.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+<p><a href="/">Back to the briefing</a></p>
+{% endblock %}

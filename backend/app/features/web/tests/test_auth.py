@@ -9,35 +9,24 @@ from fastapi import Depends, FastAPI
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from jinja2 import BaseLoader, ChoiceLoader
-from pydantic import SecretStr
 from starlette.requests import Request
 from starlette.routing import Mount
 
-from backend.app.features.config.settings import Settings
 from backend.app.features.web.app import add_template_dir, create_app, get_session, templates
 from backend.app.features.web.auth import require_user, same_origin
-
-TOKEN = "correct-token-0123456"  # noqa: S105
-SECRET = "s" * 32  # noqa: S105
-SAME_ORIGIN = {"Origin": "http://testserver"}
-
-
-def make_settings(
-    token: str | None = TOKEN,
-    secret: str | None = SECRET,
-    allowed_hosts: list[str] | None = None,
-) -> Settings:
-    return Settings(  # type: ignore[call-arg]
-        _env_file=None,
-        app_access_token=SecretStr(token) if token is not None else None,
-        session_secret=SecretStr(secret) if secret is not None else None,
-        allowed_hosts=allowed_hosts or ["testserver"],
-    )
+from backend.app.features.web.testing import (
+    SAME_ORIGIN,
+    TOKEN,
+    EmptyBriefingStore,
+    login,
+    make_settings,
+)
 
 
 @pytest.fixture
 def app() -> FastAPI:
     application = create_app(make_settings(), None)
+    application.state.briefing_store = EmptyBriefingStore()
 
     @application.get("/api/ping", dependencies=[Depends(require_user)])
     async def ping() -> dict[str, bool]:
@@ -49,11 +38,6 @@ def app() -> FastAPI:
 @pytest.fixture
 def client(app: FastAPI) -> TestClient:
     return TestClient(app, follow_redirects=False)
-
-
-def login(client: TestClient) -> None:
-    response = client.post("/login", data={"token": TOKEN}, headers=SAME_ORIGIN)
-    assert response.status_code == 303
 
 
 def test_app_refuses_to_start_without_token() -> None:
@@ -211,3 +195,46 @@ def test_session_cookie_max_age_7_days(client: TestClient) -> None:
 def test_malformed_origin_rejected(client: TestClient) -> None:
     response = client.post("/login", data={"token": TOKEN}, headers={"Origin": "http://["})
     assert response.status_code == 403
+
+
+def test_security_headers_on_every_response(client: TestClient) -> None:
+    responses = [
+        client.get("/login"),
+        client.get("/nope"),
+        client.get("/", headers={"Host": "evil.example"}),
+        client.post("/logout"),
+    ]
+    assert [r.status_code for r in responses] == [200, 404, 400, 403]
+    for response in responses:
+        assert response.headers["x-frame-options"] == "DENY"
+        assert response.headers["content-security-policy"] == "frame-ancestors 'none'"
+
+
+def test_session_cookie_name(client: TestClient) -> None:
+    response = client.post("/login", data={"token": TOKEN}, headers=SAME_ORIGIN)
+    assert response.headers["set-cookie"].startswith("daily_briefing_session=")
+
+
+def test_security_headers_on_unhandled_error() -> None:
+    application = create_app(make_settings(), None)
+
+    @application.get("/boom")
+    async def boom() -> None:
+        raise ValueError("secret task text")
+
+    client = TestClient(application, raise_server_exceptions=False)
+    response = client.get("/boom")
+    assert response.status_code == 500
+    assert response.headers["x-frame-options"] == "DENY"
+    assert response.headers["content-security-policy"] == "frame-ancestors 'none'"
+    assert "secret task text" not in response.text
+
+
+def test_create_app_disables_langsmith_upload(monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    monkeypatch.setenv("LANGCHAIN_TRACING_V2", "true")
+    monkeypatch.setenv("LANGSMITH_API_KEY", "ls-secret")
+    create_app(make_settings(), None)
+    assert os.environ["LANGCHAIN_TRACING_V2"] == "false"
+    assert "LANGSMITH_API_KEY" not in os.environ

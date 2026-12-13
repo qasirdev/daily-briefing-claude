@@ -6,12 +6,13 @@ Spec: `specs/009-runs.md`.
 
 ## Owns
 - `repo.py`: `RunStore`, `RunView`, `StepView`.
-- `tracing.py`: `traced_step`, `set_attrs`, `ALLOWED_ATTRIBUTE_KEYS`, `StepRecorder`.
+- `tracing.py`: `app_span`, `traced_step`, `set_attrs`, `ALLOWED_ATTRIBUTE_KEYS`, `StepRecorder`, `disable_third_party_tracing` (forces LangSmith off; called by the CLI and `create_app`).
 
 ## Contracts
-- `RunStore(sessionmaker)`: `create_run`, `record_step`, `add_usage`, `finish_run`, `find_run_for_day`, `get_run`. One short session per call.
+- `RunStore(sessionmaker)`: `create_run`, `record_step`, `add_usage`, `finish_run` (overwrites an earlier outcome), `find_run_for_day`, `run_ids_before(cutoff)` (no lower bound), `run_exists`, `get_run`. One short session per call.
 - `add_usage` updates in SQL (no read-modify-write); `models` keeps first-seen order, no duplicates.
-- `traced_step(recorder, run_id, name, *, tracer=None)` yields the span; failures record an `error` step and re-raise.
+- `app_span(name, *, tracer=None)`: span with no exception text; ERROR status without description on failure, re-raises. Every app span uses it.
+- `traced_step(recorder, run_id, name, *, tracer=None)` uses `app_span`, yields the span; failures record an `error` step and re-raise.
 - `set_attrs` drops keys outside `ALLOWED_ATTRIBUTE_KEYS`.
 
 ## Never

@@ -157,6 +157,25 @@ class RunStore:
             )
             return result.scalar_one_or_none()
 
+    async def has_succeeded_run(self, run_date: date) -> bool:
+        """True if any run for the date succeeded, whatever ran after it."""
+        async with self._sessionmaker() as session:
+            found = await session.scalar(
+                select(Run.id).where(Run.run_date == run_date, Run.status == "succeeded").limit(1)
+            )
+            return found is not None
+
+    async def run_ids_before(self, cutoff: date) -> list[uuid.UUID]:
+        """Ids of every run whose `run_date` is before `cutoff` (for checkpoint pruning)."""
+        async with self._sessionmaker() as session:
+            result = await session.execute(select(Run.id).where(Run.run_date < cutoff))
+            return list(result.scalars())
+
+    async def run_exists(self, run_id: uuid.UUID) -> bool:
+        async with self._sessionmaker() as session:
+            found = await session.scalar(select(Run.id).where(Run.id == run_id))
+            return found is not None
+
     async def get_run(self, run_id: uuid.UUID) -> RunView | None:
         async with self._sessionmaker() as session:
             # One snapshot for the run and its steps.

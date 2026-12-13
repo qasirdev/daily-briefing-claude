@@ -5,7 +5,7 @@ SQLAlchemy models, async session helpers and Alembic migrations for the daily-br
 database. Spec: `specs/003-db.md`.
 
 ## Owns
-- `models.py`: `Base`, `Task`, `Run`, `RunStep`, `Briefing`, `BriefingItem`.
+- `models.py`: `Base`, `Task`, `Run`, `RunStep`, `Briefing`, `BriefingItem`, `include_app_object`.
 - `session.py`: `make_engine`, `make_sessionmaker`, `libpq_url`.
 - `migrations/` (Alembic, config in `/alembic.ini`), `/docker-compose.yml`, `/scripts/dev_db.sh`.
 - Tables: `tasks`, `runs`, `run_steps`, `briefings`, `briefing_items`. No endpoints.
@@ -16,6 +16,8 @@ database. Spec: `specs/003-db.md`.
 - `backend/conftest.py` fixture `db_sessionmaker`: skips without `TEST_DATABASE_URL`, runs
   `alembic upgrade head` once, truncates the app's tables after each test.
 - Alembic URL: `TEST_DATABASE_URL` if set, else `load_settings().database_url`.
+- `include_app_object` (Alembic `include_object`, used by `env.py` and the drift test) compares
+  only `Base.metadata` tables, so LangGraph's checkpoint tables are never dropped or diffed.
 
 ## Never
 - Change the schema without a new Alembic revision.

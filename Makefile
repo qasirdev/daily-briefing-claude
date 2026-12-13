@@ -1,4 +1,4 @@
-.PHONY: check lint typecheck test context pinned claude setup db-up db-down migrate test-db
+.PHONY: check lint typecheck test context pinned claude setup db-up db-down migrate run serve test-db
 
 check: lint typecheck test context pinned
 
@@ -31,7 +31,13 @@ db-down:
 	scripts/dev_db.sh down
 
 migrate:
-	uv run alembic upgrade head
+	uv run python -m backend.app.cli migrate
+
+run:
+	uv run python -m backend.app.cli run
+
+serve:
+	uv run python -m backend.app.cli serve
 
 test-db:
 	TEST_DATABASE_URL=postgresql+psycopg://briefing:briefing@localhost:54329/briefing uv run pytest -m db

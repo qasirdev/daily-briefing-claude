@@ -1,0 +1,169 @@
+"""Shared fakes for the briefing graph and service tests (invented data only)."""
+
+import json
+import uuid
+from datetime import UTC, date, datetime
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from opentelemetry.trace import Tracer
+
+from backend.app.features.briefing.graph import GraphDeps
+from backend.app.features.briefing.schema import TaskInput
+from backend.app.features.briefing.store import MemoryBriefingStore
+from backend.app.features.calendar.fixture import FixtureCalendarSource
+from backend.app.features.calendar.source import CalendarEvent, CalendarSource
+from backend.app.features.llm.client import LlmClient, LlmUsage
+
+RUN_DATE = date(2026, 12, 14)  # GMT in December: London == UTC
+TZ = "Europe/London"
+
+
+def standup(description: str | None = None) -> CalendarEvent:
+    return CalendarEvent(
+        id="e1",
+        title="Standup",
+        start=datetime(2026, 12, 14, 9, 30, tzinfo=UTC),
+        end=datetime(2026, 12, 14, 10, 0, tzinfo=UTC),
+        all_day=False,
+        location=None,
+        description=description,
+    )
+
+
+def calendar(description: str | None = None) -> FixtureCalendarSource:
+    return FixtureCalendarSource([standup(description)])
+
+
+def reply(task_id: str = "t1", event_id: str = "e1", day: date = RUN_DATE) -> str:
+    return json.dumps(
+        {
+            "date": day.isoformat(),
+            "items": [
+                {
+                    "text": "Standup at 09:30",
+                    "label": "observed",
+                    "sources": [{"kind": "event", "id": event_id}],
+                    "priority": 1,
+                },
+                {
+                    "text": "Finish the report",
+                    "label": "observed",
+                    "sources": [{"kind": "task", "id": task_id}],
+                    "priority": 2,
+                },
+            ],
+        }
+    )
+
+
+GOOD_REPLY = reply()
+UNKNOWN_SOURCE_REPLY = reply(task_id="t9")
+
+
+class TaskLoader:
+    """Counts calls so resume tests can prove `load_inputs` ran once."""
+
+    def __init__(self, notes: str = "") -> None:
+        self.calls = 0
+        self._notes = notes
+
+    async def __call__(self) -> list[TaskInput]:
+        self.calls += 1
+        return [
+            TaskInput(id="t1", title="Write report", notes=self._notes, due_date=None, priority=2)
+        ]
+
+
+class FakeRuns:
+    """In-memory stand-in for `RunStore`; like it, rejects unknown run ids."""
+
+    def __init__(self, run_dates: dict[uuid.UUID, date] | None = None) -> None:
+        self.run_dates: dict[uuid.UUID, date] = dict(run_dates or {})
+        self.finished: dict[uuid.UUID, tuple[str, str | None, str | None]] = {}
+        self.steps: list[tuple[uuid.UUID, str, str, dict[str, int | str | float]]] = []
+        self.usage: list[tuple[uuid.UUID, LlmUsage, str]] = []
+
+    def _require(self, run_id: uuid.UUID) -> None:
+        if run_id not in self.run_dates:
+            raise LookupError(f"unknown run {run_id}")
+
+    async def run_exists(self, run_id: uuid.UUID) -> bool:
+        return run_id in self.run_dates
+
+    async def create_run(self, run_date: date, prompt_version: str) -> uuid.UUID:
+        run_id = uuid.uuid4()
+        self.run_dates[run_id] = run_date
+        return run_id
+
+    async def record_step(
+        self,
+        run_id: uuid.UUID,
+        name: str,
+        status: Any,
+        started_at: datetime,
+        finished_at: datetime,
+        detail: dict[str, int | str | float],
+    ) -> None:
+        self._require(run_id)
+        self.steps.append((run_id, name, status, detail))
+
+    async def add_usage(self, run_id: uuid.UUID, usage: LlmUsage, model: str) -> None:
+        self._require(run_id)
+        self.usage.append((run_id, usage, model))
+
+    async def finish_run(
+        self,
+        run_id: uuid.UUID,
+        status: Any,
+        verdict: Any,
+        error_code: str | None,
+    ) -> None:
+        self._require(run_id)
+        self.finished[run_id] = (status, verdict, error_code)
+
+    async def run_ids_before(self, cutoff: date) -> list[uuid.UUID]:
+        return [run_id for run_id, day in self.run_dates.items() if day < cutoff]
+
+
+class FailingFinishRuns(FakeRuns):
+    """`finish_run` always fails, as if the database went away mid-run."""
+
+    async def finish_run(
+        self,
+        run_id: uuid.UUID,
+        status: Any,
+        verdict: Any,
+        error_code: str | None,
+    ) -> None:
+        raise RuntimeError("db down: SECRET-MARKER")
+
+
+def make_deps(
+    llm: LlmClient,
+    *,
+    store: MemoryBriefingStore | None = None,
+    runs: FakeRuns | None = None,
+    load_tasks: TaskLoader | None = None,
+    source: CalendarSource | None = None,
+    tracer: Tracer | None = None,
+) -> GraphDeps:
+    return GraphDeps(
+        load_tasks=load_tasks or TaskLoader(),
+        calendar=source or calendar(),
+        llm=llm,
+        store=store or MemoryBriefingStore(),
+        runs=runs,
+        tracer=tracer,
+    )
+
+
+class TokenCalendar:
+    """Looks like `GoogleCalendarSource`: holds an access token in the tool layer."""
+
+    def __init__(self) -> None:
+        self.access_token = "ya29.secret"  # noqa: S105 - fake token
+        self._inner = calendar()
+
+    async def events_for_day(self, day: date, tz: ZoneInfo) -> list[CalendarEvent]:
+        return await self._inner.events_for_day(day, tz)

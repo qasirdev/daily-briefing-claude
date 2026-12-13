@@ -126,3 +126,16 @@ class BriefingItem(Base):
     )
 
     briefing: Mapped[Briefing] = relationship(back_populates="items")
+
+
+def include_app_object(
+    obj: Any, name: str | None, type_: str, reflected: bool, compare_to: Any
+) -> bool:
+    """Alembic `include_object` hook: compare only tables in `Base.metadata`.
+
+    LangGraph's checkpoint tables live in the same database but are not ours.
+    """
+    if type_ == "table":
+        return name in Base.metadata.tables
+    table = getattr(obj, "table", None)
+    return table is None or table.name in Base.metadata.tables

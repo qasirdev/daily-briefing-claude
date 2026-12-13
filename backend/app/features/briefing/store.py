@@ -1,0 +1,128 @@
+"""Briefing persistence: one briefing per date, replaced by a later run (spec 010).
+
+Nothing here logs briefing text (standing rule 2).
+"""
+
+import uuid
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Protocol
+
+from sqlalchemy import delete, func, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from backend.app.features.briefing.schema import Briefing, Source
+from backend.app.features.db.models import Briefing as BriefingRow
+from backend.app.features.db.models import BriefingItem as BriefingItemRow
+
+
+class BriefingStore(Protocol):
+    async def save(self, run_id: uuid.UUID, briefing: Briefing) -> None: ...
+
+
+@dataclass(frozen=True)
+class BriefingItemView:
+    position: int
+    text: str
+    label: str
+    priority: int
+    sources: list[Source]
+
+
+@dataclass(frozen=True)
+class BriefingView:
+    run_id: uuid.UUID
+    briefing_date: date
+    created_at: datetime
+    items: list[BriefingItemView]
+
+
+def _source_key(source: Source) -> str:
+    return f"{source.kind}:{source.id}"
+
+
+def _source(key: str) -> Source:
+    kind, _, source_id = key.partition(":")
+    return Source.model_validate({"kind": kind, "id": source_id})
+
+
+def _view(row: BriefingRow) -> BriefingView:
+    return BriefingView(
+        run_id=row.run_id,
+        briefing_date=row.briefing_date,
+        created_at=row.created_at,
+        items=[
+            BriefingItemView(
+                position=item.position,
+                text=item.text,
+                label=item.label,
+                priority=item.priority,
+                sources=[_source(key) for key in item.sources],
+            )
+            for item in row.items
+        ],
+    )
+
+
+class SqlBriefingStore:
+    """Wraps a sessionmaker; every method uses one short session."""
+
+    def __init__(self, sessionmaker: async_sessionmaker[AsyncSession]) -> None:
+        self._sessionmaker = sessionmaker
+
+    async def save(self, run_id: uuid.UUID, briefing: Briefing) -> None:
+        row = insert(BriefingRow).values(
+            id=uuid.uuid4(), run_id=run_id, briefing_date=briefing.date
+        )
+        # A different run for the same date takes the row over; the same run is a no-op.
+        upsert = row.on_conflict_do_update(
+            constraint="uq_briefings_briefing_date",
+            set_={"run_id": row.excluded.run_id, "created_at": func.now()},
+            where=BriefingRow.run_id != row.excluded.run_id,
+        ).returning(BriefingRow.id)
+        async with self._sessionmaker() as session:
+            briefing_id = await session.scalar(upsert)
+            if briefing_id is None:
+                await session.rollback()
+                return
+            await session.execute(
+                delete(BriefingItemRow).where(BriefingItemRow.briefing_id == briefing_id)
+            )
+            session.add_all(
+                BriefingItemRow(
+                    briefing_id=briefing_id,
+                    position=position,
+                    text=item.text,
+                    label=item.label,
+                    priority=item.priority,
+                    sources=[_source_key(s) for s in item.sources],
+                )
+                for position, item in enumerate(briefing.items)
+            )
+            await session.commit()
+
+    async def latest_for(self, day: date) -> BriefingView | None:
+        async with self._sessionmaker() as session:
+            row = await session.scalar(select(BriefingRow).where(BriefingRow.briefing_date == day))
+            return _view(row) if row is not None else None
+
+    async def latest(self) -> BriefingView | None:
+        async with self._sessionmaker() as session:
+            row = await session.scalar(
+                select(BriefingRow).order_by(BriefingRow.briefing_date.desc()).limit(1)
+            )
+            return _view(row) if row is not None else None
+
+
+class MemoryBriefingStore:
+    """In-memory store for tests and evals, with the same upsert rules."""
+
+    def __init__(self) -> None:
+        self.saved: dict[date, tuple[uuid.UUID, Briefing]] = {}
+
+    async def save(self, run_id: uuid.UUID, briefing: Briefing) -> None:
+        current = self.saved.get(briefing.date)
+        if current is not None and current[0] == run_id:
+            return
+        self.saved[briefing.date] = (run_id, briefing.model_copy(deep=True))

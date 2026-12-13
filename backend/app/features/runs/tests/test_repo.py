@@ -89,3 +89,45 @@ async def test_unknown_run_raises(db_sessionmaker: async_sessionmaker[AsyncSessi
         await store.add_usage(uuid.uuid4(), LlmUsage(1, 1, Decimal("0")), "a")
     with pytest.raises(LookupError):
         await store.finish_run(uuid.uuid4(), "failed", None, "x")
+
+
+async def test_finish_run_overwrites_previous_outcome(
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    store = RunStore(db_sessionmaker)
+    run_id = await store.create_run(date(2026, 12, 14), "v1")
+    await store.finish_run(run_id, "failed", None, "LlmError")
+    await store.finish_run(run_id, "succeeded", "allow", None)
+    view = await store.get_run(run_id)
+    assert view is not None
+    assert (view.status, view.verdict, view.error_code) == ("succeeded", "allow", None)
+
+
+async def test_run_ids_before(db_sessionmaker: async_sessionmaker[AsyncSession]) -> None:
+    store = RunStore(db_sessionmaker)
+    cutoff = date(2026, 12, 1)
+    day_before = await store.create_run(date(2026, 11, 30), "v1")
+    month_old = await store.create_run(date(2026, 10, 31), "v1")  # 30 days before cutoff
+    await store.create_run(cutoff, "v1")
+    await store.create_run(date(2026, 12, 14), "v1")
+    assert sorted(await store.run_ids_before(cutoff)) == sorted([day_before, month_old])
+    assert await store.run_ids_before(date(2026, 10, 31)) == []
+
+
+async def test_run_exists(db_sessionmaker: async_sessionmaker[AsyncSession]) -> None:
+    store = RunStore(db_sessionmaker)
+    run_id = await store.create_run(date(2026, 12, 14), "v1")
+    assert await store.run_exists(run_id) is True
+    assert await store.run_exists(uuid.uuid4()) is False
+
+
+async def test_has_succeeded_run(db_sessionmaker: async_sessionmaker[AsyncSession]) -> None:
+    store = RunStore(db_sessionmaker)
+    day = date(2026, 12, 14)
+    assert await store.has_succeeded_run(day) is False
+    first = await store.create_run(day, "v1")
+    await store.finish_run(first, "succeeded", "allow", None)
+    later = await store.create_run(day, "v1")
+    await store.finish_run(later, "failed", None, "llm_error")
+    assert await store.has_succeeded_run(day) is True
+    assert await store.has_succeeded_run(date(2026, 12, 15)) is False
