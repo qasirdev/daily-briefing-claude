@@ -24,6 +24,7 @@ from backend.app.features.calendar.fixture import FixtureCalendarSource
 from backend.app.features.calendar.source import CalendarEvent
 from backend.app.features.config.settings import Settings
 from backend.app.features.evals.cases import EvalCase
+from backend.app.features.evals.judge import JudgeResult
 from backend.app.features.evals.scorers import CaseScores, case_score, score_case
 from backend.app.features.llm.client import LlmClient, LlmReply, LlmUsage
 from backend.app.features.llm.fake import FakeLlm
@@ -34,9 +35,9 @@ OFFLINE_MODEL = "recorded"
 
 
 class Judge(Protocol):
-    """Scores a briefing 0..1 and returns the judge call's cost (implemented in Task 14)."""
+    """Scores a briefing 0..1; the result carries the judge call's cost."""
 
-    async def score(self, case: EvalCase, briefing: Briefing) -> tuple[float, Decimal]: ...
+    async def score(self, case: EvalCase, briefing: Briefing) -> JudgeResult: ...
 
 
 class JudgeModelInChainError(Exception):
@@ -51,6 +52,7 @@ class EvalReport(BaseModel):
     aggregate: float
     all_cited: bool
     max_case_cost_usd: Decimal
+    gate_active: bool
     passed: bool
     cost_usd: Decimal
     judge_cost_usd: Decimal
@@ -208,14 +210,14 @@ async def run_evals(
         scores = score_case(case, briefing, problems)
         if judge is not None and briefing is not None:
             try:
-                judge_score, case_judge_cost = await judge.score(case, briefing)
+                result = await judge.score(case, briefing)
             except Exception as exc:
                 problems = [*problems, f"judge_error:{type(exc).__name__}"]
             else:
                 scores = CaseScores(
-                    scores.citation, scores.coverage, scores.labels, judge_score, scores.hard_fail
+                    scores.citation, scores.coverage, scores.labels, result.score, scores.hard_fail
                 )
-                judge_cost += case_judge_cost
+                judge_cost += result.cost_usd
         final = case_score(scores)
         total_cost += cost
         scored.append((final, scores.citation, cost))
@@ -244,7 +246,13 @@ async def run_evals(
         aggregate=aggregate,
         all_cited=all_cited,
         max_case_cost_usd=max_cost,
-        passed=bool(scored) and aggregate >= THRESHOLD and all_cited and max_cost <= MAX_COST_USD,
+        gate_active=mode == "live",
+        # Only a live run is the gate; an offline report never passes.
+        passed=mode == "live"
+        and bool(scored)
+        and aggregate >= THRESHOLD
+        and all_cited
+        and max_cost <= MAX_COST_USD,
         cost_usd=total_cost,
         judge_cost_usd=judge_cost,
         cases=rows,

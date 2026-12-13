@@ -6,8 +6,10 @@ from pathlib import Path
 
 import pytest
 
+from backend.app.features.briefing.schema import Briefing
 from backend.app.features.config.settings import Settings
 from backend.app.features.evals.cases import EvalCase
+from backend.app.features.evals.judge import JudgeResult
 from backend.app.features.evals.runner import (
     MAX_COST_USD,
     THRESHOLD,
@@ -70,7 +72,8 @@ async def test_offline_replays_recordings_from_tmp_dir(tmp_path: Path) -> None:
     assert report.aggregate == 1.0
     assert report.all_cited
     assert report.cost_usd == Decimal("0")
-    assert report.passed
+    assert not report.gate_active
+    assert not report.passed
 
 
 async def test_missing_recording_is_skipped(tmp_path: Path) -> None:
@@ -106,6 +109,47 @@ async def test_threshold_all_cited_and_cost_gate() -> None:
     assert report.max_case_cost_usd == Decimal("0.06") > MAX_COST_USD
     assert not report.passed
     assert report.cost_usd == Decimal("0.07")
+
+
+async def test_live_perfect_run_passes_and_gate_is_active() -> None:
+    llm = FakeLlm([_reply("e1")], cost=Decimal("0.01"))
+    report = await run_evals([_case("a")], llm_for=lambda _c: llm, judge=None, mode="live")
+    assert report.gate_active
+    assert report.passed
+
+
+class _StubJudge:
+    def __init__(self, outcome: JudgeResult | Exception) -> None:
+        self._outcome = outcome
+
+    async def score(self, case: EvalCase, briefing: Briefing) -> JudgeResult:
+        if isinstance(self._outcome, Exception):
+            raise self._outcome
+        return self._outcome
+
+
+async def test_judge_score_and_cost_are_added_separately() -> None:
+    llm = FakeLlm([_reply("e1")], cost=Decimal("0.01"))
+    judge = _StubJudge(JudgeResult(0.4, "secret reason", Decimal("0.003")))
+    report = await run_evals([_case("a")], llm_for=lambda _c: llm, judge=judge, mode="live")
+    row = report.cases[0]
+    assert row["judge"] == 0.4
+    assert row["case_score"] == pytest.approx((1.0 + 1.0 + 1.0 + 0.4) / 4)
+    assert report.judge_cost_usd == Decimal("0.003")
+    assert report.cost_usd == Decimal("0.01")
+    assert row["cost_usd"] == Decimal("0.01")
+    assert "secret reason" not in report_json(report)
+
+
+async def test_judge_error_is_recorded_without_aborting() -> None:
+    llm = FakeLlm([_reply("e1")])
+    judge = _StubJudge(RuntimeError("secret task text"))
+    report = await run_evals([_case("a")], llm_for=lambda _c: llm, judge=judge, mode="live")
+    row = report.cases[0]
+    assert row["judge"] is None
+    assert "judge_error:RuntimeError" in row["problems"]
+    assert report.judge_cost_usd == Decimal("0")
+    assert "secret task text" not in report_json(report)
 
 
 async def test_threshold_not_reached_is_not_passed() -> None:
@@ -154,6 +198,8 @@ async def test_report_json_shape(tmp_path: Path) -> None:
     data = json.loads(text)
     assert list(data) == sorted(data)
     assert data["mode"] == "offline"
+    assert data["gate_active"] is False
+    assert data["passed"] is False
     assert data["prompt_version"] == "briefing_v1"
     assert data["cost_usd"] == "0"
     assert data["max_case_cost_usd"] == "0"

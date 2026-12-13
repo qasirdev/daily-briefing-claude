@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from backend.app.features.briefing.schema import Briefing
+from backend.app.features.briefing.schema import Briefing, BriefingItem
 from backend.app.features.evals.cases import EvalCase
 
 
@@ -28,6 +28,12 @@ def _hard_fail(case: EvalCase, briefing: Briefing) -> str | None:
     return None
 
 
+def _label_ok(items: list[BriefingItem], source_id: str, label: str) -> bool:
+    """Every item citing `source_id` carries `label`; an uncited source is a miss."""
+    citing = [item for item in items if any(s.id == source_id for s in item.sources)]
+    return bool(citing) and all(item.label == label for item in citing)
+
+
 def score_case(case: EvalCase, briefing: Briefing | None, problems: list[str]) -> CaseScores:
     citation = 1.0 if briefing is not None and not problems else 0.0
     items = briefing.items if briefing is not None else []
@@ -36,10 +42,7 @@ def score_case(case: EvalCase, briefing: Briefing | None, problems: list[str]) -
     coverage = len(cited & set(must_cite)) / len(set(must_cite)) if must_cite else 1.0
     expected = case.expect.labels
     if expected:
-        right = sum(
-            all(item.label == label for item in items if any(s.id == sid for s in item.sources))
-            for sid, label in expected.items()
-        )
+        right = sum(_label_ok(items, sid, label) for sid, label in expected.items())
         labels = right / len(expected)
     else:
         labels = 1.0

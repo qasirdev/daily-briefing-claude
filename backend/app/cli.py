@@ -34,8 +34,10 @@ from backend.app.features.calendar.source import CalendarSource
 from backend.app.features.config.settings import Settings, load_settings
 from backend.app.features.db.session import make_engine, make_sessionmaker
 from backend.app.features.evals.cases import EvalCase, load_cases
+from backend.app.features.evals.judge import judge_from_settings
 from backend.app.features.evals.runner import (
     OFFLINE_MODEL,
+    Judge,
     check_judge_not_in_chain,
     offline_llm_for,
     recording_llm_for,
@@ -224,12 +226,17 @@ async def _eval(settings: Settings | None, live: bool, record: bool, report_path
     recordings = EVALS_DIR / "recordings"
     recorded: dict[str, list[str]] = {}
     llm_for: Callable[[EvalCase], LlmClient | None]
+    judge: Judge | None = None
     if live:
         if settings is None:
             raise ValueError("live evals need settings")
         check_judge_not_in_chain(settings)
+        judge = judge_from_settings(settings)
         client = client_from_settings(settings)
-        llm_for = lambda _case: client  # noqa: E731
+
+        def llm_for(_case: EvalCase) -> LlmClient:
+            return client
+
         models, judge_model = settings.models_chain(), settings.llm_judge_model
     else:
         llm_for, models, judge_model = offline_llm_for(recordings), [OFFLINE_MODEL], None
@@ -238,7 +245,7 @@ async def _eval(settings: Settings | None, live: bool, record: bool, report_path
     report = await run_evals(
         cases,
         llm_for=llm_for,
-        judge=None,
+        judge=judge,
         mode="live" if live else "offline",
         models=models,
         judge_model=judge_model,
@@ -252,9 +259,10 @@ async def _eval(settings: Settings | None, live: bool, record: bool, report_path
     print(f"aggregate: {report.aggregate:.3f}")
     print(f"all cited: {report.all_cited}")
     print(f"max case cost: ${report.max_case_cost_usd}")
+    print(f"gate active: {report.gate_active}")
     print(f"passed: {report.passed}")
     print(f"report: {report_path}")
-    return 1 if live and not report.passed else 0
+    return 1 if report.gate_active and not report.passed else 0
 
 
 def _parser() -> argparse.ArgumentParser:

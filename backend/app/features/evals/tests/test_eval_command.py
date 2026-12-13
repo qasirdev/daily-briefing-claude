@@ -40,6 +40,8 @@ def test_eval_command_offline_writes_report(
 
     data = json.loads(report.read_text())
     assert data["mode"] == "offline"
+    assert data["gate_active"] is False
+    assert data["passed"] is False
     assert data["cases"][0]["status"] == "scored"
     assert "Draft the project" not in report.read_text()
     assert "mode: offline" in capsys.readouterr().out

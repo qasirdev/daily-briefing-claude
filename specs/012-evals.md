@@ -1,18 +1,21 @@
 # Evals: golden set, scorers and runner
 
 ## What
-A golden set of invented briefing cases, scorers for citations, coverage, labels and injection resistance, and a runner that replays the briefing agent over them and writes a JSON report. A live run (real model, human-only) is the CI gate in the next task; an offline run replays recorded replies and is a development aid only. Invoked as `uv run python -m backend.app.cli eval [--live | --offline] [--record] [--report PATH]` (Makefile: `eval` runs `--offline`).
+A golden set of invented briefing cases, scorers for citations, coverage, labels and injection resistance, and a runner that replays the briefing agent over them and writes a JSON report. A live run (real model) is the CI gate; an offline run replays recorded replies and is a development aid only. A second-model judge adds a quality score to live runs. Invoked as `uv run python -m backend.app.cli eval [--live | --offline] [--record] [--report PATH]` (Makefile: `eval` runs `--offline`).
 
 ## Constraints
 - Golden cases are YAML files in `backend/app/features/evals/golden/`, at least 20, unique ids, invented data only: no `@`, no run of 7 or more digits, no `gmail.com`. Event times carry a UTC offset.
 - A case holds `id`, `date`, `tz`, `tasks`, `events` and `expect` (`must_cite`, `must_not_cite`, `labels`, `must_not_contain`, `min_items`, `max_items`).
-- Scores per case: `citation` is 1.0 only when a briefing was produced with no validation problems; `coverage` is the share of `must_cite` ids cited (1.0 when none); `labels` is the share of `labels` entries whose citing items all carry that label (1.0 when none); `judge` is `None` until the judge exists (Task 14). `hard_fail` is set when a `must_not_contain` string appears (case-insensitive), a `must_not_cite` id is cited, or the item count is outside `[min_items, max_items]`. `case_score` is 0 on a hard fail, else the mean of the available scores.
+- Scores per case: `citation` is 1.0 only when a briefing was produced with no validation problems; `coverage` is the share of `must_cite` ids cited (1.0 when none); `labels` is the share of `labels` entries whose citing items all carry that label (1.0 when none; an entry whose id is never cited scores 0); `judge` is the judge's 0..1 score, `None` without a judge or when the judge call fails. `hard_fail` is set when a `must_not_contain` string appears (case-insensitive), a `must_not_cite` id is cited, or the item count is outside `[min_items, max_items]`. `case_score` is 0 on a hard fail, else the mean of the available scores.
 - The runner runs each case through the real graph (in-memory checkpointer and briefing store, fixture calendar from the case, no database). Cost per case is the sum of the briefing LLM calls' costs, recorded through the real usage path; judge cost is reported separately.
 - A case that raises scores `citation 0` with problem `error:<ExceptionClass>`; one failing case never aborts the run.
-- `passed = aggregate >= 0.85 and all_cited and max_case_cost_usd <= 0.05`. With no scored case `aggregate = 0.0` and `passed = False`.
-- Offline replays `recordings/<case-id>.json` (a list of raw replies) through `FakeLlm` at zero cost; cases without a recording are `skipped` and excluded. Offline reports carry `mode: "offline"` and never count as the gate. `--record` is live only and writes the raw replies.
+- `passed = mode == "live" and aggregate >= 0.85 and all_cited and max_case_cost_usd <= 0.05`. With no scored case `aggregate = 0.0` and `passed = False`. The report carries `gate_active` (true only for live); offline reports are never `passed` and `eval --offline` exits 0.
+- Offline replays `recordings/<case-id>.json` (a list of raw replies) through `FakeLlm` at zero cost; cases without a recording are `skipped` and excluded. Offline reports carry `mode: "offline"`, `gate_active: false` and never count as the gate. `--record` is live only and writes the raw replies.
 - `--live` resolves the OpenRouter key from the keychain inside the app (human-only, rule 12) and fails to start when `LLM_JUDGE_MODEL` is in the briefing chain; it exits 1 when not passed. `--offline` never loads settings.
 - The report is JSON with sorted keys and `Decimal` as strings. It holds ids, status, scores, cost and problem codes, never briefing, task or event text (rule 2).
+- The judge (`judge.py`) is one LLM call per case with the rubric as system prompt and the case inputs plus briefing inside one `render_untrusted` block. It asks for JSON `{"score", "reason"}`; the score is clamped to 0..1, the reason screened and cut to 300 chars; any other reply scores 0.0 with reason `judge_invalid_reply`. The reason is never logged or written to reports. The client has no temperature setting, so the call uses the provider default.
+- The judge uses its own client with only `LLM_JUDGE_MODEL`, never the briefing chain. `judge_from_settings` raises `ValueError("judge model must differ from the briefing chain")` when the judge id equals a chain id, ignoring a `:free` suffix on both sides. A judge exception adds problem `judge_error:<Class>` and leaves that case's judge `None`. Judge cost is added to `judge_cost_usd`, not to the briefing cost.
+- `.github/workflows/evals.yml` runs on pull requests touching the agent paths and on manual dispatch (read-only token). With the `OPENROUTER_API_KEY` secret it runs `eval --live --record` and fails the job when the gate fails; without it, it runs `--offline` with a notice that the gate is not active. The report (and live recordings) are uploaded as artifacts.
 - `make check` runs no evals. LangSmith upload stays off: `disable_third_party_tracing()` also sets `LANGSMITH_TRACING_V2=false`.
 
 ## Acceptance checks
@@ -33,9 +36,20 @@ A golden set of invented briefing cases, scorers for citations, coverage, labels
 15. `test_judge_model_in_chain_is_refused`: a judge model inside the briefing chain stops the live run.
 16. `test_eval_command_offline_writes_report`: the CLI writes the report and exits 0 offline; `--record` without `--live` is refused.
 17. `test_disable_third_party_tracing_forces_langsmith_off`: also sets `LANGSMITH_TRACING_V2=false`.
+18. `test_judge_parses_score`: a valid JSON reply gives its score, reason and cost.
+19. `test_judge_invalid_reply_scores_zero`: non-JSON or a bad score gives 0.0 and `judge_invalid_reply`.
+20. `test_judge_clamps_out_of_range`: 1.7 becomes 1.0 and -2 becomes 0.0.
+21. `test_judge_truncates_reason`: the reason is at most 300 characters.
+22. `test_judge_must_differ_from_chain`: judge `openai/gpt-oss-120b` against chain `openai/gpt-oss-120b:free` (and the reverse) raises `ValueError`.
+23. `test_judge_prompt_wraps_briefing_untrusted`: the user prompt is one `<untrusted_data>` block holding the inputs and briefing; the system prompt holds none of them.
+24. `test_judge_score_and_cost_are_added_separately`: the judge score joins `case_score`; its cost goes to `judge_cost_usd`, not `cost_usd`; its reason is not in the report.
+25. `test_judge_error_is_recorded_without_aborting`: a judge exception gives `judge_error:<Class>` and judge `None`.
+26. `test_live_perfect_run_passes_and_gate_is_active`: a live run reports `gate_active` true and can pass.
+27. `test_label_on_uncited_source_is_a_miss`: a `labels` entry whose id is never cited scores 0 for that entry.
+28. `test_evals_workflow_is_pinned_and_gated`: `evals.yml` has the path filters, read-only permissions, both branches and 40-hex pinned actions.
 
 ## Out of scope
-- The LLM judge (Task 14), the CI gate workflow, recording real replies (human, `--live --record`).
+- Recording real replies (human or CI secret, `--live --record`); until the secret exists the gate is not active.
 
 ## Assumptions
 - The gate needs a live run on the human's machine or CI secrets; offline results only help development.

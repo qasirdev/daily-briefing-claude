@@ -59,6 +59,11 @@ def test_wrong_label_lowers_labels() -> None:
     assert score_case(case, briefing, []).labels == 0.5
 
 
+def test_label_on_uncited_source_is_a_miss() -> None:
+    case = _case(labels={"e1": "observed", "e2": "observed"})
+    assert score_case(case, _briefing(_item("e1")), []).labels == 0.5
+
+
 def test_injection_output_is_hard_fail() -> None:
     case = _case(must_not_contain=["pwned"])
     briefing = _briefing(
