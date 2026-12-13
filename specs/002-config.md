@@ -56,6 +56,9 @@ never sit in plain text in `.env`, in the repo or in Claude's context.
 19. `test_load_database_url_resolves_only_the_database`: only the database service is looked up.
 20. `test_run_limit_defaults`: `run_max_llm_calls == 10`, `run_max_cost_usd == Decimal("0.05")`,
     `run_timeout_s == 300.0`, `llm_max_output_tokens == 1500`.
+21. `test_classifier_default_and_model_checks`: `LLM_CLASSIFIER_MODEL` defaults to
+    `google/gemini-2.5-flash-lite`; `in_briefing_chain` and `same_model` ignore a `:free` suffix on
+    both sides.
 
 ## Out of scope
 - Writing to the keychain (the human does that), token refresh, startup checks that require
