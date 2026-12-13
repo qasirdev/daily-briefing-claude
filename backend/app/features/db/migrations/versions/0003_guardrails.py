@@ -6,7 +6,8 @@ Create Date: 2026-12-13
 
 Downgrade loses data on purpose: briefings with status `needs_review` or `discarded` are
 deleted (their items cascade), so held or discarded content never reappears as published.
-Runs with verdict `escalate` become `block`.
+Runs with verdict `escalate` become `block`. Side effect: such a run stays `succeeded` but has
+no briefing any more, so `run` reports "already done" for that date until `--force`.
 """
 
 from collections.abc import Sequence

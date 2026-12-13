@@ -1,4 +1,4 @@
-"""Acceptance checks for the tiered review in specs/010-briefing.md and 013-guardrails.md."""
+"""Acceptance checks for the tiered review in specs/010-briefing.md."""
 
 import asyncio
 import json
@@ -9,6 +9,9 @@ from typing import Any
 import pytest
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.memory import InMemorySaver
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from backend.app.features.briefing.graph import BriefingState, build_graph
 from backend.app.features.briefing.service import run_briefing
@@ -217,11 +220,15 @@ async def test_injection_case_clean_item_still_allowed() -> None:
 
 async def test_budget_exhausted_at_classifier_fails_run_not_escalate() -> None:
     store = MemoryBriefingStore()
-    deps = make_deps(FakeLlm([GOOD_REPLY]), store=store, limits=RunLimits(max_llm_calls=1))
+    llm, classifier = FakeLlm([GOOD_REPLY]), FakeLlm([classifier_reply("ok", "ok")])
+    deps = make_deps(llm, store=store, classifier=classifier, limits=RunLimits(max_llm_calls=1))
     compiled = build_graph(deps).compile(checkpointer=InMemorySaver())
     state, config = _start()
-    with pytest.raises(BudgetExceededError):
+    with pytest.raises(BudgetExceededError) as info:
         await compiled.ainvoke(state, config)
+    assert info.value.code == "budget_calls"
+    assert len(llm.calls) == 1  # the draft used the one call
+    assert classifier.calls == []  # the reservation was refused before the call
     assert store.saved == {}
 
 
@@ -292,3 +299,36 @@ async def test_every_llm_call_recorded_as_step_with_outcome() -> None:
     assert rows["judge"][0] == "error" and rows["judge"][1]["outcome"] == "unavailable"
     assert rows["guard"][1]["outcome"] == "clean"
     assert rows["decide"][1]["outcome"] == "escalate"
+
+
+async def test_empty_draft_allowed_without_classifier_call() -> None:
+    store = MemoryBriefingStore()
+    classifier = FakeLlm([classifier_reply("ok")])  # would be rejected: no keys expected
+    empty = json.dumps({"date": RUN_DATE.isoformat(), "items": []})
+    deps = make_deps(FakeLlm([empty]), store=store, classifier=classifier)
+    compiled = build_graph(deps).compile(checkpointer=InMemorySaver())
+    state, config = _start()
+    result = await compiled.ainvoke(state, config)
+    assert (result["outcome"], result["verdict"]) == ("persist", "allow")
+    assert classifier.calls == []
+    assert store.saved[RUN_DATE][2] == "published"
+
+
+async def test_decide_and_guard_span_attributes() -> None:
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    classifier = FakeLlm([classifier_reply("ok", "unsafe", category="harmful_advice")])
+    deps = make_deps(
+        FakeLlm([GOOD_REPLY]),
+        runs=FakeRuns(),
+        classifier=classifier,
+        tracer=provider.get_tracer("test"),
+    )
+    result = await run_briefing(deps, InMemorySaver(), run_date=RUN_DATE, tz=TZ)
+    assert result.status == "succeeded"
+    spans = {s.name: dict(s.attributes or {}) for s in exporter.get_finished_spans()}
+    assert spans["briefing.decide"]["guard.outcome"] == "allow"
+    assert spans["briefing.decide"]["drops.count"] == 1
+    assert spans["briefing.guard"]["hits.count"] == 0
+    assert "items.count" not in spans["briefing.guard"]

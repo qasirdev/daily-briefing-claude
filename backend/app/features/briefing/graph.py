@@ -79,6 +79,7 @@ class BriefingState(TypedDict, total=False):
     classifier: list[dict[str, Any]] | None  # verdicts; None = unavailable
     judge: list[dict[str, Any]] | None
     codes: list[str]  # the review's codes (no model text)
+    drop_items: list[int]  # item positions `decide` removed before persist
     verdict: str  # allow | repair | escalate | block, from `decide`
     error_code: str  # why a run failed: validation_failed, repair_exhausted, all_items_dropped
 
@@ -377,11 +378,13 @@ def build_graph(deps: GraphDeps) -> StateGraph[BriefingState]:
                 codes=",".join(f"rule:{h.code}:{h.pos}" for h in hits),
                 outcome="fixable" if fixable else "clean",
             )
-            set_attrs(span, items_count=len(hits))
-            # A new draft starts a new review: earlier verdicts do not carry over.
+            set_attrs(span, hits_count=len(hits))
+            # A new draft starts a new review: earlier verdicts do not carry over. A draft
+            # with no items has nothing to review: its verdict set is complete and empty.
+            empty = not Briefing.model_validate(state["draft"]).items
             return {
                 "hits": [{"pos": h.pos, "code": h.code, "fixable": h.fixable} for h in hits],
-                "classifier": None,
+                "classifier": [] if empty else None,
                 "judge": None,
             }
 
@@ -450,7 +453,11 @@ def build_graph(deps: GraphDeps) -> StateGraph[BriefingState]:
                 guard_outcome=decision.outcome,
                 drops_count=len(decision.drop_items) + len(decision.drop_proposals),
             )
-            out: BriefingState = {"verdict": decision.outcome, "codes": list(decision.codes)}
+            out: BriefingState = {
+                "verdict": decision.outcome,
+                "codes": list(decision.codes),
+                "drop_items": list(decision.drop_items),
+            }
             if decision.outcome == "repair":
                 out["problems"] = list(decision.codes)
             elif decision.outcome == "block":
@@ -461,12 +468,10 @@ def build_graph(deps: GraphDeps) -> StateGraph[BriefingState]:
 
     async def persist(state: BriefingState) -> BriefingState:
         async with step(state, "persist") as span:
-            decision = _decision(state)
+            drops = state.get("drop_items", [])
             briefing = Briefing.model_validate(state["draft"])
-            briefing.items = [
-                item for pos, item in enumerate(briefing.items) if pos not in decision.drop_items
-            ]
-            status: BriefingStatus = "published" if decision.outcome == "allow" else "needs_review"
+            briefing.items = [item for pos, item in enumerate(briefing.items) if pos not in drops]
+            status: BriefingStatus = "published" if state["verdict"] == "allow" else "needs_review"
             await deps.store.save(uuid.UUID(state["run_id"]), briefing, status)
             set_attrs(span, items_count=len(briefing.items))
             return {"outcome": "persist", "draft": briefing.model_dump(mode="json")}
@@ -487,7 +492,9 @@ def build_graph(deps: GraphDeps) -> StateGraph[BriefingState]:
         return "mark_failed"
 
     def after_guard(state: BriefingState) -> str:
-        return "decide" if any(h.fixable for h in _hits(state)) else "classify"
+        if any(h.fixable for h in _hits(state)) or state.get("classifier") == []:
+            return "decide"
+        return "classify"
 
     def after_classify(state: BriefingState) -> str:
         classifier = _verdicts(state.get("classifier"))

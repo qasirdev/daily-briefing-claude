@@ -139,6 +139,7 @@ async def test_state_never_holds_tokens() -> None:
         "classifier",
         "judge",
         "codes",
+        "drop_items",
         "verdict",
         "error_code",
     }

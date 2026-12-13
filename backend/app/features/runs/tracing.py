@@ -30,6 +30,7 @@ ALLOWED_ATTRIBUTE_KEYS = frozenset(
         "items.count",
         "problems.count",
         "flags.count",
+        "hits.count",
         "llm.role",
         "llm.calls",
         "llm.attempts",

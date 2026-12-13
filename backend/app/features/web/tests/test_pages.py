@@ -10,10 +10,12 @@ from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.features.briefing.schema import Briefing, BriefingItem, Source
 from backend.app.features.briefing.store import SqlBriefingStore
+from backend.app.features.db.models import Briefing as BriefingRow
 from backend.app.features.llm.client import LlmUsage
 from backend.app.features.runs.repo import RunStore, RunView, StepView
 from backend.app.features.web.app import create_app
@@ -97,6 +99,25 @@ async def test_held_briefing_not_shown_as_published(
     page = (await client.get("/")).text
     assert "Today's briefing is held for review." in page
     assert "Held text" not in page and "Published earlier" not in page
+
+
+@pytest.mark.db
+async def test_discarded_briefing_falls_back_to_latest_published(
+    client: httpx.AsyncClient, db_sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    older = today() - timedelta(days=2)
+    await seed(db_sessionmaker, older, ["Published earlier"])
+    await seed(db_sessionmaker, today(), ["Discarded text"])
+    async with db_sessionmaker() as session:
+        await session.execute(
+            update(BriefingRow)
+            .where(BriefingRow.briefing_date == today())
+            .values(status="discarded")
+        )
+        await session.commit()
+    page = (await client.get("/")).text
+    assert "Published earlier" in page and f"from {older.isoformat()}" in page
+    assert "Discarded text" not in page and "held for review" not in page
 
 
 @pytest.mark.db
