@@ -52,7 +52,7 @@ The scheduled `run` command that produces the day's briefing exactly once, the l
 28. `test_run_page_shows_limits_status_and_detail` (db): `LLM calls: 2`, `Degraded: yes`, a `timeout` step, `calendar=degraded`, `attempts=3`, `fallback=local`, `Last confirmed step: screen`, `Stopped at: generate`.
 29. `test_stopped_at_names_only_a_final_failed_step`: a run resumed after a `timeout` that then failed validation (final steps `ok`) shows no `Stopped at`; final `unknown` then `error` `generate` shows `Stopped at: generate`; a succeeded run shows none.
 30. `test_run_exits_1_when_database_unavailable`: an unreachable database prints `error: database_unavailable` to stderr (no traceback, host or password) and exits 1 without building the dependencies.
-31. `test_missing_fixture_is_not_reported_as_database_unavailable`: a missing calendar fixture still raises `FileNotFoundError`; only driver connection errors map to `database_unavailable`.
+31. `test_missing_fixture_is_not_reported_as_database_unavailable`: a missing calendar fixture still raises `FileNotFoundError`; only the driver-level `DB_CONNECTION_ERRORS` tuple (`OperationalError`/`InterfaceError`) maps to `database_unavailable`. That tuple can also catch a non-connection failure such as a deadlock or cancelled query (see the comment in `db/session.py`).
 
 ## Out of scope
 - The eval command (Task 13), scheduling the job (launchd), HTTPS, multi-user.
