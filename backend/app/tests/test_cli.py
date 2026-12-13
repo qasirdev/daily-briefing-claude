@@ -21,6 +21,7 @@ from backend.app.features.briefing.graph import GraphDeps
 from backend.app.features.briefing.service import RunResult
 from backend.app.features.config.settings import Settings
 from backend.app.features.db.session import libpq_url
+from backend.app.features.runs.limits import RunLimits
 from backend.app.features.runs.repo import RunView
 from backend.app.features.web.testing import make_settings
 
@@ -317,6 +318,25 @@ def test_http_client_loggers_quiet_below_warning() -> None:
     for name in ("httpx", "httpcore"):
         assert logging.getLogger(name).getEffectiveLevel() == logging.WARNING
         assert not logging.getLogger(name).isEnabledFor(logging.INFO)
+
+
+async def test_build_deps_passes_run_limits_from_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pydantic import SecretStr
+
+    @asynccontextmanager
+    async def checkpointer(settings: Settings) -> AsyncIterator[Any]:
+        yield SimpleNamespace()  # no database: the engine below never connects
+
+    monkeypatch.setattr(cli, "postgres_checkpointer", checkpointer)
+    settings = make_settings()
+    settings.openrouter_api_key = SecretStr("sk-or-test")
+    settings.run_max_llm_calls = 4
+    settings.run_max_cost_usd = Decimal("0.02")
+    settings.run_timeout_s = 9.0
+    async with cli.build_deps(settings) as ctx:
+        assert ctx.graph_deps.limits == RunLimits(4, Decimal("0.02"), 9.0)
 
 
 async def test_default_calendar_is_the_fixture_source() -> None:

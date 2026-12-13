@@ -31,7 +31,7 @@ A golden set of invented briefing cases, scorers for citations, coverage, labels
 9. `test_offline_replays_recordings_from_tmp_dir`: two handwritten recordings in a temp dir are replayed and scored.
 10. `test_missing_recording_is_skipped`: a case without a recording is `skipped` and excluded from the aggregate.
 11. `test_all_skipped_is_not_passed`: no scored case gives aggregate 0.0 and not passed.
-12. `test_threshold_all_cited_and_cost_gate`: a case costing $0.06 is not passed (its run also fails on the per-run cost limit, and its cost still counts).
+12. `test_threshold_all_cited_and_cost_gate`: a case costing $0.06 is not passed. The per-run cost cap (spec 009, enforced in memory through `CostRecorder` with the default `RunLimits`) is the primary control and fails that case's run with `budget_cost`; its cost still counts. The eval cost gate (`max_case_cost_usd <= 0.05`) is a backstop.
 13. `test_report_json_shape`: sorted keys, decimals as strings, codes only.
 14. `test_failing_case_does_not_abort_the_run`: an exception scores that case `citation 0` with `error:<Class>`.
 15. `test_judge_model_in_chain_is_refused`: a judge model inside the briefing chain stops the live run (`test_live_with_judge_in_chain_exits_before_any_llm_call`: the CLI exits non-zero before any LLM client is built).

@@ -10,6 +10,7 @@ import pytest
 from pydantic import SecretStr
 
 from backend.app.features.config.settings import Settings
+from backend.app.features.llm import client as client_module
 from backend.app.features.llm.client import (
     LlmError,
     LocalModel,
@@ -198,9 +199,21 @@ async def test_max_tokens_sent() -> None:
     assert bodies[0]["max_tokens"] == 1500
 
 
-def test_client_from_settings_passes_max_output_tokens() -> None:
+async def test_client_from_settings_passes_max_output_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bodies: list[dict[str, Any]] = []
+    transport = httpx2.MockTransport(_recording(bodies))
+
+    def with_mock_transport(*args: Any, **kwargs: Any) -> OpenRouterClient:
+        return OpenRouterClient(
+            *args, **kwargs, http_client=httpx2.AsyncClient(transport=transport)
+        )
+
+    monkeypatch.setattr(client_module, "OpenRouterClient", with_mock_transport)
     settings = Settings(_env_file=None, openrouter_api_key=SecretStr("k"))  # type: ignore[call-arg]
-    assert client_from_settings(settings).max_output_tokens == 1500
+    await client_from_settings(settings).complete(system="s", user="u")
+    assert bodies[0]["max_tokens"] == 1500
 
 
 async def test_timeout_error_marks_llm_error_timeout() -> None:

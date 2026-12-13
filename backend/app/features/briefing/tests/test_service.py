@@ -321,23 +321,32 @@ async def test_budget_failure_not_resumed() -> None:
 
 
 class SlowLlm:
-    """Answers after `delay_s`, so a short run timeout fires while the call is pending."""
+    """Answers after `delay_s`; `started` is set once `complete` is entered."""
 
     def __init__(self, delay_s: float) -> None:
         self.delay_s = delay_s
         self.calls = 0
+        self.started = asyncio.Event()
 
     async def complete(
         self, *, system: str, user: str, json_schema: dict[str, Any] | None = None
     ) -> LlmReply:
         self.calls += 1
+        self.started.set()
         await asyncio.sleep(self.delay_s)
         return LlmReply(GOOD_REPLY, "fake/model", LlmUsage(0, 0, Decimal("0.001")))
 
 
+# The budget leaves `load_inputs` and `screen` ample time on a slow runner; the model
+# call then sleeps far past it, so the timer always fires inside `generate`.
+TIMEOUT_S = 0.5
+
+
 async def _timed_out_run(runs: FakeRuns, saver: InMemorySaver) -> uuid.UUID:
-    deps = make_deps(SlowLlm(1.0), runs=runs, limits=RunLimits(timeout_s=0.05))
+    llm = SlowLlm(30.0)
+    deps = make_deps(llm, runs=runs, limits=RunLimits(timeout_s=TIMEOUT_S))
     result = await run_briefing(deps, saver, run_date=RUN_DATE, tz=TZ)
+    assert llm.started.is_set(), "the run timed out before the model was called"
     assert (result.status, result.error_code) == ("failed", "run_timeout")
     return result.run_id
 
@@ -368,6 +377,33 @@ async def test_run_timeout_resume_carries_counters() -> None:
     assert runs.llm_calls[run_id] == 1
     await run_briefing(make_deps(SlowLlm(0.0), runs=runs), saver, resume_run_id=run_id)
     assert runs.llm_calls[run_id] == 2
+
+
+class WrappingLlm:
+    """Turns the timer's cancellation into another exception, as a wrapping layer might."""
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+
+    async def complete(
+        self, *, system: str, user: str, json_schema: dict[str, Any] | None = None
+    ) -> LlmReply:
+        self.started.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            raise RuntimeError("wrapped cancel") from None
+        raise AssertionError("unreachable")
+
+
+async def test_wrapped_cancel_after_deadline_is_run_timeout() -> None:
+    runs = FakeRuns()
+    llm = WrappingLlm()
+    deps = make_deps(llm, runs=runs, limits=RunLimits(timeout_s=TIMEOUT_S))
+    result = await run_briefing(deps, InMemorySaver(), run_date=RUN_DATE, tz=TZ)
+    assert llm.started.is_set()
+    assert (result.status, result.error_code) == ("failed", "run_timeout")
+    assert runs.finish_calls == [("failed", None, "run_timeout")]
 
 
 @pytest.mark.db

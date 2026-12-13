@@ -117,7 +117,7 @@ class OpenRouterClient:
         self._data_collection = data_collection
         self._local = local
         self._max_retries = max_retries
-        self.max_output_tokens = max_output_tokens
+        self._max_output_tokens = max_output_tokens
         self._backoff_s = tuple(backoff_s) or (0.0,)
         # The SDK does not retry: the loop in `_remote_with_retries` counts attempts.
         self._remote = AsyncOpenAI(
@@ -205,7 +205,7 @@ class OpenRouterClient:
             {"role": "user", "content": user},
         ]
         max_tokens: Any = (
-            self.max_output_tokens if self.max_output_tokens is not None else openai.NOT_GIVEN
+            self._max_output_tokens if self._max_output_tokens is not None else openai.NOT_GIVEN
         )
         response_format: Any = (
             {

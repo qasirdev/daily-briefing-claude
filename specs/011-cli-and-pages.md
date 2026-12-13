@@ -21,6 +21,7 @@ The scheduled `run` command that produces the day's briefing exactly once, the l
 2. `test_in_progress_run_is_resumed`: the latest run in progress is passed as `resume_run_id`.
 2a. `test_run_timeout_run_is_auto_resumed`: the latest run `failed` with `run_timeout` is passed as `resume_run_id`.
 2b. `test_budget_failed_run_is_not_resumed`: the latest run `failed` with `budget_calls` → a new run (`resume_run_id is None`).
+2c. `test_build_deps_passes_run_limits_from_settings`: custom `RUN_*` settings reach `GraphDeps.limits` (checkpointer patched, no database).
 3. `test_force_starts_new_run`: `--force` starts a new run despite a succeeded one.
 4. `test_explicit_resume_passes_the_id`: `--resume ID` resumes that id.
 5. `test_run_prints_ids_counts_cost_and_next_run`: output has run id, status, items, cost and next run; the calendar context is closed.

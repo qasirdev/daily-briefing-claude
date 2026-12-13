@@ -26,7 +26,7 @@ Defines what the model must return (a short list of cited, labelled items), the 
 ### Per-run limits (spec 009)
 - `GraphDeps` gains `limits: RunLimits = RunLimits()`. Every model call goes through `call_llm(state, role, client, system, user, schema, result)` (`role` is `briefing`, `classifier` or `judge`), which runs `limited_call` against `deps.runs`, or against one `MemoryLimitRecorder` per `build_graph` call when `deps.runs is None`, so tests and evals keep the limits. It records usage through the limit recorder, writes step detail `call`, `attempts` and `fallback` (`local`|`none`) on success and on failure (`attempts` is 0 when the reservation was refused), and sets span attributes `llm.role` and `llm.attempts`.
 - `RunRecorder` gains `reserve_llm_call` and `run_state`; `add_usage` returns the cumulative cost.
-- `run_briefing` sets `RUN_DEADLINE` and runs `ainvoke` inside `asyncio.timeout(deps.limits.timeout_s)`. The deadline → `finish_run(failed, error_code="run_timeout")` (resumable); a cancel from outside → `CancelledError`, re-raised; any other exception → `error_code_for(exc)` (`BudgetExceededError` → its code, else the class name). `finish_run` is called exactly once per invocation that runs the graph. A resume uses `run_state`: an unknown id → `unknown_run`; a run whose error code is in `TERMINAL_ERROR_CODES` → that code, with no graph call and no `finish_run`. The wall clock restarts per invocation; the counters do not.
+- `run_briefing` sets `RUN_DEADLINE` and runs `ainvoke` inside `asyncio.timeout(deps.limits.timeout_s)`. Once the timer has expired the run is `finish_run(failed, error_code="run_timeout")` (resumable), whatever exception the cancellation surfaced as; a cancel from outside → `CancelledError`, re-raised; any other exception → `error_code_for(exc)` (`BudgetExceededError` → its code, else the class name). `finish_run` is called exactly once per invocation that runs the graph. A resume uses `run_state`: an unknown id → `unknown_run`; a run whose error code is in `TERMINAL_ERROR_CODES` → that code, with no graph call and no `finish_run`. The wall clock restarts per invocation; the counters do not.
 
 ## Acceptance checks
 1. `test_item_needs_a_source`: an item with no sources is rejected.
@@ -87,9 +87,10 @@ Defines what the model must return (a short list of cited, labelled items), the 
 56. `test_call_budget_stops_run`: `max_llm_calls=2`, replies bad, bad, good → `failed`, `budget_calls`, 2 LLM calls, nothing stored.
 57. `test_cost_budget_stops_run`: 0.03 per call, bad then good → `failed`, `budget_cost`, nothing stored.
 58. `test_budget_failure_not_resumed`: resuming a `budget_calls` run → `failed`/`budget_calls`; the LLM and `load_tasks` are not called and `finish_run` is not called again.
-59. `test_run_timeout_cancels_and_is_resumable`: `timeout_s=0.05` and an LLM that takes 1 s → `failed`/`run_timeout`, the `generate` step is `timeout` with `error=run_timeout`; resuming with a fast LLM → `succeeded`.
+59. `test_run_timeout_cancels_and_is_resumable`: `timeout_s=0.5` and an LLM that sleeps 30 s (it signals when the call starts, so the timer fires inside `generate`) → `failed`/`run_timeout`, the `generate` step is `timeout` with `error=run_timeout`; resuming with a fast LLM → `succeeded`.
 60. `test_run_timeout_finishes_run_once`: `finish_run` is called exactly once, with `("failed", None, "run_timeout")`.
 61. `test_run_timeout_resume_carries_counters`: after the timeout `llm_calls == 1`; after the resume `llm_calls == 2`.
+62. `test_wrapped_cancel_after_deadline_is_run_timeout`: an LLM that turns the timer's cancellation into `RuntimeError` still gives `failed`/`run_timeout`, finished once.
 
 ## Out of scope
 - The CLI, pages and scheduling (spec 011); scoring (evals).

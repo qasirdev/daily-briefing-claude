@@ -143,8 +143,9 @@ async def run_briefing(
             await _finish_failed(runs, run_id, "CancelledError")
             raise
         except Exception as exc:
+            # The timer decides, however the cancellation surfaced (a layer may wrap it).
             span.set_status(Status(StatusCode.ERROR))
-            error_code = error_code_for(exc)
+            error_code = "run_timeout" if timer.expired() else error_code_for(exc)
             await _finish_failed(runs, run_id, error_code)
             return RunResult(run_id, "failed", 0, [], error_code)
         finally:

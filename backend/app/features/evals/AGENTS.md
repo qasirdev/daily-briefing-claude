@@ -16,7 +16,8 @@ Spec: `specs/012-evals.md`.
 - `passed = mode == "live" and aggregate >= 0.85 and all_cited and max_case_cost_usd <= 0.05 and judge_complete`; `gate_active` is true only live; nothing scored gives aggregate 0.0, not passed.
 - `llm_for(case)` returning `None` marks the case `skipped`; skipped cases are excluded from every aggregate.
 - A case that raises scores citation 0 with problem `error:<ExceptionClass>`; the run goes on.
-- Per-case cost is summed through the real `add_usage` path (`CostRecorder`); offline replays cost 0.
+- Per-case cost is summed through the real `add_usage` path (`CostRecorder`, a `MemoryLimitRecorder`); offline replays cost 0.
+- `CostRecorder` also enforces the default per-run limits (spec 009): a case over the cost cap fails with `error:BudgetExceededError`. That cap is the primary control; the eval cost gate is a backstop. Leave the runner on the default `RunLimits`.
 - Report JSON: sorted keys, `Decimal` as strings, codes only. `judge` is the score or `None`; the judge's reason never enters reports or logs.
 - Judge cost goes to `judge_cost_usd`, not case cost. A judge error gives `judge_error:<Class>`. `judge_from_settings` refuses a judge in the chain (`:free` ignored).
 - An unset `OPENROUTER_API_KEY` secret means the workflow runs offline and the gate is not active.
