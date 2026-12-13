@@ -9,7 +9,7 @@ from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
-from backend.app.features.config.settings import load_settings
+from backend.app.features.config.settings import load_database_url
 from backend.app.features.db.models import Base, include_app_object
 
 config = context.config
@@ -20,7 +20,7 @@ target_metadata = Base.metadata
 
 
 def _database_url() -> str:
-    return os.environ.get("TEST_DATABASE_URL") or load_settings().database_url
+    return os.environ.get("TEST_DATABASE_URL") or load_database_url()
 
 
 def run_migrations_offline() -> None:

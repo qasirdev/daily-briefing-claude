@@ -56,8 +56,24 @@ from backend.app.features.web.app import create_app
 
 # Fixed key for the whole-command advisory lock ("dailybri" as a bigint).
 RUN_LOCK_KEY = 0x6461696C79627269
+# Least privilege (rule 12): these commands resolve only the secrets they use.
+GOOGLE_AUTH_SECRETS = ("google_client_id", "google_client_secret")
+LIVE_EVAL_SECRETS = ("openrouter_api_key",)
+SERVE_SECRETS = ("database_url", "app_access_token", "session_secret")
+RUN_GOOGLE_SECRETS = ("google_client_id", "google_client_secret", "google_refresh_token")
+
+
+def _run_secrets(settings: Settings) -> list[str]:
+    google = list(RUN_GOOGLE_SECRETS) if settings.calendar_source == "google" else []
+    return ["database_url", "openrouter_api_key", *google]
+
+
 ROOT = Path(__file__).resolve().parents[2]
 EVALS_DIR = Path(__file__).parent / "features" / "evals"
+
+
+class EvalRefusedError(Exception):
+    """A live eval refused at start-up (fixed message, never user data)."""
 
 
 class RunLike(Protocol):
@@ -233,6 +249,8 @@ async def _eval(settings: Settings | None, live: bool, record: bool, report_path
         if settings is None:
             raise ValueError("live evals need settings")
         check_judge_not_in_chain(settings)
+        if settings.openrouter_api_key is None:
+            raise EvalRefusedError("OPENROUTER_API_KEY is not set")
         judge = judge_from_settings(settings)
         client = client_from_settings(settings)
 
@@ -295,16 +313,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "eval":
         if args.record and not args.live:
             parser.error("--record needs --live")
-        live_settings = load_settings() if args.live else None
+        live_settings = load_settings(resolve=LIVE_EVAL_SECRETS) if args.live else None
         try:
             return asyncio.run(_eval(live_settings, args.live, args.record, args.report))
-        except (JudgeModelInChainError, ValueError) as exc:
+        except JudgeModelInChainError:
+            print(
+                "eval refused: LLM_JUDGE_MODEL must not be in the briefing model chain",
+                file=sys.stderr,
+            )
+            return 1
+        except EvalRefusedError as exc:
             print(f"eval refused: {exc}", file=sys.stderr)
             return 1
     if args.command == "migrate":
         _migrate()
         return 0
-    settings = load_settings()
+    if args.command == "google-auth":
+        settings = load_settings(resolve=GOOGLE_AUTH_SECRETS)
+    elif args.command == "serve":
+        settings = load_settings(resolve=SERVE_SECRETS)
+    else:
+        settings = load_settings(resolve=_run_secrets)
     if args.command == "run":
         return asyncio.run(_run(settings, args.date, args.resume, args.force))
     if args.command == "serve":

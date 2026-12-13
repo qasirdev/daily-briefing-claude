@@ -4,7 +4,7 @@ import asyncio
 import logging
 import os
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -339,3 +339,93 @@ def test_main_disables_langsmith_upload(env: Env, monkeypatch: pytest.MonkeyPatc
     assert cli.main(["run", "--date", "2026-12-14"]) == 0
     assert os.environ["LANGSMITH_TRACING"] == "false"
     assert "LANGCHAIN_API_KEY" not in os.environ
+
+
+def test_google_auth_resolves_only_google_client_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    from backend.app.features.config.keychain import DictResolver
+    from backend.app.features.config.settings import load_settings as real_load
+
+    calls: list[str] = []
+
+    class Logging(DictResolver):
+        def resolve(self, service: str) -> str:
+            calls.append(service)
+            return super().resolve(service)
+
+    resolver = Logging({"svc-client-secret": "cs"})
+
+    def fake_load(**kw: Any) -> Any:
+        refs = {
+            "google_client_secret": "keychain:svc-client-secret",
+            "google_refresh_token": "keychain:not-yet-created",
+            "openrouter_api_key": "keychain:svc-or",
+        }
+        return real_load(resolver, _env_file=None, google_client_id="cid", **refs, **kw)
+
+    flow: list[tuple[str, str]] = []
+    monkeypatch.setattr(cli, "load_settings", fake_load)
+    monkeypatch.setattr(cli, "run_google_auth", lambda cid, cs: flow.append((cid, cs)))
+    assert cli.main(["google-auth"]) == 0
+    assert flow == [("cid", "cs")]
+    assert calls == ["svc-client-secret"]
+
+
+def _logging_load(
+    monkeypatch: pytest.MonkeyPatch, source: str
+) -> tuple[list[str], Callable[..., Any]]:
+    from backend.app.features.config.keychain import DictResolver
+    from backend.app.features.config.settings import load_settings as real_load
+
+    calls: list[str] = []
+    values = {f"svc-{n}": "v" for n in ("db", "or", "gid", "gs", "gr", "app", "sess")}
+
+    class Logging(DictResolver):
+        def resolve(self, service: str) -> str:
+            calls.append(service)
+            return super().resolve(service)
+
+    def fake_load(**kw: Any) -> Any:
+        refs = {
+            "database_url": "keychain:svc-db",
+            "openrouter_api_key": "keychain:svc-or",
+            "google_client_id": "keychain:svc-gid",
+            "google_client_secret": "keychain:svc-gs",
+            "google_refresh_token": "keychain:svc-gr",
+            "app_access_token": "keychain:svc-app",
+            "session_secret": "keychain:svc-sess",
+        }
+        return real_load(Logging(values), _env_file=None, calendar_source=source, **refs, **kw)
+
+    monkeypatch.setattr(cli, "load_settings", fake_load)
+    return calls, fake_load
+
+
+def test_serve_resolves_only_web_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls, _ = _logging_load(monkeypatch, "google")
+    monkeypatch.setattr(cli, "_serve", lambda settings, port: None)
+    assert cli.main(["serve"]) == 0
+    assert sorted(calls) == ["svc-app", "svc-db", "svc-sess"]
+
+
+def test_run_with_fixture_source_resolves_no_google_secret(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls, _ = _logging_load(monkeypatch, "fixture")
+
+    async def fake_run(*args: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(cli, "_run", fake_run)
+    assert cli.main(["run"]) == 0
+    assert sorted(calls) == ["svc-db", "svc-or"]
+
+
+def test_run_with_google_source_resolves_google_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls, _ = _logging_load(monkeypatch, "google")
+
+    async def fake_run(*args: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(cli, "_run", fake_run)
+    assert cli.main(["run"]) == 0
+    assert sorted(calls) == ["svc-db", "svc-gid", "svc-gr", "svc-gs", "svc-or"]

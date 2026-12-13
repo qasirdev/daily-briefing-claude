@@ -4,7 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from backend.app.features.config.keychain import DictResolver, SecretNotFoundError
-from backend.app.features.config.settings import Settings, load_settings
+from backend.app.features.config.settings import Settings, load_database_url, load_settings
 
 
 @pytest.fixture(autouse=True)
@@ -75,3 +75,63 @@ def test_plain_str_field_resolved_via_ref(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setenv("DATABASE_URL", "keychain:db")
     s = load_settings(DictResolver({"db": "postgresql://x"}), _env_file=None)
     assert s.database_url == "postgresql://x"
+
+
+class LoggingResolver(DictResolver):
+    def __init__(self, values: dict[str, str]) -> None:
+        super().__init__(values)
+        self.calls: list[str] = []
+
+    def resolve(self, service: str) -> str:
+        self.calls.append(service)
+        return super().resolve(service)
+
+
+def test_resolve_subset_looks_up_only_requested_services() -> None:
+    resolver = LoggingResolver({"svc-secret": "s3cret"})
+    refs = {
+        "google_client_secret": "keychain:svc-secret",
+        "google_refresh_token": "keychain:svc-refresh",
+        "openrouter_api_key": "keychain:svc-or",
+        "app_access_token": "keychain:svc-app",
+    }
+    s = load_settings(resolver, resolve=["google_client_secret"], _env_file=None, **refs)
+    assert resolver.calls == ["svc-secret"]
+    assert s.google_client_secret is not None
+    assert s.google_client_secret.get_secret_value() == "s3cret"
+    # Unrequested secret refs are never usable: the raw reference does not survive.
+    assert s.google_refresh_token is None
+    assert s.openrouter_api_key is None
+    assert s.app_access_token is None
+
+
+def test_resolve_none_resolves_everything() -> None:
+    resolver = LoggingResolver({"a": "1", "b": "2"})
+    refs = {"google_client_secret": "keychain:a", "google_refresh_token": "keychain:b"}
+    s = load_settings(resolver, _env_file=None, **refs)
+    assert sorted(resolver.calls) == ["a", "b"]
+    assert s.google_refresh_token is not None
+
+
+def test_unknown_resolve_name_is_refused() -> None:
+    with pytest.raises(ValueError, match="google_client_secrt"):
+        load_settings(LoggingResolver({}), resolve=["google_client_secrt"], _env_file=None)
+
+
+def test_resolve_may_depend_on_the_built_settings() -> None:
+    resolver = LoggingResolver({"a": "1"})
+    refs = {"openrouter_api_key": "keychain:a", "google_client_secret": "keychain:b"}
+    load_settings(
+        resolver,
+        resolve=lambda s: ["openrouter_api_key"] if s.calendar_source == "fixture" else [],
+        _env_file=None,
+        **refs,
+    )
+    assert resolver.calls == ["a"]
+
+
+def test_load_database_url_resolves_only_the_database() -> None:
+    resolver = LoggingResolver({"db": "postgresql+psycopg://u:p@h/d"})
+    refs = {"database_url": "keychain:db", "openrouter_api_key": "keychain:or"}
+    assert load_database_url(resolver, _env_file=None, **refs) == "postgresql+psycopg://u:p@h/d"
+    assert resolver.calls == ["db"]
