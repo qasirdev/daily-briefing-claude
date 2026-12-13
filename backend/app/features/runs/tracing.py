@@ -1,0 +1,90 @@
+"""Allow-listed OpenTelemetry spans around briefing steps (spec 009).
+
+Span attributes carry ids, counts and codes only (standing rule 2).
+"""
+
+import asyncio
+import logging
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Literal, Protocol
+
+from opentelemetry import trace
+from opentelemetry.trace import Span, Status, StatusCode, Tracer
+
+ALLOWED_ATTRIBUTE_KEYS = frozenset(
+    {
+        "run.id",
+        "step.name",
+        "llm.model",
+        "llm.input_tokens",
+        "llm.output_tokens",
+        "llm.cost_usd",
+        "items.count",
+        "problems.count",
+        "flags.count",
+    }
+)
+
+
+_KWARG_TO_KEY = {key.replace(".", "_"): key for key in ALLOWED_ATTRIBUTE_KEYS}
+logger = logging.getLogger(__name__)
+
+
+class StepRecorder(Protocol):
+    async def record_step(
+        self,
+        run_id: uuid.UUID,
+        name: str,
+        status: Literal["ok", "error"],
+        started_at: datetime,
+        finished_at: datetime,
+        detail: dict[str, int | str | float],
+    ) -> None: ...
+
+
+def set_attrs(span: Span, **attrs: str | int | float | bool | Decimal) -> None:
+    """Set allow-listed attributes; `llm_model` maps to `llm.model`. Others are dropped."""
+    for name, value in attrs.items():
+        key = _KWARG_TO_KEY.get(name)
+        if key is None:
+            continue
+        span.set_attribute(key, float(value) if isinstance(value, Decimal) else value)
+
+
+@asynccontextmanager
+async def traced_step(
+    recorder: StepRecorder,
+    run_id: uuid.UUID,
+    name: str,
+    *,
+    tracer: Tracer | None = None,
+) -> AsyncIterator[Span]:
+    active = tracer or trace.get_tracer("daily_briefing")
+    started_at = datetime.now(UTC)
+    # The SDK would put "<Class>: <message>" in the status description; exception text can
+    # hold event or task text, so status is set by hand below, without a description.
+    with active.start_as_current_span(
+        f"briefing.{name}", record_exception=False, set_status_on_exception=False
+    ) as span:
+        set_attrs(span, run_id=str(run_id), step_name=name)
+        try:
+            yield span
+        except (Exception, asyncio.CancelledError) as exc:
+            span.set_status(Status(StatusCode.ERROR))
+            try:
+                await recorder.record_step(
+                    run_id,
+                    name,
+                    "error",
+                    started_at,
+                    datetime.now(UTC),
+                    {"error": type(exc).__name__},
+                )
+            except Exception as record_error:
+                logger.warning("could not record failed step: %s", type(record_error).__name__)
+            raise
+        await recorder.record_step(run_id, name, "ok", started_at, datetime.now(UTC), {})
