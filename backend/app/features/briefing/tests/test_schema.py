@@ -189,7 +189,19 @@ def test_marker_check_ignores_joiners() -> None:
 
 
 def test_blank_looking_title_and_line_rejected() -> None:
-    for blank in ("\u200d", "\u3164", "\u2800", "\u115f\u1160", "\uffa0", " \u3164\u200c "):
+    for blank in (
+        "\u200d",
+        "\u3164",
+        "\u2800",
+        "\u115f\u1160",
+        "\uffa0",
+        " \u3164\u200c ",
+        "\u034f",
+        "\ufe0f",
+        "\ufe00",
+        "\u17b4",
+        "\u180b",
+    ):
         with pytest.raises(ValidationError):
             CreateTaskArgs.model_validate({"title": blank})
         with pytest.raises(ValidationError):

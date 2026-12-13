@@ -1,6 +1,7 @@
 """Briefing output contract and the inputs the model is shown (spec 010)."""
 
 import re
+import unicodedata
 from datetime import date, datetime
 from typing import Annotated, Any, Literal
 
@@ -43,7 +44,8 @@ def _single_line(value: str) -> str:
 
 
 def _not_blank(value: str) -> str:
-    if not value.translate(JOINERS).translate(_BLANKS).strip():
+    shown = value.translate(JOINERS).translate(_BLANKS)
+    if not any(unicodedata.category(c)[0] in "LNPS" for c in shown):
         raise ValueError("blank")
     return value
 
