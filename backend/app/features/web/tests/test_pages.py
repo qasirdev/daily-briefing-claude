@@ -10,10 +10,12 @@ from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.features.briefing.schema import Briefing, BriefingItem, Source
 from backend.app.features.briefing.store import SqlBriefingStore
+from backend.app.features.db.models import Briefing as BriefingRow
 from backend.app.features.llm.client import LlmUsage
 from backend.app.features.runs.repo import RunStore, RunView, StepView
 from backend.app.features.web.app import create_app
@@ -72,6 +74,50 @@ async def test_briefing_page_shows_labels_and_sources(
     assert f'href="/runs/{run_id}"' in page
     heading = re.search(r"<h1>(.*?)</h1>", page, re.DOTALL)
     assert heading is not None and "from " not in heading.group(1)
+
+
+@pytest.mark.db
+async def test_held_briefing_not_shown_as_published(
+    client: httpx.AsyncClient, db_sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    older = today() - timedelta(days=2)
+    await seed(db_sessionmaker, older, ["Published earlier"])
+    runs = RunStore(db_sessionmaker)
+    run_id = await runs.create_run(today(), "briefing_v1")
+    held = Briefing(
+        date=today(),
+        items=[
+            BriefingItem(
+                text="Held text",
+                label="observed",
+                sources=[Source(kind="task", id=TASK_ID)],
+                priority=1,
+            )
+        ],
+    )
+    await SqlBriefingStore(db_sessionmaker).save(run_id, held, "needs_review")
+    page = (await client.get("/")).text
+    assert "Today's briefing is held for review." in page
+    assert "Held text" not in page and "Published earlier" not in page
+
+
+@pytest.mark.db
+async def test_discarded_briefing_falls_back_to_latest_published(
+    client: httpx.AsyncClient, db_sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    older = today() - timedelta(days=2)
+    await seed(db_sessionmaker, older, ["Published earlier"])
+    await seed(db_sessionmaker, today(), ["Discarded text"])
+    async with db_sessionmaker() as session:
+        await session.execute(
+            update(BriefingRow)
+            .where(BriefingRow.briefing_date == today())
+            .values(status="discarded")
+        )
+        await session.commit()
+    page = (await client.get("/")).text
+    assert "Published earlier" in page and f"from {older.isoformat()}" in page
+    assert "Discarded text" not in page and "held for review" not in page
 
 
 @pytest.mark.db

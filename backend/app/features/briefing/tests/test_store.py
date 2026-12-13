@@ -4,12 +4,13 @@ import uuid
 from datetime import date, timedelta
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.features.briefing.schema import Briefing, Source
 from backend.app.features.briefing.store import MemoryBriefingStore, SqlBriefingStore
 from backend.app.features.briefing.tests.fakes import RUN_DATE, reply
+from backend.app.features.db.models import Briefing as BriefingRow
 from backend.app.features.db.models import BriefingItem as BriefingItemRow
 from backend.app.features.runs.repo import RunStore
 
@@ -25,8 +26,8 @@ async def test_memory_store_upserts_by_date() -> None:
     first, second = uuid.uuid4(), uuid.uuid4()
     await store.save(first, _briefing())
     await store.save(second, _briefing(task_id="t2"))
-    run_id, saved = store.saved[RUN_DATE]
-    assert run_id == second
+    run_id, saved, status = store.saved[RUN_DATE]
+    assert (run_id, status) == (second, "published")
     assert saved.items[1].sources == [Source(kind="task", id="t2")]
 
 
@@ -89,3 +90,40 @@ async def test_latest_for_and_latest(db_sessionmaker: Sessions) -> None:
     ]
     assert view.items[0].text == "Standup at 09:30"
     assert await store.latest_for(RUN_DATE + timedelta(days=1)) is None
+
+
+@pytest.mark.db
+async def test_save_with_status_and_latest_skips_held(db_sessionmaker: Sessions) -> None:
+    runs = RunStore(db_sessionmaker)
+    store = SqlBriefingStore(db_sessionmaker)
+    earlier = RUN_DATE - timedelta(days=1)
+    first = await runs.create_run(earlier, "v1")
+    second = await runs.create_run(RUN_DATE, "v1")
+    await store.save(first, _briefing(day=earlier))
+    await store.save(second, _briefing(), "needs_review")
+    held = await store.latest_for(RUN_DATE)
+    assert held is not None
+    assert (held.status, held.run_id) == ("needs_review", second)
+    latest = await store.latest()
+    assert latest is not None
+    assert (latest.status, latest.briefing_date) == ("published", earlier)
+
+
+@pytest.mark.db
+async def test_replacement_resets_status_and_reviewed_at(db_sessionmaker: Sessions) -> None:
+    runs = RunStore(db_sessionmaker)
+    store = SqlBriefingStore(db_sessionmaker)
+    a = await runs.create_run(RUN_DATE, "v1")
+    b = await runs.create_run(RUN_DATE, "v1")
+    await store.save(a, _briefing(), "needs_review")
+    async with db_sessionmaker() as session:
+        await session.execute(
+            update(BriefingRow).values(status="discarded", reviewed_at=func.now())
+        )
+        await session.commit()
+    await store.save(b, _briefing(task_id="t2"), "published")
+    async with db_sessionmaker() as session:
+        row = (await session.execute(select(BriefingRow))).scalar_one()
+    assert (row.status, row.reviewed_at, row.run_id) == ("published", None, b)
+    view = await store.latest_for(RUN_DATE)
+    assert view is not None and view.status == "published"

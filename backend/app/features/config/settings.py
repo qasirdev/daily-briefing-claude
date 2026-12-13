@@ -19,6 +19,11 @@ from backend.app.features.config.keychain import (
 MAX_CHAIN_MODELS = 3
 
 
+def same_model(a: str, b: str) -> bool:
+    """Compare two model ids, ignoring a `:free` suffix on either side."""
+    return a.removesuffix(":free") == b.removesuffix(":free")
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
@@ -36,6 +41,7 @@ class Settings(BaseSettings):
     local_llm_base_url: str = "http://localhost:8080/v1"
     llm_fallback_model: str = "local/llama-3-8b"
     llm_judge_model: str = "anthropic/claude-haiku-5.5"
+    llm_classifier_model: str = "google/gemini-2.5-flash-lite"
     llm_timeout_s: float = 60.0
     llm_max_output_tokens: int = Field(default=1500, ge=1)
     openrouter_data_collection: Literal["allow", "deny"] = "deny"
@@ -75,6 +81,9 @@ class Settings(BaseSettings):
 
     def models_chain(self) -> list[str]:
         return list(self.llm_openrouter_models) or [self.llm_primary_model]
+
+    def in_briefing_chain(self, model: str) -> bool:
+        return any(same_model(model, m) for m in self.models_chain())
 
 
 def _nullable(name: str) -> bool:

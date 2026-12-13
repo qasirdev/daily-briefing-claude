@@ -6,7 +6,7 @@ Nothing here logs briefing text (standing rule 2).
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Protocol
+from typing import Literal, Protocol
 
 from sqlalchemy import Select, delete, func, select
 from sqlalchemy.dialects.postgresql import insert
@@ -17,9 +17,13 @@ from backend.app.features.db.models import Briefing as BriefingRow
 from backend.app.features.db.models import BriefingItem as BriefingItemRow
 from backend.app.features.db.models import Run
 
+BriefingStatus = Literal["published", "needs_review", "discarded"]
+
 
 class BriefingStore(Protocol):
-    async def save(self, run_id: uuid.UUID, briefing: Briefing) -> None: ...
+    async def save(
+        self, run_id: uuid.UUID, briefing: Briefing, status: BriefingStatus = "published"
+    ) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -33,11 +37,13 @@ class BriefingItemView:
 
 @dataclass(frozen=True)
 class BriefingView:
+    id: uuid.UUID
     run_id: uuid.UUID
     briefing_date: date
     created_at: datetime
     items: list[BriefingItemView]
     degraded: bool  # the run read some inputs as empty (`runs.degraded`)
+    status: str  # published | needs_review | discarded
 
 
 def _source_key(source: Source) -> str:
@@ -51,6 +57,7 @@ def _source(key: str) -> Source:
 
 def _view(row: BriefingRow, degraded: bool) -> BriefingView:
     return BriefingView(
+        id=row.id,
         run_id=row.run_id,
         briefing_date=row.briefing_date,
         created_at=row.created_at,
@@ -65,6 +72,7 @@ def _view(row: BriefingRow, degraded: bool) -> BriefingView:
             for item in row.items
         ],
         degraded=degraded,
+        status=row.status,
     )
 
 
@@ -78,14 +86,22 @@ class SqlBriefingStore:
     def __init__(self, sessionmaker: async_sessionmaker[AsyncSession]) -> None:
         self._sessionmaker = sessionmaker
 
-    async def save(self, run_id: uuid.UUID, briefing: Briefing) -> None:
+    async def save(
+        self, run_id: uuid.UUID, briefing: Briefing, status: BriefingStatus = "published"
+    ) -> None:
         row = insert(BriefingRow).values(
-            id=uuid.uuid4(), run_id=run_id, briefing_date=briefing.date
+            id=uuid.uuid4(), run_id=run_id, briefing_date=briefing.date, status=status
         )
-        # A different run for the same date takes the row over; the same run is a no-op.
+        # A different run for the same date takes the row over, with its own status and no
+        # review time; the same run is a no-op.
         upsert = row.on_conflict_do_update(
             constraint="uq_briefings_briefing_date",
-            set_={"run_id": row.excluded.run_id, "created_at": func.now()},
+            set_={
+                "run_id": row.excluded.run_id,
+                "created_at": func.now(),
+                "status": row.excluded.status,
+                "reviewed_at": None,
+            },
             where=BriefingRow.run_id != row.excluded.run_id,
         ).returning(BriefingRow.id)
         async with self._sessionmaker() as session:
@@ -117,10 +133,14 @@ class SqlBriefingStore:
             return _view(found[0], found[1]) if found is not None else None
 
     async def latest(self) -> BriefingView | None:
+        """The newest published briefing; held and discarded ones are not shown."""
         async with self._sessionmaker() as session:
             found = (
                 await session.execute(
-                    _with_degraded().order_by(BriefingRow.briefing_date.desc()).limit(1)
+                    _with_degraded()
+                    .where(BriefingRow.status == "published")
+                    .order_by(BriefingRow.briefing_date.desc())
+                    .limit(1)
                 )
             ).first()
             return _view(found[0], found[1]) if found is not None else None
@@ -130,10 +150,12 @@ class MemoryBriefingStore:
     """In-memory store for tests and evals, with the same upsert rules."""
 
     def __init__(self) -> None:
-        self.saved: dict[date, tuple[uuid.UUID, Briefing]] = {}
+        self.saved: dict[date, tuple[uuid.UUID, Briefing, BriefingStatus]] = {}
 
-    async def save(self, run_id: uuid.UUID, briefing: Briefing) -> None:
+    async def save(
+        self, run_id: uuid.UUID, briefing: Briefing, status: BriefingStatus = "published"
+    ) -> None:
         current = self.saved.get(briefing.date)
         if current is not None and current[0] == run_id:
             return
-        self.saved[briefing.date] = (run_id, briefing.model_copy(deep=True))
+        self.saved[briefing.date] = (run_id, briefing.model_copy(deep=True), status)

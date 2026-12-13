@@ -21,7 +21,7 @@ _EXTRA_NEWLINES_RE = re.compile(r"\n{3,}")
 # Needed for Persian text and emoji sequences; not used to hide instructions.
 _KEPT_FORMAT_CHARS = "\u200c\u200d"
 # Joiners are kept in the text but ignored when detecting split-up triggers.
-_JOINER_STRIP = {0x200C: None, 0x200D: None}
+JOINERS = {0x200C: None, 0x200D: None}
 _ANGLE_BRACKETS = str.maketrans({"<": "‹", "\uff1c": "‹", "\ufe64": "‹"})
 
 
@@ -46,7 +46,7 @@ def screen_text(raw: str | None, *, max_len: int) -> Screened:
     if cleaned != text:
         flags.add("control_chars")
     text = _EXTRA_NEWLINES_RE.sub("\n\n", cleaned)
-    if _INSTRUCTION_RE.search(text.translate(_JOINER_STRIP)):
+    if _INSTRUCTION_RE.search(text.translate(JOINERS)):
         flags.add("instruction_like")
     if len(text) > max_len:
         text = text[: max(max_len - 1, 0)] + "…" if max_len > 0 else ""

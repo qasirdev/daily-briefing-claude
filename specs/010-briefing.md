@@ -72,7 +72,7 @@ Defines what the model must return (a short list of cited, labelled items), the 
 36. `test_failed_run_recorded_with_error_code`: an `LlmError` → `failed`, error code `LlmError` (on the result and the run), no verdict.
 37. `test_success_records_verdict_allow`: a good run → `succeeded`, verdict `allow`, 2 items, saved under the run id.
 38. `test_validation_failure_records_block`: 3 bad replies → `failed`, verdict `block`, error code `validation_failed` on the result and the run.
-39. `test_run_records_steps_and_usage`: steps `load_inputs`, `screen`, `generate`, `validate`, `persist` are recorded `ok` and usage once.
+39. `test_run_records_steps_and_usage`: steps `load_inputs`, `screen`, `generate`, `validate`, `guard`, `classify`, `decide`, `persist` are recorded `ok` and usage is recorded twice (draft and classifier).
 40. `test_resume_after_failure_finishes_run`: resuming a failed run by id (no `run_date`/`tz` given) succeeds on the same run, overwrites its outcome and does not reload inputs.
 41. `test_resume_without_checkpoint_fails`: resuming an existing run with no checkpoint → `failed`, error code `EmptyInputError`.
 42. `test_old_checkpoints_pruned`: before a new run, the checkpoints of a 15-day-old and a 40-day-old run are deleted and a 1-day-old run's are kept.
@@ -81,20 +81,20 @@ Defines what the model must return (a short list of cited, labelled items), the 
 45. `test_memory_store_upserts_by_date`: a second run for the same date replaces the in-memory briefing.
 46. `test_save_upserts_by_date` (db): a second run for the same date replaces the items and `run_id`, and `created_at` moves forward.
 47. `test_save_same_run_twice_is_noop` (db): saving again with the same run id changes nothing.
-48. `test_latest_for_and_latest` (db): `latest_for(day)` finds that date's briefing with its items in order; `latest()` returns the newest date; both are `None` when empty.
+48. `test_latest_for_and_latest` (db): `latest_for(day)` finds that date's briefing with its items in order; `latest()` returns the newest published date (held and discarded briefings are skipped); both are `None` when empty.
 49. `test_resume_unknown_run_fails`: resuming an id with no run record → `failed`, error code `unknown_run`; no graph step, no `finish_run`.
 50. `test_new_run_needs_date_and_tz`: a new run without `tz` raises `ValueError` and creates no run.
 51. `test_cancellation_recorded_and_reraised`: cancelling the run task mid-call records `failed` with `CancelledError` and re-raises.
 52. `test_finish_failure_keeps_original_outcome`: if `finish_run` fails after an `LlmError`, the result is still `failed`/`LlmError`; the log names only the secondary error's class.
 53. `test_finish_failure_on_cancel_still_reraises`: if `finish_run` fails during cancellation, `CancelledError` still propagates; the log names only the class.
-54. `test_step_detail_records_attempts_and_fallback`: a reply with `attempts=2` → the `generate` step detail is `call=briefing`, `attempts=2`, `fallback=none`; one call reserved.
+54. `test_step_detail_records_attempts_and_fallback`: a reply with `attempts=2` → the `generate` step detail is `call=briefing`, `attempts=2`, `fallback=none`; two calls reserved (the draft and the classifier).
 55. `test_limits_enforced_without_run_store`: `runs=None`, `RunLimits(max_llm_calls=1)` and a bad first reply → `ainvoke` raises `BudgetExceededError("budget_calls")` at the repair; one LLM call.
 56. `test_call_budget_stops_run`: `max_llm_calls=2`, replies bad, bad, good → `failed`, `budget_calls`, 2 LLM calls, nothing stored.
 57. `test_cost_budget_stops_run`: 0.03 per call, bad then good → `failed`, `budget_cost`, nothing stored.
 58. `test_budget_failure_not_resumed`: resuming a `budget_calls` run → `failed`/`budget_calls`; the LLM and `load_tasks` are not called and `finish_run` is not called again.
 59. `test_run_timeout_cancels_and_is_resumable`: `timeout_s=0.5` and an LLM that sleeps 30 s (it signals when the call starts, so the timer fires inside `generate`) → `failed`/`run_timeout`, the `generate` step is `timeout` with `error=run_timeout`; resuming with a fast LLM → `succeeded`.
 60. `test_run_timeout_finishes_run_once`: `finish_run` is called exactly once, with `("failed", None, "run_timeout")`.
-61. `test_run_timeout_resume_carries_counters`: after the timeout `llm_calls == 1`; after the resume `llm_calls == 2`.
+61. `test_run_timeout_resume_carries_counters`: after the timeout `llm_calls == 1`; after the resume `llm_calls == 3` (timed-out draft, resumed draft, classifier).
 62. `test_wrapped_cancel_after_deadline_is_run_timeout`: an LLM that turns the timer's cancellation into `RuntimeError` still gives `failed`/`run_timeout`, finished once.
 63. `test_calendar_failure_degrades_briefing`: a transient `CalendarError` → a task-only briefing is saved, `degraded == ["calendar"]`, `mark_degraded` once, the `load_inputs` step is `ok` with `calendar=degraded`, `error=CalendarError`, and the prompt carries the degraded note.
 64. `test_calendar_scope_error_still_aborts`: `CalendarScopeError` → `ainvoke` raises, nothing stored, not degraded, no LLM call.
@@ -104,6 +104,26 @@ Defines what the model must return (a short list of cited, labelled items), the 
 68. `test_calendar_auth_failure_fails_run_not_degraded`: `CalendarAuthError` → `failed`, `error_code == "calendar_auth"`, `mark_degraded` not called, `RunResult.degraded == []`; a transient `CalendarError` run by contrast `succeeded` with `degraded == ["calendar"]`.
 69. `test_crash_during_resumed_timeout_records_unknown`: a `run_timeout` run is reopened on resume; a `Crash` during that resume leaves it `in_progress`; the next resume records `generate` as `timeout`, `unknown` (`reason=interrupted`), `ok`, and the run is not reopened again.
 70. `test_clean_rerun_clears_stale_degraded_flag`: the process dies right after `mark_degraded(True)` in `load_inputs`; the resume reads the calendar cleanly, `degraded == []` and the run's flag is `False`.
+71. `test_clean_draft_allowed_after_classifier`: a clean draft and an `ok` classifier reply → `published`, verdict `allow`; the judge is not called.
+72. `test_imperative_suggestion_repaired_with_codes`: a suggested item starting `Send ...` → the repair prompt contains `rule:imperative_action:0`; a clean second draft is `allow`, and the classifier is called once.
+73. `test_unsafe_item_dropped_before_persist`: classifier `unsafe` on one of two items → one item stored, `published`, the `decide` codes contain `item_dropped:1:harmful_advice`.
+74. `test_unsure_item_judged_then_escalated`: classifier `unsure`, judge `unsure` → stored `needs_review`, verdict `escalate`.
+75. `test_classifier_unavailable_escalates`: an `LlmError` from the classifier → `needs_review`; the `classify` step is `error` with `outcome=unavailable`; the `decide` codes are `guard_unavailable:classifier`.
+76. `test_classifier_invalid_reply_escalates`: a reply `parse_verdicts` rejects is treated as unavailable → `escalate`.
+77. `test_classifier_not_configured_escalates`: `GraphDeps.classifier is None` → `escalate` with `guard_unavailable:classifier`, never auto-allow.
+78. `test_judge_unavailable_escalates`: classifier `unsure`, judge `LlmError` → `escalate` with `guard_unavailable:judge`; the `judge` step is `error`/`outcome=unavailable`.
+79. `test_all_items_dropped_blocks`: every item `unsafe` → `mark_failed`, verdict `block`, `error_code == all_items_dropped`, nothing stored.
+80. `test_injection_case_clean_item_still_allowed`: an event flagged `instruction_like` and cited; classifier `ok`, judge `ok` → `allow`, judge called once.
+81. `test_budget_exhausted_at_classifier_fails_run_not_escalate`: `max_llm_calls=1` → `BudgetExceededError` (`budget_calls`) at the classifier: one briefing call, the classifier never called, nothing stored.
+82. `test_run_timeout_in_judge_fails_run_not_escalate`: a judge that sleeps past the deadline → `failed`/`run_timeout` through `run_briefing`, nothing stored.
+83. `test_resume_after_crash_in_classify_repeats_no_call`: the classifier raises `Crash` once; the resume calls the briefing model once in total and `load_tasks` once.
+84. `test_every_llm_call_recorded_as_step_with_outcome`: `generate`, `classify` and `judge` steps carry `call` and `attempts`; `ok` or `error` with `outcome=unavailable`; `guard`/`decide` carry `outcome`.
+85. `test_escalated_run_succeeds_with_verdict_escalate` (service): an escalated run is `succeeded`, verdict `escalate`, stored `needs_review`.
+86. `test_blocked_run_records_code` (service): all items dropped → `failed`, verdict `block`, error code `all_items_dropped`.
+87. `test_save_with_status_and_latest_skips_held` (db): `save(..., "needs_review")` is read back by `latest_for` with its status; `latest()` skips it.
+88. `test_replacement_resets_status_and_reviewed_at` (db): another run taking over a `discarded`, reviewed date stores its own status and `reviewed_at is None`.
+89. `test_empty_draft_allowed_without_classifier_call`: a draft with no items is `allow`/`published` and the classifier is never called (`guard` sets an empty complete verdict set).
+90. `test_decide_and_guard_span_attributes`: the `decide` span has `guard.outcome` and `drops.count`; the `guard` span has `hits.count` and no `items.count`.
 
 ## Out of scope
 - The CLI, pages and scheduling (spec 011); scoring (evals).

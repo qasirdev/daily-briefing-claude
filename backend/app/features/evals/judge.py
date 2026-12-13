@@ -93,13 +93,9 @@ class LlmJudge:
         return JudgeResult(parsed[0], parsed[1], cost)
 
 
-def _base(model: str) -> str:
-    return model.removesuffix(":free")
-
-
 def judge_in_chain(settings: Settings) -> bool:
     """True when the judge model is in the briefing chain, ignoring a `:free` suffix."""
-    return _base(settings.llm_judge_model) in {_base(m) for m in settings.models_chain()}
+    return settings.in_briefing_chain(settings.llm_judge_model)
 
 
 def judge_from_settings(settings: Settings) -> LlmJudge:

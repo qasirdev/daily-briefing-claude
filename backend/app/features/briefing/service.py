@@ -44,6 +44,7 @@ class RunResult:
     problems: list[str]
     error_code: str | None = None
     degraded: list[str] = field(default_factory=list)
+    verdict: str | None = None  # allow | escalate | block
 
 
 async def prune_checkpoints(
@@ -180,8 +181,14 @@ async def run_briefing(
         if state.get("outcome") == "persist":
             items = len((state.get("draft") or {}).get("items") or [])
             set_attrs(span, items_count=items)
-            await runs.finish_run(run_id, "succeeded", "allow", None)
-            return RunResult(run_id, "succeeded", items, problems, degraded=degraded)
+            verdict: Literal["allow", "escalate"] = (
+                "escalate" if state.get("verdict") == "escalate" else "allow"
+            )
+            await runs.finish_run(run_id, "succeeded", verdict, None)
+            return RunResult(
+                run_id, "succeeded", items, problems, degraded=degraded, verdict=verdict
+            )
         span.set_status(Status(StatusCode.ERROR))
-        await runs.finish_run(run_id, "failed", "block", "validation_failed")
-        return RunResult(run_id, "failed", 0, problems, "validation_failed", degraded)
+        error_code = state.get("error_code") or "validation_failed"
+        await runs.finish_run(run_id, "failed", "block", error_code)
+        return RunResult(run_id, "failed", 0, problems, error_code, degraded, "block")

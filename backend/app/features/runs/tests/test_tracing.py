@@ -114,6 +114,7 @@ async def test_all_allowed_attributes_set() -> None:
             items_count=3,
             problems_count=4,
             flags_count=5,
+            hits_count=0,
             llm_role="briefing",
             llm_calls=1,
             llm_attempts=2,

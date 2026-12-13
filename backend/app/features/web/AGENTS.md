@@ -21,6 +21,7 @@ static files. Other features add routes and templates. Spec: `specs/004-web.md`.
 - `templates` (autoescape on); call `add_template_dir(path)` to register a feature's templates.
 - `get_session` yields an `AsyncSession`; `RuntimeError` if the app has no sessionmaker.
 - Cookie `daily_briefing_session`; every response gets `X-Frame-Options: DENY` and CSP `frame-ancestors 'none'`.
+- A driver-level database error (`DB_CONNECTION_ERRORS`) returns the 503 `unavailable.html` page with `Retry-After: 30`, the security headers and fixed copy only (no exception text: it names host and user). `/login` and `/static` keep working.
 - A degraded briefing (`BriefingView.degraded`, joined from `runs.degraded`) shows a generic banner linking to the run. The run page shows step detail as sorted `key=value` codes and `Stopped at` only when a failed run's final step is not `ok`.
 
 ## Never

@@ -51,7 +51,7 @@ async def test_happy_path_persists_cited_briefing() -> None:
     result = await graph.ainvoke(state, config)
     assert result["outcome"] == "persist"
     assert result["problems"] == []
-    run_id, briefing = store.saved[RUN_DATE]
+    run_id, briefing, _ = store.saved[RUN_DATE]
     assert str(run_id) == state["run_id"]
     assert len(briefing.items) == 2
     assert {s.id for item in briefing.items for s in item.sources} == {"t1", "e1"}
@@ -135,6 +135,13 @@ async def test_state_never_holds_tokens() -> None:
         "attempts",
         "outcome",
         "degraded",
+        "hits",
+        "classifier",
+        "judge",
+        "codes",
+        "drop_items",
+        "verdict",
+        "error_code",
     }
     assert set(result) <= allowed
 
@@ -160,7 +167,7 @@ async def test_step_detail_records_attempts_and_fallback() -> None:
     assert result["outcome"] == "persist"
     (detail,) = [d for _, name, _, d in runs.steps if name == "generate"]
     assert detail == {"call": "briefing", "attempts": 2, "fallback": "none"}
-    assert runs.llm_calls[run_id] == 1
+    assert runs.llm_calls[run_id] == 2  # the draft, then the classifier
 
 
 async def test_limits_enforced_without_run_store() -> None:
@@ -197,7 +204,7 @@ async def test_calendar_failure_degrades_briefing() -> None:
     assert runs.degraded == [run_id]
     (load,) = [(status, detail) for _, name, status, detail in runs.steps if name == "load_inputs"]
     assert load == ("ok", {"calendar": "degraded", "error": "CalendarError"})
-    _, briefing = store.saved[RUN_DATE]
+    _, briefing, _ = store.saved[RUN_DATE]
     assert {s.kind for item in briefing.items for s in item.sources} == {"task"}
     assert CALENDAR_DEGRADED_NOTE in llm.calls[0][1]
 

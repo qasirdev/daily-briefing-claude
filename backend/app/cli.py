@@ -32,7 +32,7 @@ from backend.app.features.calendar.auth_cli import run_google_auth
 from backend.app.features.calendar.fixture import load_fixture
 from backend.app.features.calendar.google import GoogleCalendarSource
 from backend.app.features.calendar.source import CalendarSource
-from backend.app.features.config.settings import Settings, load_settings
+from backend.app.features.config.settings import Settings, load_settings, same_model
 from backend.app.features.db.session import (
     DB_CONNECTION_ERRORS,
     make_engine,
@@ -186,6 +186,12 @@ async def build_deps(settings: Settings) -> AsyncIterator[CliContext]:
                 load_tasks=load_tasks,
                 calendar=calendar,
                 llm=client_from_settings(settings),
+                classifier=client_from_settings(
+                    settings, models=[settings.llm_classifier_model], local_fallback=False
+                ),
+                judge=client_from_settings(
+                    settings, models=[settings.llm_judge_model], local_fallback=False
+                ),
                 store=SqlBriefingStore(maker),
                 runs=runs,
                 limits=RunLimits.from_settings(settings),
@@ -202,9 +208,24 @@ def _resumable(run: RunLike) -> bool:
     )
 
 
+def _refusal(settings: Settings) -> str | None:
+    """Why a run must not start: a reviewer model that is not independent of the writer."""
+    if settings.in_briefing_chain(settings.llm_classifier_model):
+        return "LLM_CLASSIFIER_MODEL must not be in the briefing model chain"
+    if settings.in_briefing_chain(settings.llm_judge_model):
+        return "LLM_JUDGE_MODEL must not be in the briefing model chain"
+    if same_model(settings.llm_classifier_model, settings.llm_judge_model):
+        return "LLM_CLASSIFIER_MODEL must differ from LLM_JUDGE_MODEL"
+    return None
+
+
 async def _run(
     settings: Settings, run_date: date | None, resume: uuid.UUID | None, force: bool
 ) -> int:
+    refusal = _refusal(settings)
+    if refusal is not None:  # before any client or database connection
+        print(f"run refused: {refusal}", file=sys.stderr)
+        return 1
     today = run_date or datetime.now(ZoneInfo(settings.briefing_tz)).date()
     async with run_lock(settings) as got:
         if not got:
@@ -242,6 +263,8 @@ async def _run(
         print(f"problems: {', '.join(result.problems)}")
     if result.degraded:
         print(f"degraded: {', '.join(result.degraded)}")
+    if result.verdict == "escalate":
+        print("held for review")
     print(f"cost: ${cost}")
     print(f"next run: {next_run_at(datetime.now(UTC), settings.briefing_tz, settings.briefing_at)}")
     return 0 if result.status == "succeeded" else 1

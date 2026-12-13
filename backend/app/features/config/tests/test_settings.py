@@ -5,7 +5,12 @@ import pytest
 from pydantic import ValidationError
 
 from backend.app.features.config.keychain import DictResolver, SecretNotFoundError
-from backend.app.features.config.settings import Settings, load_database_url, load_settings
+from backend.app.features.config.settings import (
+    Settings,
+    load_database_url,
+    load_settings,
+    same_model,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -144,3 +149,15 @@ def test_load_database_url_resolves_only_the_database() -> None:
     refs = {"database_url": "keychain:db", "openrouter_api_key": "keychain:or"}
     assert load_database_url(resolver, _env_file=None, **refs) == "postgresql+psycopg://u:p@h/d"
     assert resolver.calls == ["db"]
+
+
+def test_classifier_default_and_model_checks() -> None:
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert s.llm_classifier_model == "google/gemini-2.5-flash-lite"
+    assert not s.in_briefing_chain(s.llm_classifier_model)
+    chained = Settings(  # type: ignore[call-arg]
+        _env_file=None, llm_openrouter_models=["google/gemini-2.5-flash-lite:free"]
+    )
+    assert chained.in_briefing_chain("google/gemini-2.5-flash-lite")
+    assert same_model("a/b:free", "a/b")
+    assert not same_model("a/b", "a/c")

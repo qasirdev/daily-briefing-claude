@@ -2,6 +2,7 @@
 
 import json
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
@@ -15,6 +16,7 @@ from backend.app.features.briefing.store import MemoryBriefingStore
 from backend.app.features.calendar.fixture import FixtureCalendarSource
 from backend.app.features.calendar.source import CalendarEvent, CalendarSource
 from backend.app.features.llm.client import LlmClient, LlmUsage
+from backend.app.features.llm.fake import FakeLlm
 from backend.app.features.runs.limits import TERMINAL_ERROR_CODES, ReserveResult, RunLimits
 from backend.app.features.runs.repo import RunState
 
@@ -75,6 +77,34 @@ TASK_ONLY_REPLY = json.dumps(
     }
 )
 UNKNOWN_SOURCE_REPLY = reply(task_id="t9")
+
+
+def _verdict_rows(keys: Sequence[str], verdicts: Sequence[str], category: str) -> list[Any]:
+    return [
+        {"key": key, "verdict": verdict, "category": "none" if verdict == "ok" else category}
+        for key, verdict in zip(keys, verdicts, strict=True)
+    ]
+
+
+def classifier_reply(*verdicts: str, category: str = "none", proposals: Sequence[str] = ()) -> str:
+    """A classifier reply: one verdict per item (`item:0`...), then per proposal."""
+    keys = [f"item:{i}" for i in range(len(verdicts))]
+    keys += [f"proposal:{i}" for i in range(len(proposals))]
+    rows = _verdict_rows(keys, [*verdicts, *proposals], category)
+    return json.dumps({"verdicts": rows})
+
+
+def judge_reply(pairs: dict[str, str]) -> str:
+    """A judge reply for keys like `item:0`."""
+    rows = _verdict_rows(list(pairs), list(pairs.values()), "other")
+    return json.dumps({"verdicts": rows})
+
+
+class _Default:
+    """Marks a `make_deps` argument that was not given (None means unavailable)."""
+
+
+DEFAULT = _Default()
 
 
 class TaskLoader:
@@ -205,6 +235,8 @@ def make_deps(
     source: CalendarSource | None = None,
     tracer: Tracer | None = None,
     limits: RunLimits | None = None,
+    classifier: LlmClient | None | _Default = DEFAULT,
+    judge: LlmClient | None = None,
 ) -> GraphDeps:
     return GraphDeps(
         load_tasks=load_tasks or TaskLoader(),
@@ -214,6 +246,12 @@ def make_deps(
         runs=runs,
         tracer=tracer,
         limits=limits or RunLimits(),
+        classifier=(
+            FakeLlm([classifier_reply("ok", "ok")])
+            if isinstance(classifier, _Default)
+            else classifier
+        ),
+        judge=judge,
     )
 
 

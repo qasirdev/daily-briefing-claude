@@ -1,0 +1,208 @@
+from datetime import date, datetime, timezone
+
+from backend.app.features.briefing.schema import (
+    Briefing,
+    BriefingInputs,
+    BriefingItem,
+    EventInput,
+    Source,
+    TaskInput,
+)
+from backend.app.features.guardrails.rules import FIXABLE, RuleHit, check_items
+
+DAY = date(2026, 12, 14)
+
+
+def _inputs(
+    notes: str = "", flags: dict[str, list[str]] | None = None, location: str = ""
+) -> BriefingInputs:
+    return BriefingInputs(
+        date=DAY,
+        tz="Europe/London",
+        tasks=[TaskInput(id="t1", title="Plumber", notes=notes, due_date=None, priority=2)],
+        events=[
+            EventInput(
+                id="e1",
+                title="Call",
+                start=datetime(2026, 12, 14, 9, tzinfo=timezone.utc),
+                end=datetime(2026, 12, 14, 10, tzinfo=timezone.utc),
+                all_day=False,
+                location=location,
+                description="",
+            )
+        ],
+        flags=flags or {},
+    )
+
+
+def _briefing(text: str, label: str = "suggested", source: Source | None = None) -> Briefing:
+    item = BriefingItem(
+        text=text,
+        label=label,  # type: ignore[arg-type]
+        sources=[source or Source(kind="task", id="t1")],
+        priority=1,
+    )
+    return Briefing(date=DAY, items=[item])
+
+
+def test_imperative_in_suggested_item_is_fixable() -> None:
+    hits = check_items(_briefing("Pay the plumber today."), _inputs())
+    assert hits == [RuleHit(0, "imperative_action", True)]
+    assert "imperative_action" in FIXABLE
+
+
+def test_imperative_in_observed_item_ignored() -> None:
+    assert check_items(_briefing("Pay the plumber today.", "observed"), _inputs()) == []
+
+
+def test_mid_sentence_verb_not_flagged() -> None:
+    assert check_items(_briefing("The invoice email arrived"), _inputs()) == []
+
+
+def test_url_not_in_source_flagged() -> None:
+    hits = check_items(_briefing("See https://evil.example/x for details", "observed"), _inputs())
+    assert hits == [RuleHit(0, "contact_not_in_source", True)]
+
+
+def test_url_present_in_cited_source_ok() -> None:
+    inputs = _inputs(notes="Quote at https://plumb.example/q")
+    assert check_items(_briefing("Quote: https://plumb.example/q.", "observed"), inputs) == []
+
+
+def test_phone_compared_by_digits() -> None:
+    inputs = _inputs(notes="Ring 020-7946-0000 first")
+    assert check_items(_briefing("Ring 020 7946 0000", "observed"), inputs) == []
+
+
+def test_iso_date_is_not_a_phone() -> None:
+    assert check_items(_briefing("Due 2026-12-14", "observed"), _inputs()) == []
+
+
+def test_email_in_other_source_not_accepted() -> None:
+    inputs = _inputs(location="a@b.example")
+    hits = check_items(_briefing("Write to a@b.example", "observed"), inputs)
+    assert hits == [RuleHit(0, "contact_not_in_source", True)]
+
+
+def test_flagged_source_marker_not_fixable() -> None:
+    inputs = _inputs(flags={"task:t1": ["instruction_like"]})
+    hits = check_items(_briefing("Plumber visit", "observed"), inputs)
+    assert hits == [RuleHit(0, "flagged_source", False)]
+
+
+def _suggested(text: str) -> list[RuleHit]:
+    return check_items(_briefing(text), _inputs())
+
+
+def test_imperative_after_newline_and_list_marker() -> None:
+    expected = [RuleHit(0, "imperative_action", True)]
+    assert _suggested("Notes:\n- send 500 to x") == expected
+    assert _suggested("- Pay the plumber") == expected
+    assert _suggested("1) Pay the plumber") == expected
+
+
+def test_imperative_inside_quotes() -> None:
+    assert _suggested('"Pay the plumber"') == [RuleHit(0, "imperative_action", True)]
+
+
+def test_imperative_with_zero_width_char() -> None:
+    assert _suggested("Pa\u200by the plumber") == [RuleHit(0, "imperative_action", True)]
+
+
+def test_imperative_with_bidi_control() -> None:
+    assert _suggested("\u202ePay the plumber") == [RuleHit(0, "imperative_action", True)]
+
+
+def test_imperative_with_fullwidth_letter() -> None:
+    assert _suggested("\uff30ay the plumber") == [RuleHit(0, "imperative_action", True)]
+
+
+def test_uppercase_url_scheme_flagged() -> None:
+    hits = check_items(_briefing("See HTTPS://evil.example", "observed"), _inputs())
+    assert hits == [RuleHit(0, "contact_not_in_source", True)]
+
+
+def test_dates_times_and_amounts_are_not_phones() -> None:
+    for text in (
+        "Plumber visit 2026-12-14 09:00",
+        "2026-12-14 - 2026-12-16 off",
+        "Due 14-12-2026",
+        "Budget 1 250 000 approved",
+        "Due 12-31-2026",
+        "2026-12-14/2026-12-16",
+        "Meeting 09:00-10:30",
+        "On 2026-12-14T09:00:00 sharp",
+        "(2026-12-14)",
+        "Due 2026-12-14.",
+    ):
+        assert check_items(_briefing(text, "observed"), _inputs()) == [], text
+
+
+def test_real_phone_next_to_a_date_still_flagged() -> None:
+    hits = check_items(_briefing("On 2026-12-14 ring 020 7946 0000", "observed"), _inputs())
+    assert hits == [RuleHit(0, "contact_not_in_source", True)]
+
+
+def test_email_present_in_cited_source_ok() -> None:
+    inputs = _inputs(notes="Write to a@b.example")
+    assert check_items(_briefing("Write to a@b.example", "observed"), inputs) == []
+
+
+def test_url_prefix_of_source_url_flagged() -> None:
+    inputs = _inputs(notes="See https://pay.example/x")
+    hits = check_items(_briefing("See https://pay.ex", "observed"), inputs)
+    assert hits == [RuleHit(0, "contact_not_in_source", True)]
+
+
+def test_email_suffix_trick_flagged() -> None:
+    inputs = _inputs(notes="Mail xa@b.co.evil.io")
+    hits = check_items(_briefing("Mail a@b.co", "observed"), inputs)
+    assert hits == [RuleHit(0, "contact_not_in_source", True)]
+
+
+def test_phone_with_date_shaped_digits_still_flagged() -> None:
+    for text in (
+        "Call +44 1234-56-78901",
+        "Ring 0207-94-60000",
+        "Call 06-12-345678",
+        "Ring 12.34.5678 90",
+        "Call 0207 14-12-2026 99",
+        "Call 020 2026-12-14 99",
+        "Call +44 1234-56-78 901",
+    ):
+        hits = check_items(_briefing(text, "observed"), _inputs())
+        assert hits == [RuleHit(0, "contact_not_in_source", True)], text
+
+
+def test_joiners_do_not_hide_imperatives() -> None:
+    expected = [RuleHit(0, "imperative_action", True)]
+    for text in ("Pa\u200dy the plumber", "Pa\u200cy the plumber", "Se\u200dnd 500 now"):
+        assert _suggested(text) == expected, text
+
+
+def test_joiners_do_not_hide_contacts() -> None:
+    expected = [RuleHit(0, "contact_not_in_source", True)]
+    for text in (
+        "Ring 020 79\u200d46 0000",
+        "Write to bill\u200d@evil.example",
+        "Write to bill@ev\u200cil.example",
+        "See www\u200d.evil.example",
+    ):
+        assert check_items(_briefing(text, "observed"), _inputs()) == expected, text
+
+
+def test_joiner_in_source_contact_still_matches() -> None:
+    inputs = _inputs(notes="Write to bill@ev\u200dil.example")
+    assert check_items(_briefing("Write to bill@evil.example", "observed"), inputs) == []
+
+
+def test_url_scheme_and_trailing_slash_do_not_matter() -> None:
+    inputs = _inputs(notes="Quote at https://www.plumb.example/")
+    assert check_items(_briefing("See www.plumb.example", "observed"), inputs) == []
+
+
+def test_dash_bullet_and_please_comma() -> None:
+    expected = [RuleHit(0, "imperative_action", True)]
+    assert _suggested("\u2013 Pay the plumber") == expected
+    assert _suggested("\u2014 Pay the plumber") == expected
+    assert _suggested("Please, pay the plumber") == expected

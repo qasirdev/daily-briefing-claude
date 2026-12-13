@@ -6,12 +6,13 @@ database. Spec: `specs/003-db.md`.
 
 ## Owns
 - `models.py`: `Base`, `Task`, `Run`, `RunStep`, `Briefing`, `BriefingItem`, `include_app_object`.
-- `session.py`: `make_engine`, `make_sessionmaker`, `libpq_url`.
+- `session.py`: `make_engine`, `make_sessionmaker`, `libpq_url`, `CONNECT_TIMEOUT_S` (5), `with_connect_timeout`, `DB_CONNECTION_ERRORS`.
 - `migrations/` (Alembic, config in `/alembic.ini`), `/docker-compose.yml`, `/scripts/dev_db.sh`.
 - Tables: `tasks`, `runs`, `run_steps`, `briefings`, `briefing_items`. No endpoints.
 
 ## Contracts
 - `make_engine(url) -> AsyncEngine`; `make_sessionmaker(engine) -> async_sessionmaker`.
+- `with_connect_timeout(url, seconds=CONNECT_TIMEOUT_S)` adds `connect_timeout` unless the URL has one. `DB_CONNECTION_ERRORS` is the driver-level tuple (`OperationalError`/`InterfaceError`); it can also match a non-connection failure such as a deadlock.
 - `libpq_url(url) -> str` drops `+psycopg` for LangGraph's checkpointer.
 - `backend/conftest.py` fixture `db_sessionmaker`: skips without `TEST_DATABASE_URL`, runs
   `alembic upgrade head` once, truncates the app's tables after each test.

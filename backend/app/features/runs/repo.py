@@ -177,7 +177,7 @@ class RunStore:
         self,
         run_id: uuid.UUID,
         status: Literal["succeeded", "failed"],
-        verdict: Literal["allow", "block"] | None,
+        verdict: Literal["allow", "escalate", "block"] | None,
         error_code: str | None,
     ) -> None:
         async with self._sessionmaker() as session:
