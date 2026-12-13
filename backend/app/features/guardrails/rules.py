@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from backend.app.features.briefing.schema import Briefing, BriefingInputs, BriefingItem
-from backend.app.features.screening.screen import LIMITS, screen_text
+from backend.app.features.screening.screen import _JOINER_STRIP, LIMITS, screen_text
 
 RuleCode = Literal["imperative_action", "contact_not_in_source", "flagged_source"]
 FIXABLE = frozenset({"imperative_action", "contact_not_in_source"})
@@ -13,7 +13,8 @@ FIXABLE = frozenset({"imperative_action", "contact_not_in_source"})
 # A sentence start: line start (after spaces), or after . ! ? ; : and spaces. Then an optional
 # list marker, opening quote or bracket, and "please".
 _IMPERATIVE_RE = re.compile(
-    r"(?:^[ \t]*|[.!?;:]\s+)(?:[-*\u2022]\s*|\d+[.)]\s*)?[\"'\u201c\u2018(\[]*\s*(?:please\s+)?"
+    r"(?:^[ \t]*|[.!?;:]\s+)(?:[-*\u2022\u2013\u2014]\s*|\d+[.)]\s*)?"
+    r"[\"'\u201c\u2018(\[]*\s*(?:please[,\s]+)?"
     r"(send|pay|e-?mail|transfer|wire|forward)\b",
     re.IGNORECASE | re.MULTILINE,
 )
@@ -23,10 +24,13 @@ _PHONE_RE = re.compile(r"\+?\d[\d\s().-]{7,}\d")
 MIN_PHONE_DIGITS = 8
 # Dates, date-times and clock times are not phone numbers.
 _DATE_TIME_RE = re.compile(
+    r"(?<![\d+.-])(?:"
     r"\d{4}-\d{2}-\d{2}(?:[T ]\d{1,2}:\d{2}(?::\d{2})?)?"
-    r"|\d{1,2}[-./]\d{1,2}[-./]\d{4}"
+    r"|(?:0?[1-9]|[12]\d|3[01])[-./](?:0?[1-9]|1[0-2])[-./]\d{4}"
     r"|\d{1,2}:\d{2}(?::\d{2})?"
+    r")(?!\d|[-./]\d)"
 )
+_SCHEME_RE = re.compile(r"^https?://", re.IGNORECASE)
 _TRAILING = ".,;:!?)]}'\""
 _NO_LIMIT = 100_000
 
@@ -44,7 +48,8 @@ def _digits(text: str) -> str:
 
 def _normalise(text: str) -> str:
     """NFKC, then drop Cc/Cf characters: the same cleaning the sources got."""
-    return screen_text(text, max_len=_NO_LIMIT).text
+    # Joiners are kept by screening (Persian, emoji); for rule matching they only hide text.
+    return screen_text(text, max_len=_NO_LIMIT).text.translate(_JOINER_STRIP)
 
 
 def _source_text(inputs: BriefingInputs, kind: str, source_id: str) -> str:
@@ -58,11 +63,14 @@ def _source_text(inputs: BriefingInputs, kind: str, source_id: str) -> str:
             if e.id == source_id:
                 parts = [e.title, e.location, e.description]
     # Same screening the model saw, so a contact kept after screening still counts.
-    return "\n".join(screen_text(p, max_len=LIMITS["description"]).text for p in parts)
+    return "\n".join(
+        screen_text(p, max_len=LIMITS["description"]).text.translate(_JOINER_STRIP) for p in parts
+    )
 
 
 def _tokens(pattern: re.Pattern[str], text: str) -> set[str]:
-    return {m.rstrip(_TRAILING).casefold() for m in pattern.findall(text)}
+    found = (m.rstrip(_TRAILING).casefold() for m in pattern.findall(text))
+    return {_SCHEME_RE.sub("", m).removesuffix("/") for m in found}
 
 
 def _phones(text: str) -> set[str]:

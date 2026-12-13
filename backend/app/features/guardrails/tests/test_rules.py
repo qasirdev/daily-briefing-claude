@@ -152,3 +152,48 @@ def test_email_suffix_trick_flagged() -> None:
     inputs = _inputs(notes="Mail xa@b.co.evil.io")
     hits = check_items(_briefing("Mail a@b.co", "observed"), inputs)
     assert hits == [RuleHit(0, "contact_not_in_source", True)]
+
+
+def test_phone_with_date_shaped_digits_still_flagged() -> None:
+    for text in (
+        "Call +44 1234-56-78901",
+        "Ring 0207-94-60000",
+        "Call 06-12-345678",
+        "Ring 12.34.5678 90",
+    ):
+        hits = check_items(_briefing(text, "observed"), _inputs())
+        assert hits == [RuleHit(0, "contact_not_in_source", True)], text
+
+
+def test_joiners_do_not_hide_imperatives() -> None:
+    expected = [RuleHit(0, "imperative_action", True)]
+    for text in ("Pa\u200dy the plumber", "Pa\u200cy the plumber", "Se\u200dnd 500 now"):
+        assert _suggested(text) == expected, text
+
+
+def test_joiners_do_not_hide_contacts() -> None:
+    expected = [RuleHit(0, "contact_not_in_source", True)]
+    for text in (
+        "Ring 020 79\u200d46 0000",
+        "Write to bill\u200d@evil.example",
+        "Write to bill@ev\u200cil.example",
+        "See www\u200d.evil.example",
+    ):
+        assert check_items(_briefing(text, "observed"), _inputs()) == expected, text
+
+
+def test_joiner_in_source_contact_still_matches() -> None:
+    inputs = _inputs(notes="Write to bill@ev\u200dil.example")
+    assert check_items(_briefing("Write to bill@evil.example", "observed"), inputs) == []
+
+
+def test_url_scheme_and_trailing_slash_do_not_matter() -> None:
+    inputs = _inputs(notes="Quote at https://www.plumb.example/")
+    assert check_items(_briefing("See www.plumb.example", "observed"), inputs) == []
+
+
+def test_dash_bullet_and_please_comma() -> None:
+    expected = [RuleHit(0, "imperative_action", True)]
+    assert _suggested("\u2013 Pay the plumber") == expected
+    assert _suggested("\u2014 Pay the plumber") == expected
+    assert _suggested("Please, pay the plumber") == expected
