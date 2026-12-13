@@ -9,7 +9,7 @@ A pure review layer for a draft briefing. Tier 1 rules catch cheap, explainable 
 - `rules.check_items` returns `RuleHit(pos, code, fixable)`; `FIXABLE = {imperative_action, contact_not_in_source}`.
   - Item and source text is normalised first (NFKC, then Cc/Cf characters and the ZWNJ/ZWJ joiners dropped, for matching only), so zero-width, bidi and fullwidth tricks do not hide a match.
   - `imperative_action` (suggested items only): a sentence- or line-initial (after an optional list marker `-*•–—` or `1.`/`1)`, quote or bracket, and `please` with an optional comma) `send|pay|e-?mail|transfer|wire|forward`, optionally after `please`, case-insensitive.
-  - `contact_not_in_source`: a URL, email or phone in the item text that is absent (casefolded; phones compared by digits; trailing punctuation on a URL ignored) from the screened title, notes, location and description of the item's cited sources. URLs and emails are compared as whole tokens against those extracted from the cited sources. URLs also compare without a leading `http(s)://` or trailing `/`. For phones, `H:MM` times first become a run-breaking `|`; each phone-like run is then skipped only when it is made up entirely of dates (ISO, D-M-YYYY or M-D-YYYY with valid ranges, `-` or `.` separators, optional `T` between them), and any other run counts when it has at least 8 digits. The same function reads item and source text.
+  - `contact_not_in_source`: a URL, email or phone in the item text that is absent (casefolded; phones compared by digits; trailing punctuation on a URL ignored) from the screened title, notes, location and description of the item's cited sources. URLs and emails are compared as whole tokens against those extracted from the cited sources. URLs also compare without a leading `http(s)://` or trailing `/`. For phones: real clock times (`H:MM` or `HH:MM`, optional seconds, not inside a longer digit run) first become a run-breaking `|`. A phone-like run may use the separators space, `( ) . - / _`, en dash, em dash, middle dot and `:`. Whole dates (ISO, D-M-YYYY or M-D-YYYY, with `-`, `.` or `/` separators and valid ranges) and the separators beside them are trimmed from both ends of each run, repeatedly; what is left counts when it has at least 8 digits. The same function reads item and source text.
   - `flagged_source` (not fixable): the item cites a key whose `inputs.flags` entry has `instruction_like`.
 - `Settings.llm_classifier_model` defaults to `google/gemini-2.5-flash-lite`. `Settings.in_briefing_chain(model)` and `same_model(a, b)` ignore a `:free` suffix on both sides. `evals.judge.judge_in_chain` delegates to `in_briefing_chain`.
 - A proposal reaches the builders as a frozen `ProposalEntry(pos, kind, args, reason, sources)`; two entries with one `pos` raise `ValueError`.
@@ -84,6 +84,12 @@ A pure review layer for a draft briefing. Tier 1 rules catch cheap, explainable 
 62. `test_joiner_in_source_contact_still_matches`: a joiner in the source contact still compares equal.
 63. `test_url_scheme_and_trailing_slash_do_not_matter`: `www.x` matches a source `https://www.x/`.
 64. `test_dash_bullet_and_please_comma`: an en or em dash bullet and `Please, pay` are flagged.
+
+65. `test_wider_phone_separators_flagged`: phones written with `/`, en dash, em dash, middle dot, `_` or `:` are flagged.
+66. `test_slash_dates_and_time_ranges_are_not_phones`: `14/12/2026`, `2026/12/14 09:00`, `12/31/2026`, `09:00` to `10:30` ranges and `Meeting 09:00 to 10:30 on 2026-12-14` give no hit.
+67. `test_date_beside_a_source_phone_is_not_a_hit`: a date next to a phone that is in the source gives no hit, on either side.
+68. `test_date_beside_an_unlisted_phone_is_a_hit`: the same text with a phone not in the source is flagged.
+69. `test_recovered_escalation_records_escalate_verdict` (briefing service): a resumed run whose checkpoint lacks `drop_items` and `verdict` and whose recomputed outcome is `escalate` finishes `succeeded` with verdict `escalate` and a `needs_review` briefing.
 
 ## Out of scope
 - Calling the classifier or judge, the graph nodes, persistence of verdicts (the graph task).

@@ -485,7 +485,13 @@ def build_graph(deps: GraphDeps) -> StateGraph[BriefingState]:
             status: BriefingStatus = "published" if verdict == "allow" else "needs_review"
             await deps.store.save(uuid.UUID(state["run_id"]), briefing, status)
             set_attrs(span, items_count=len(briefing.items))
-            return {"outcome": "persist", "draft": briefing.model_dump(mode="json")}
+            return {
+                "outcome": "persist",
+                "draft": briefing.model_dump(mode="json"),
+                # Written back so a recomputed decision reaches `run_briefing` too.
+                "verdict": verdict,
+                "drop_items": list(drops),
+            }
 
     async def mark_failed(state: BriefingState) -> BriefingState:
         async with step(state, "mark_failed") as span:

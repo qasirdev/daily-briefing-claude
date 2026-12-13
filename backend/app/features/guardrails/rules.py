@@ -20,18 +20,21 @@ _IMPERATIVE_RE = re.compile(
 )
 _URL_RE = re.compile(r"https?://[^\s<>\"]+|www\.[^\s<>\"]+", re.IGNORECASE)
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
-_PHONE_RE = re.compile(r"\+?\d[\d\s().-]{7,}\d")
+_SEPARATORS = r"\s().\-/_\u2013\u2014\u00b7:"
+_PHONE_RE = re.compile(rf"\+?\d[\d{_SEPARATORS}]{{7,}}\d")
 MIN_PHONE_DIGITS = 8
-# Clock times break a phone run; dates alone are not phones.
-_TIME_RE = re.compile(r"\d{1,2}:\d{2}(?::\d{2})?")
+# Real clock times break a phone run; a digit run such as 7946:0000 is not a time.
+_TIME_RE = re.compile(r"(?<!\d)(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?!\d)")
 _DAY = r"(?:0?[1-9]|[12]\d|3[01])"
 _MONTH = r"(?:0?[1-9]|1[0-2])"
 _DATE = (
-    rf"(?:\d{{4}}[-.]{_MONTH}[-.]{_DAY}"
-    rf"|{_DAY}[-.]{_MONTH}[-.]\d{{4}}"
-    rf"|{_MONTH}[-.]{_DAY}[-.]\d{{4}})"
+    rf"(?<!\d)(?:\d{{4}}[-./]{_MONTH}[-./]{_DAY}"
+    rf"|{_DAY}[-./]{_MONTH}[-./]\d{{4}}"
+    rf"|{_MONTH}[-./]{_DAY}[-./]\d{{4}})(?!\d)"
 )
-_ONLY_DATES_RE = re.compile(rf"{_DATE}(?:[\s().-]*[Tt]?[\s().-]*{_DATE})*[\s().-]*")
+# A date and the separators beside it, at either end of a phone-like run.
+_LEADING_DATE_RE = re.compile(rf"^[{_SEPARATORS}]*{_DATE}[{_SEPARATORS}]*")
+_TRAILING_DATE_RE = re.compile(rf"[{_SEPARATORS}]*{_DATE}[{_SEPARATORS}]*$")
 _SCHEME_RE = re.compile(r"^https?://", re.IGNORECASE)
 _TRAILING = ".,;:!?)]}'\""
 _NO_LIMIT = 100_000
@@ -75,12 +78,19 @@ def _tokens(pattern: re.Pattern[str], text: str) -> set[str]:
     return {_SCHEME_RE.sub("", m).removesuffix("/") for m in found}
 
 
+def _trim_dates(run: str) -> str:
+    """Drop whole dates (and the separators beside them) from both ends of a phone-like run."""
+    while True:
+        trimmed = _TRAILING_DATE_RE.sub("", _LEADING_DATE_RE.sub("", run))
+        if trimmed == run:
+            return run
+        run = trimmed
+
+
 def _phones(text: str) -> set[str]:
-    """Digit strings of phone-like runs; a run made only of dates is skipped."""
+    """Digit strings of phone-like runs, ignoring dates at the ends of a run."""
     broken = _TIME_RE.sub("|", text)  # a time must not glue onto the digits around it
-    found = {
-        _digits(m) for m in _PHONE_RE.findall(broken) if not _ONLY_DATES_RE.fullmatch(m.strip())
-    }
+    found = {_digits(_trim_dates(m)) for m in _PHONE_RE.findall(broken)}
     return {d for d in found if len(d) >= MIN_PHONE_DIGITS}
 
 

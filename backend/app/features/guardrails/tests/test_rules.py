@@ -206,3 +206,39 @@ def test_dash_bullet_and_please_comma() -> None:
     assert _suggested("\u2013 Pay the plumber") == expected
     assert _suggested("\u2014 Pay the plumber") == expected
     assert _suggested("Please, pay the plumber") == expected
+
+
+def test_wider_phone_separators_flagged() -> None:
+    expected = [RuleHit(0, "contact_not_in_source", True)]
+    for text in (
+        "Ring 020/7946/0000",
+        "Ring 020\u20137946\u20130000",
+        "Ring 020\u20147946\u20140000",
+        "Ring 020\u00b77946\u00b70000",
+        "Ring 020_7946_0000",
+        "Ring 020 7946:0000",
+    ):
+        assert check_items(_briefing(text, "observed"), _inputs()) == expected, text
+
+
+def test_slash_dates_and_time_ranges_are_not_phones() -> None:
+    for text in (
+        "Due 14/12/2026",
+        "Due 2026/12/14 09:00",
+        "Due 12/31/2026",
+        "Meeting 09:00\u201310:30",
+        "Meeting 10:00-11:00",
+        "Meeting 09:00 to 10:30 on 2026-12-14",
+    ):
+        assert check_items(_briefing(text, "observed"), _inputs()) == [], text
+
+
+def test_date_beside_a_source_phone_is_not_a_hit() -> None:
+    inputs = _inputs(notes="Ring 020 7946 0000")
+    assert check_items(_briefing("Due 2026-12-14 (020 7946 0000)", "observed"), inputs) == []
+    assert check_items(_briefing("020 7946 0000 on 2026-12-14", "observed"), inputs) == []
+
+
+def test_date_beside_an_unlisted_phone_is_a_hit() -> None:
+    hits = check_items(_briefing("Due 2026-12-14 (020 7946 0000)", "observed"), _inputs())
+    assert hits == [RuleHit(0, "contact_not_in_source", True)]
