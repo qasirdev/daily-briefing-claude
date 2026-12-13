@@ -17,6 +17,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from backend.app.features.briefing.store import SqlBriefingStore
 from backend.app.features.config.settings import Settings
+from backend.app.features.db.session import DB_CONNECTION_ERRORS
 from backend.app.features.runs.repo import RunStore
 from backend.app.features.runs.tracing import disable_third_party_tracing
 from backend.app.features.web.auth import (
@@ -125,6 +126,19 @@ def create_app(
             status_code=500,
             headers={k.decode(): v.decode() for k, v in SECURITY_HEADERS.items()},
         )
+
+    async def _database_unavailable(request: Request, exc: Exception) -> Response:
+        # Fixed copy, no exception text: it names the host and user (rules 2 and 12).
+        return templates.TemplateResponse(
+            request,
+            "unavailable.html",
+            {},
+            status_code=503,
+            headers={"Retry-After": "30"},
+        )
+
+    for error_type in DB_CONNECTION_ERRORS:
+        app.add_exception_handler(error_type, _database_unavailable)
 
     @app.exception_handler(NotAuthenticated)
     async def _redirect_to_login(request: Request, exc: NotAuthenticated) -> Response:

@@ -33,7 +33,12 @@ from backend.app.features.calendar.fixture import load_fixture
 from backend.app.features.calendar.google import GoogleCalendarSource
 from backend.app.features.calendar.source import CalendarSource
 from backend.app.features.config.settings import Settings, load_settings
-from backend.app.features.db.session import make_engine, make_sessionmaker
+from backend.app.features.db.session import (
+    DB_CONNECTION_ERRORS,
+    make_engine,
+    make_sessionmaker,
+    with_connect_timeout,
+)
 from backend.app.features.evals.cases import EvalCase, load_cases
 from backend.app.features.evals.judge import judge_from_settings
 from backend.app.features.evals.runner import (
@@ -116,7 +121,7 @@ async def run_lock(settings: Settings) -> AsyncIterator[bool]:
     It uses its own unpooled connection, so no pool recycling can drop it. A transaction-mode
     pooler would break session locks: `DATABASE_URL` must be a direct or session-mode URL.
     """
-    engine = create_async_engine(settings.database_url, poolclass=NullPool)
+    engine = create_async_engine(with_connect_timeout(settings.database_url), poolclass=NullPool)
     try:
         async with engine.connect() as conn:
             conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
@@ -353,7 +358,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         settings = load_settings(resolve=_run_secrets)
     if args.command == "run":
-        return asyncio.run(_run(settings, args.date, args.resume, args.force))
+        try:
+            return asyncio.run(_run(settings, args.date, args.resume, args.force))
+        except DB_CONNECTION_ERRORS:
+            # Code only: the driver message carries the host and user (rules 2 and 12).
+            print("error: database_unavailable", file=sys.stderr)
+            return 1
     if args.command == "serve":
         _serve(settings, args.port)
         return 0

@@ -157,3 +157,63 @@ def test_include_app_object_skips_foreign_tables() -> None:
     tasks = Base.metadata.tables["tasks"]
     assert include_app_object(tasks, "tasks", "table", False, None) is True
     assert include_app_object(tasks.c.title, "title", "column", False, None) is True
+
+
+def test_connect_timeout_on_every_database_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+    from sqlalchemy.engine import make_url
+
+    from backend.app import cli
+    from backend.app.features.briefing import service
+    from backend.app.features.config.settings import Settings
+    from backend.app.features.db.session import make_engine, with_connect_timeout
+
+    url = "postgresql+psycopg://u:p@h:1/d"
+    assert make_engine(url).url.query["connect_timeout"] == "5"
+    assert make_url(with_connect_timeout(f"{url}?connect_timeout=2")).query == {
+        "connect_timeout": "2"
+    }
+    settings = Settings(_env_file=None, database_url=url)  # type: ignore[call-arg]
+
+    engine_urls: list[str] = []
+
+    class StopError(Exception):
+        pass
+
+    def fake_engine(engine_url: str, **_: Any) -> Any:
+        engine_urls.append(engine_url)
+        raise StopError
+
+    monkeypatch.setattr(cli, "create_async_engine", fake_engine)
+
+    async def lock() -> None:
+        async with cli.run_lock(settings):
+            pass
+
+    with pytest.raises(StopError):
+        asyncio.run(lock())
+    assert make_url(engine_urls[0]).query["connect_timeout"] == "5"
+
+    conninfos: list[str] = []
+
+    @asynccontextmanager
+    async def fake_saver(conninfo: str) -> Any:
+        conninfos.append(conninfo)
+        yield SimpleNamespace(setup=_noop)
+
+    async def _noop() -> None:
+        return None
+
+    monkeypatch.setattr(AsyncPostgresSaver, "from_conn_string", fake_saver)
+
+    async def saver() -> None:
+        async with service.postgres_checkpointer(settings):
+            pass
+
+    asyncio.run(saver())
+    assert conninfos[0].startswith("postgresql://")
+    assert "connect_timeout=5" in conninfos[0]

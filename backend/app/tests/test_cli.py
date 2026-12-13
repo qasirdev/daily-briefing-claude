@@ -5,7 +5,7 @@ import logging
 import os
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -523,3 +523,63 @@ def test_run_with_google_source_resolves_google_secrets(monkeypatch: pytest.Monk
     monkeypatch.setattr(cli, "_run", fake_run)
     assert cli.main(["run"]) == 0
     assert sorted(calls) == ["svc-db", "svc-gid", "svc-gr", "svc-gs", "svc-or"]
+
+
+def test_run_exits_1_when_database_unavailable(
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.undo()  # real run_lock against an unreachable URL
+    settings = make_settings().model_copy(
+        update={"database_url": "postgresql+psycopg://u:secretpw@127.0.0.1:1/x"}
+    )
+    built: list[int] = []
+
+    @asynccontextmanager
+    async def build_deps(settings: Settings) -> AsyncIterator[cli.CliContext]:
+        built.append(1)
+        yield cli.CliContext(SimpleNamespace(), SimpleNamespace())  # type: ignore[arg-type]
+
+    monkeypatch.setattr(cli, "load_settings", lambda **_: settings)
+    monkeypatch.setattr(cli, "build_deps", build_deps)
+    assert cli.main(["run"]) == 1
+    captured = capsys.readouterr()
+    assert "error: database_unavailable" in captured.err
+    assert "Traceback" not in captured.err + captured.out
+    for leak in ("secretpw", "127.0.0.1"):
+        assert leak not in captured.err + captured.out
+    assert built == []
+
+
+def test_missing_fixture_is_not_reported_as_database_unavailable(
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Any,
+) -> None:
+    monkeypatch.undo()
+    settings = make_settings().model_copy(
+        update={"calendar_fixture_path": tmp_path / "missing.json"}
+    )
+
+    @asynccontextmanager
+    async def run_lock(settings: Settings) -> AsyncIterator[bool]:
+        yield True
+
+    @asynccontextmanager
+    async def open_runs(settings: Settings) -> AsyncIterator[cli.RunLookup]:
+        yield FakeRuns(None)
+
+    @asynccontextmanager
+    async def build_deps(settings: Settings) -> AsyncIterator[cli.CliContext]:
+        await cli._open_calendar(settings, AsyncExitStack())
+        yield cli.CliContext(SimpleNamespace(), SimpleNamespace())  # type: ignore[arg-type]
+
+    monkeypatch.setattr(cli, "load_settings", lambda **_: settings)
+    monkeypatch.setattr(cli, "run_lock", run_lock)
+    monkeypatch.setattr(cli, "open_runs", open_runs)
+    monkeypatch.setattr(cli, "build_deps", build_deps)
+    with pytest.raises(FileNotFoundError):
+        cli.main(["run"])
+    assert "database_unavailable" not in capsys.readouterr().err

@@ -24,7 +24,7 @@ from backend.app.features.briefing.graph import (
 from backend.app.features.briefing.prompt import PROMPT_VERSION
 from backend.app.features.calendar.source import CalendarAuthError
 from backend.app.features.config.settings import Settings
-from backend.app.features.db.session import libpq_url
+from backend.app.features.db.session import libpq_url, with_connect_timeout
 from backend.app.features.runs.limits import TERMINAL_ERROR_CODES, BudgetExceededError
 from backend.app.features.runs.tracing import RUN_DEADLINE, app_span, set_attrs
 
@@ -55,7 +55,9 @@ async def prune_checkpoints(
 
 @asynccontextmanager
 async def postgres_checkpointer(settings: Settings) -> AsyncIterator[AsyncPostgresSaver]:
-    async with AsyncPostgresSaver.from_conn_string(libpq_url(settings.database_url)) as saver:
+    async with AsyncPostgresSaver.from_conn_string(
+        libpq_url(with_connect_timeout(settings.database_url))
+    ) as saver:
         await saver.setup()
         yield saver
 
