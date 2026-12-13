@@ -213,3 +213,28 @@ def test_security_headers_on_every_response(client: TestClient) -> None:
 def test_session_cookie_name(client: TestClient) -> None:
     response = client.post("/login", data={"token": TOKEN}, headers=SAME_ORIGIN)
     assert response.headers["set-cookie"].startswith("daily_briefing_session=")
+
+
+def test_security_headers_on_unhandled_error() -> None:
+    application = create_app(make_settings(), None)
+
+    @application.get("/boom")
+    async def boom() -> None:
+        raise ValueError("secret task text")
+
+    client = TestClient(application, raise_server_exceptions=False)
+    response = client.get("/boom")
+    assert response.status_code == 500
+    assert response.headers["x-frame-options"] == "DENY"
+    assert response.headers["content-security-policy"] == "frame-ancestors 'none'"
+    assert "secret task text" not in response.text
+
+
+def test_create_app_disables_langsmith_upload(monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    monkeypatch.setenv("LANGCHAIN_TRACING_V2", "true")
+    monkeypatch.setenv("LANGSMITH_API_KEY", "ls-secret")
+    create_app(make_settings(), None)
+    assert os.environ["LANGCHAIN_TRACING_V2"] == "false"
+    assert "LANGSMITH_API_KEY" not in os.environ

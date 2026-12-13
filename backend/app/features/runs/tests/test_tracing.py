@@ -15,6 +15,7 @@ from opentelemetry.trace import StatusCode, Tracer
 from backend.app.features.runs.tracing import (
     ALLOWED_ATTRIBUTE_KEYS,
     app_span,
+    disable_third_party_tracing,
     set_attrs,
     traced_step,
 )
@@ -180,3 +181,19 @@ def test_app_span_marks_error_without_text() -> None:
     assert span.status.status_code == StatusCode.ERROR
     assert span.status.description is None
     assert span.events == ()
+
+
+def test_disable_third_party_tracing_forces_langsmith_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")
+    monkeypatch.setenv("LANGCHAIN_TRACING_V2", "true")
+    monkeypatch.setenv("LANGSMITH_API_KEY", "ls-secret")
+    monkeypatch.setenv("LANGCHAIN_API_KEY", "ls-secret")
+    disable_third_party_tracing()
+    assert os.environ["LANGSMITH_TRACING"] == "false"
+    assert os.environ["LANGCHAIN_TRACING_V2"] == "false"
+    assert "LANGSMITH_API_KEY" not in os.environ
+    assert "LANGCHAIN_API_KEY" not in os.environ

@@ -6,7 +6,7 @@ Spec: `specs/009-runs.md`.
 
 ## Owns
 - `repo.py`: `RunStore`, `RunView`, `StepView`.
-- `tracing.py`: `app_span`, `traced_step`, `set_attrs`, `ALLOWED_ATTRIBUTE_KEYS`, `StepRecorder`.
+- `tracing.py`: `app_span`, `traced_step`, `set_attrs`, `ALLOWED_ATTRIBUTE_KEYS`, `StepRecorder`, `disable_third_party_tracing` (forces LangSmith off; called by the CLI and `create_app`).
 
 ## Contracts
 - `RunStore(sessionmaker)`: `create_run`, `record_step`, `add_usage`, `finish_run` (overwrites an earlier outcome), `find_run_for_day`, `run_ids_before(cutoff)` (no lower bound), `run_exists`, `get_run`. One short session per call.

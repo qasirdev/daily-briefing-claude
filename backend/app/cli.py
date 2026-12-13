@@ -35,6 +35,7 @@ from backend.app.features.config.settings import Settings, load_settings
 from backend.app.features.db.session import make_engine, make_sessionmaker
 from backend.app.features.llm.client import client_from_settings
 from backend.app.features.runs.repo import RunStore, RunView
+from backend.app.features.runs.tracing import disable_third_party_tracing
 from backend.app.features.schedule.schedule import next_run_at
 from backend.app.features.tasks.repo import list_open_tasks
 from backend.app.features.web.app import create_app
@@ -221,6 +222,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    disable_third_party_tracing()
     args = _parser().parse_args(argv)
     configure_logging()
     if args.command == "migrate":

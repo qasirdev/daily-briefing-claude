@@ -135,5 +135,7 @@ def test_pages_require_login() -> None:
     from fastapi.testclient import TestClient
 
     anon = TestClient(create_app(make_settings(), None), follow_redirects=False)
-    assert anon.get("/").status_code == 303
-    assert anon.get(f"/runs/{uuid.uuid4()}").status_code == 303
+    for path in ("/", f"/runs/{uuid.uuid4()}"):
+        response = anon.get(path)
+        assert response.status_code == 303
+        assert response.headers["location"] == "/login"

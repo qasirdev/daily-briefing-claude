@@ -292,3 +292,50 @@ def test_http_client_loggers_quiet_below_warning() -> None:
     for name in ("httpx", "httpcore"):
         assert logging.getLogger(name).getEffectiveLevel() == logging.WARNING
         assert not logging.getLogger(name).isEnabledFor(logging.INFO)
+
+
+async def test_default_calendar_is_the_fixture_source() -> None:
+    from contextlib import AsyncExitStack
+
+    from backend.app.features.calendar.fixture import FixtureCalendarSource
+
+    async with AsyncExitStack() as stack:
+        source = await cli._open_calendar(make_settings(), stack)
+    assert isinstance(source, FixtureCalendarSource)
+
+
+async def test_google_calendar_source_is_built_and_closed() -> None:
+    from contextlib import AsyncExitStack
+
+    from pydantic import SecretStr
+
+    from backend.app.features.calendar.google import GoogleCalendarSource
+
+    settings = make_settings()
+    settings.calendar_source = "google"
+    settings.google_client_id = "client-id"
+    settings.google_client_secret = SecretStr("client-secret")
+    settings.google_refresh_token = SecretStr("refresh-token")
+    async with AsyncExitStack() as stack:
+        source = await cli._open_calendar(settings, stack)
+        assert isinstance(source, GoogleCalendarSource)
+        http = source._http  # noqa: SLF001
+    assert http.is_closed
+
+
+async def test_google_calendar_needs_its_settings() -> None:
+    from contextlib import AsyncExitStack
+
+    settings = make_settings()
+    settings.calendar_source = "google"
+    with pytest.raises(RuntimeError, match="GOOGLE_CLIENT_ID"):
+        async with AsyncExitStack() as stack:
+            await cli._open_calendar(settings, stack)
+
+
+def test_main_disables_langsmith_upload(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")
+    monkeypatch.setenv("LANGCHAIN_API_KEY", "ls-secret")
+    assert cli.main(["run", "--date", "2026-12-14"]) == 0
+    assert os.environ["LANGSMITH_TRACING"] == "false"
+    assert "LANGCHAIN_API_KEY" not in os.environ

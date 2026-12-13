@@ -12,7 +12,8 @@ The scheduled `run` command that produces the day's briefing exactly once, the l
 - `serve [--port 8000]` runs uvicorn on `127.0.0.1` only and disposes its engine on shutdown. `migrate` is `alembic upgrade head`. `google-auth` runs the consent helper.
 - `GET /` shows today's briefing, else the latest marked `from <date>`, else `No briefing yet`. Each item: priority, an `observed`/`suggested` badge, text, source chips (task: link `/tasks#task-<id>`; event: `event <first 8 chars>`), and a link to the run page. Autoescape stays on.
 - `GET /runs/{id}`: status, verdict, models, tokens, cost, steps with durations in ms. Unknown or malformed id gives a small HTML 404 page. Both pages require login.
-- Web hardening: session cookie `daily_briefing_session`; every response carries `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`; a non-integer `priority` on `POST /tasks` re-renders the tasks page with 422. Logout clears the cookie, but a stolen signed cookie stays valid until it expires (residual risk, documented in `web/AGENTS.md`).
+- LangSmith upload is forced off in `main()` and `create_app` via `disable_third_party_tracing()` (sets `LANGSMITH_TRACING` and `LANGCHAIN_TRACING_V2` to `false`, removes `LANGSMITH_API_KEY`/`LANGCHAIN_API_KEY`), because graph state holds raw task and event text (rules 2, 12).
+- Web hardening: session cookie `daily_briefing_session`; every response, 500s included, carries `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`; a non-integer `priority` on `POST /tasks` re-renders the tasks page with 422. Logout clears the cookie, but a stolen signed cookie stays valid until it expires (residual risk, documented in `web/AGENTS.md`).
 
 ## Acceptance checks
 1. `test_second_run_same_day_is_noop`: a succeeded run for the date gives exit 0, `already done`, no `run_briefing` call and `build_deps` never called.
@@ -34,10 +35,14 @@ The scheduled `run` command that produces the day's briefing exactly once, the l
 14. `test_no_briefing_message` (db): `No briefing yet` when none exists.
 15. `test_run_page_shows_cost_and_steps` (db): status, verdict, models, tokens, cost and step durations in ms.
 16. `test_run_page_404` (db): unknown and malformed ids give an HTML 404 page.
-17. `test_pages_require_login`: `/` and `/runs/{id}` redirect to `/login` when anonymous.
+17. `test_pages_require_login`: `/` and `/runs/{id}` redirect (303, `Location: /login`) when anonymous.
 18. `test_security_headers_on_every_response`: both headers on 200, 404, 400 and 403 responses.
 19. `test_session_cookie_name`: the cookie is `daily_briefing_session`.
 20. `test_non_integer_priority_rerenders_page_with_422` (db): HTML page with status 422.
+21. `test_security_headers_on_unhandled_error`: a route that raises gets 500, both headers and no exception text.
+22. `test_disable_third_party_tracing_forces_langsmith_off` (runs): env flags set to `false`, API keys removed.
+23. `test_main_disables_langsmith_upload` and `test_create_app_disables_langsmith_upload`: `main()` and `create_app` call it.
+24. `test_default_calendar_is_the_fixture_source`, `test_google_calendar_source_is_built_and_closed`, `test_google_calendar_needs_its_settings`: the real `_open_calendar` choice, with no network.
 
 ## Out of scope
 - The eval command (Task 13), scheduling the job (launchd), HTTPS, multi-user.

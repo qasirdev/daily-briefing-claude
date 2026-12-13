@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Form, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from jinja2 import ChoiceLoader, Environment, FileSystemLoader
@@ -18,6 +18,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from backend.app.features.briefing.store import SqlBriefingStore
 from backend.app.features.config.settings import Settings
 from backend.app.features.runs.repo import RunStore
+from backend.app.features.runs.tracing import disable_third_party_tracing
 from backend.app.features.web.auth import (
     OWNER,
     USER_KEY,
@@ -81,6 +82,7 @@ async def get_session(request: Request) -> AsyncIterator[AsyncSession]:
 def create_app(
     settings: Settings, sessionmaker: async_sessionmaker[AsyncSession] | None
 ) -> FastAPI:
+    disable_third_party_tracing()
     token = settings.app_access_token.get_secret_value() if settings.app_access_token else ""
     secret = settings.session_secret.get_secret_value() if settings.session_secret else ""
     if len(token) < MIN_TOKEN_LEN:
@@ -113,6 +115,16 @@ def create_app(
     app.router.routes.extend(tasks_router.routes)
     app.router.routes.extend(pages_router.routes)
     app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
+
+    @app.exception_handler(Exception)
+    async def _server_error(request: Request, exc: Exception) -> Response:
+        # Runs inside ServerErrorMiddleware, outside our header middleware, so add them here.
+        # No detail: exception text can carry task or event text (rule 2).
+        return PlainTextResponse(
+            "Internal Server Error",
+            status_code=500,
+            headers={k.decode(): v.decode() for k, v in SECURITY_HEADERS.items()},
+        )
 
     @app.exception_handler(NotAuthenticated)
     async def _redirect_to_login(request: Request, exc: NotAuthenticated) -> Response:

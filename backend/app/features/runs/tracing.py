@@ -5,6 +5,7 @@ Span attributes carry ids, counts and codes only (standing rule 2).
 
 import asyncio
 import logging
+import os
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
@@ -101,3 +102,15 @@ async def traced_step(
                 logger.warning("could not record failed step: %s", type(record_error).__name__)
             raise
         await recorder.record_step(run_id, name, "ok", started_at, datetime.now(UTC), {})
+
+
+def disable_third_party_tracing() -> None:
+    """Switch off LangSmith upload for this process (standing rules 2 and 12).
+
+    LangSmith ships with LangChain/LangGraph and would send every graph state, which holds
+    raw task and event text, if tracing were enabled in the shell.
+    """
+    os.environ["LANGSMITH_TRACING"] = "false"
+    os.environ["LANGCHAIN_TRACING_V2"] = "false"
+    for key in ("LANGSMITH_API_KEY", "LANGCHAIN_API_KEY"):
+        os.environ.pop(key, None)
