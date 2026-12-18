@@ -6,7 +6,7 @@ Stores the action proposals the briefing model suggests, with their briefing, an
 ## Owns
 - `repo.py`: `ProposalStatus`, `ProposalView`, `end_of_day`, `insert_proposals`, `expire_superseded`, `expire_for_run`, `list_for_run`.
 - `executor.py`: `Executor` (`approve`, `reject`, `execute`, `undo`), `ActionResult`, `idempotency_key`, `undo_key`, `canonical_json`, `MemoryWriter`, `HookPoint`.
-- `routes.py`: `POST /proposals/{id}/approve|reject|retry|undo`, `CONFLICT_MESSAGES`, `STATUS_MESSAGES`; `templates/cards.html`. `repo.audit_for_run` feeds the run page (ids, states, codes, timestamps only).
+- `routes.py`: `POST /proposals/{id}/approve|reject|retry|undo`, `REFUSAL_MESSAGES`; `cards.py` (`build_cards`, `STATUS_MESSAGES`, no web imports); `templates/cards.html`. `repo.audit_for_run` feeds the run page (ids, states, codes, timestamps only).
 - Tables `action_proposals` (migration `0004_proposals`) and `action_executions` (`0005_approvals`); models in `db.models`.
 - `tests/fakes.py`: `LossySessionmaker` (loses commit responses).
 

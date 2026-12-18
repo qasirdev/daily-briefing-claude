@@ -233,7 +233,17 @@ class Executor:
                 .execution_options(synchronize_session=False)
             )
             await session.commit()
-        return ActionResult("rejected") if result.rowcount == 1 else _refused("not_proposed")  # type: ignore[attr-defined]
+            if result.rowcount == 1:  # type: ignore[attr-defined]
+                return ActionResult("rejected")
+            return _refused(await self._absent_or(session, proposal_id, "not_proposed"))
+
+    @staticmethod
+    async def _absent_or(session: AsyncSession, proposal_id: uuid.UUID, code: str) -> str:
+        """`not_found` when the proposal does not exist, else `code`."""
+        found = await session.scalar(
+            select(ActionProposal.id).where(ActionProposal.id == proposal_id)
+        )
+        return code if found is not None else "not_found"
 
     async def execute(self, proposal_id: uuid.UUID) -> ActionResult:
         """Apply an approved proposal; also the Retry for `unknown` and transient `failed`."""
@@ -391,7 +401,7 @@ class Executor:
                     .with_for_update()
                 )
                 if applied is None:
-                    return _refused("not_executed")
+                    return _refused(await self._absent_or(session, proposal_id, "not_executed"))
                 apply_key = applied.idempotency_key
                 if applied.status == "undone":  # a repeat, or the retry of a lost response
                     if await self._undo_recorded(session, apply_key):

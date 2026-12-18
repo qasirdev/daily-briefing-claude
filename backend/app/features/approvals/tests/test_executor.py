@@ -464,7 +464,18 @@ async def test_repeated_undo_applies_once(db_sessionmaker: Sessions) -> None:
     assert await executor.undo(pid) == EXECUTED  # a repeat is a no-op success
     assert len(await _executions(db_sessionmaker, "undo")) == 1
     assert await _count(db_sessionmaker, Task) == 0
-    assert await executor.undo(uuid.uuid4()) == ActionResult("refused", "not_executed")
+    assert await executor.undo(uuid.uuid4()) == ActionResult("refused", "not_found")
+
+
+@pytest.mark.db
+async def test_reject_and_undo_of_unknown_proposal_are_not_found(
+    db_sessionmaker: Sessions,
+) -> None:
+    executor = Executor(db_sessionmaker, clock=Clock())
+    assert await executor.reject(uuid.uuid4()) == ActionResult("refused", "not_found")
+    assert await executor.undo(uuid.uuid4()) == ActionResult("refused", "not_found")
+    _, pid = await _seed(db_sessionmaker)  # exists but was never applied
+    assert await executor.undo(pid) == ActionResult("refused", "not_executed")
 
 
 @pytest.mark.db
@@ -507,6 +518,9 @@ async def test_retry_of_unknown_after_expiry_is_refused(db_sessionmaker: Session
     assert await _count(db_sessionmaker, Task) == 0
 
 
+# Pins one path only: a connection error while undo re-reads after an `IntegrityError` must
+# end `unknown/commit_unknown`. It mimics undo's internals (the apply-row shape and the order
+# of `scalar`, `add` and `commit`), so an undo refactor may need to update it.
 class _Dead:
     """A session whose reads and commits fail the way a dropped connection does."""
 

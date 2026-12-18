@@ -14,12 +14,13 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from backend.app.features.approvals.cards import STATUS_MESSAGES
 from backend.app.features.approvals.executor import REFUSAL_CODES, ActionResult
-from backend.app.features.approvals.routes import CONFLICT_MESSAGES, STATUS_MESSAGES
+from backend.app.features.approvals.routes import REFUSAL_MESSAGES
 from backend.app.features.db.models import ActionExecution, ActionProposal, Task
 from backend.app.features.db.models import Briefing as BriefingRow
 from backend.app.features.runs.repo import RunStore
@@ -275,7 +276,7 @@ async def test_approve_twice_returns_409(
     assert (await post(client, pid, "approve")).status_code == 303
     response = await post(client, pid, "approve")
     assert response.status_code == 409
-    assert CONFLICT_MESSAGES["not_proposed"] in response.text
+    assert REFUSAL_MESSAGES["not_proposed"] in response.text
 
 
 @pytest.mark.db
@@ -294,28 +295,27 @@ async def test_route_responses_by_result(
     response = await post(client, missing, "approve")
     assert response.status_code == 303
     assert STATUS_MESSAGES["task_not_found"] in card(await page(client), missing)
-    # commit_unknown: the executor reports `unknown`; the card offers Retry.
-    unknown = await seed_proposal(
-        db_sessionmaker, run, 1, status="unknown", error_code="commit_unknown"
-    )
+    # commit_unknown: the executor leaves `unknown` in the database; the card offers Retry.
+    unknown = await seed_proposal(db_sessionmaker, run, 1, status="approved")
     real = app.state.executor
-    app.state.executor = StubExecutor(ActionResult("unknown", "commit_unknown"))
+    app.state.executor = MarkingExecutor(db_sessionmaker)
     response = await post(client, unknown, "retry")
     assert response.status_code == 303
     assert buttons(card(await page(client), unknown)) == {"Retry"}
+    assert STATUS_MESSAGES["commit_unknown"] in card(await page(client), unknown)
     app.state.executor = real
     # undo_expired: 409.
     old = await seed_apply_card(db_sessionmaker, run, 2, timedelta(hours=25))
     response = await post(client, old, "undo")
     assert response.status_code == 409
-    assert CONFLICT_MESSAGES["undo_expired"] in response.text
+    assert REFUSAL_MESSAGES["undo_expired"] in response.text
     # expired: a page left open past expiry is refused on Approve and Retry.
     stale = await seed_proposal(
         db_sessionmaker, run, 3, expires_at=datetime.now(UTC) - timedelta(minutes=1)
     )
     response = await post(client, stale, "approve")
     assert response.status_code == 409
-    assert CONFLICT_MESSAGES["expired"] in response.text
+    assert REFUSAL_MESSAGES["expired"] in response.text
     stale_approved = await seed_proposal(
         db_sessionmaker,
         run,
@@ -325,7 +325,7 @@ async def test_route_responses_by_result(
     )
     response = await post(client, stale_approved, "retry")
     assert response.status_code == 409
-    assert CONFLICT_MESSAGES["expired"] in response.text
+    assert REFUSAL_MESSAGES["expired"] in response.text
 
 
 @pytest.mark.db
@@ -333,6 +333,23 @@ async def test_unknown_and_malformed_ids_are_404(client: httpx.AsyncClient) -> N
     for action in ("approve", "reject", "retry", "undo"):
         assert (await post(client, uuid.uuid4(), action)).status_code == 404
         assert (await post(client, "not-a-uuid", action)).status_code == 404
+
+
+class MarkingExecutor:
+    """Leaves a proposal `unknown`/`commit_unknown` in the database, as a lost commit does."""
+
+    def __init__(self, maker: Sessions) -> None:
+        self._maker = maker
+
+    async def execute(self, proposal_id: uuid.UUID) -> ActionResult:
+        async with self._maker() as session:
+            await session.execute(
+                update(ActionProposal)
+                .where(ActionProposal.id == proposal_id)
+                .values(status="unknown", error_code="commit_unknown")
+            )
+            await session.commit()
+        return ActionResult("unknown", "commit_unknown")
 
 
 class StubExecutor:
@@ -376,7 +393,7 @@ def test_routes_require_login_and_same_origin(sync_client: TestClient) -> None:
 
 
 def test_refusal_messages_cover_every_code() -> None:
-    assert set(CONFLICT_MESSAGES) == REFUSAL_CODES
+    assert set(REFUSAL_MESSAGES) == REFUSAL_CODES
 
 
 def test_refused_result_is_409_with_fixed_message(sync_client: TestClient) -> None:
@@ -386,7 +403,7 @@ def test_refused_result_is_409_with_fixed_message(sync_client: TestClient) -> No
         sync_client.app.state.executor = StubExecutor(ActionResult("refused", code))  # type: ignore[attr-defined]
         response = sync_client.post(f"/proposals/{pid}/approve", headers=SAME_ORIGIN)
         assert response.status_code == 409
-        assert CONFLICT_MESSAGES[code] in response.text
+        assert REFUSAL_MESSAGES[code] in response.text
     sync_client.app.state.executor = StubExecutor(ActionResult("refused", "not_found"))  # type: ignore[attr-defined]
     assert sync_client.post(f"/proposals/{pid}/approve", headers=SAME_ORIGIN).status_code == 404
 
@@ -437,3 +454,41 @@ async def test_run_page_shows_steps_codes_and_audit(
     assert re.search(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", html)
     for marker in (REASON_MARKER, TITLE_MARKER, NOTES_MARKER):
         assert marker not in html
+
+
+@pytest.mark.db
+async def test_failed_undo_shows_notice_on_that_card_only(
+    app: FastAPI, client: httpx.AsyncClient, db_sessionmaker: Sessions
+) -> None:
+    run = await seed_run(db_sessionmaker)
+    target = await seed_apply_card(db_sessionmaker, run, 0, timedelta(hours=1))
+    other = await seed_apply_card(db_sessionmaker, run, 1, timedelta(hours=1))
+    app.state.executor = StubExecutor(ActionResult("failed", "db_unavailable"))
+    response = await post(client, target, "undo")
+    assert response.status_code == 303
+    location = response.headers["location"]
+    assert location == f"/?notice=db_unavailable&proposal={target}#proposal-{target}"
+    html = (await client.get(location.split("#")[0])).text
+    assert STATUS_MESSAGES["db_unavailable"] in card(html, target)
+    assert STATUS_MESSAGES["db_unavailable"] not in card(html, other)
+    assert STATUS_MESSAGES["db_unavailable"] not in (await page(client))
+
+
+@pytest.mark.db
+async def test_forged_notice_shows_nothing(
+    client: httpx.AsyncClient, db_sessionmaker: Sessions
+) -> None:
+    run = await seed_run(db_sessionmaker)
+    pid = await seed_apply_card(db_sessionmaker, run, 0, timedelta(hours=1))
+    for query in (
+        f"notice=<script>alert(1)</script>&proposal={pid}",
+        f"notice=not_a_code&proposal={pid}",
+        "notice=db_unavailable&proposal=<script>",
+        f"notice=db_unavailable&proposal={uuid.uuid4()}",
+        "notice=db_unavailable",
+    ):
+        response = await client.get(f"/?{query}")
+        assert response.status_code == 200
+        assert not any(message in response.text for message in STATUS_MESSAGES.values())
+        assert "<script>alert" not in response.text
+        assert "not_a_code" not in response.text

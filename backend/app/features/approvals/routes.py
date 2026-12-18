@@ -5,18 +5,20 @@ and nowhere else (standing rule 2).
 """
 
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Annotated, Protocol
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import RedirectResponse, Response
 
-from backend.app.features.approvals.executor import REFUSAL_CODES, ActionResult
+from backend.app.features.approvals.cards import STATUS_MESSAGES
+from backend.app.features.approvals.executor import ActionResult
 from backend.app.features.web.app import templates
 from backend.app.features.web.auth import require_user, same_origin
 
 router = APIRouter(dependencies=[Depends(require_user), Depends(same_origin)])
 
-CONFLICT_MESSAGES: dict[str, str] = {
+REFUSAL_MESSAGES: dict[str, str] = {
     "not_found": "That proposal no longer exists.",
     "not_proposed": "This proposal was already decided.",
     "expired": "This proposal has expired; reload the page.",
@@ -26,14 +28,6 @@ CONFLICT_MESSAGES: dict[str, str] = {
     "undo_expired": "The 24 hour undo window has passed.",
     "changed_since": "The task changed since it was updated here, so it was not undone.",
     "memory_not_configured": "Memory is not set up, so this proposal cannot be applied yet.",
-}
-assert set(CONFLICT_MESSAGES) >= REFUSAL_CODES  # noqa: S101 - a startup guard, not validation
-
-STATUS_MESSAGES: dict[str, str] = {
-    "task_not_found": "The task no longer exists; nothing was changed.",
-    "db_unavailable": "The database was unavailable; nothing was changed. You can retry.",
-    "commit_unknown": "The result is unknown. Retry to find out; it never applies twice.",
-    "memory_io": "Memory could not be written. You can retry.",
 }
 
 
@@ -61,18 +55,26 @@ def _not_found(request: Request) -> Response:
 
 
 async def _respond(
-    request: Request, proposal_id: str, action: str, executor: ProposalActions
+    request: Request,
+    proposal_id: str,
+    action: Callable[[uuid.UUID], Awaitable[ActionResult]],
 ) -> Response:
     try:
         target = uuid.UUID(proposal_id)
     except ValueError:
         return _not_found(request)
-    result = await getattr(executor, action)(target)
+    result = await action(target)
     if result.status != "refused":
-        return RedirectResponse(f"/#proposal-{target}", status_code=303)
+        # A failed or unknown result may not be stored on the card: carry its fixed code.
+        notice = (
+            f"/?notice={result.code}&proposal={target}"
+            if result.status in ("failed", "unknown") and result.code in STATUS_MESSAGES
+            else "/"
+        )
+        return RedirectResponse(f"{notice}#proposal-{target}", status_code=303)
     if result.code == "not_found":
         return _not_found(request)
-    message = CONFLICT_MESSAGES.get(result.code or "", "This action was refused.")
+    message = REFUSAL_MESSAGES.get(result.code or "", "This action was refused.")
     return templates.TemplateResponse(
         request, "conflict.html", {"message": message}, status_code=409
     )
@@ -82,25 +84,25 @@ async def _respond(
 async def approve(
     request: Request, proposal_id: str, executor: Annotated[ProposalActions, Depends(get_executor)]
 ) -> Response:
-    return await _respond(request, proposal_id, "approve", executor)
+    return await _respond(request, proposal_id, executor.approve)
 
 
 @router.post("/proposals/{proposal_id}/reject")
 async def reject(
     request: Request, proposal_id: str, executor: Annotated[ProposalActions, Depends(get_executor)]
 ) -> Response:
-    return await _respond(request, proposal_id, "reject", executor)
+    return await _respond(request, proposal_id, executor.reject)
 
 
 @router.post("/proposals/{proposal_id}/retry")
 async def retry(
     request: Request, proposal_id: str, executor: Annotated[ProposalActions, Depends(get_executor)]
 ) -> Response:
-    return await _respond(request, proposal_id, "execute", executor)
+    return await _respond(request, proposal_id, executor.execute)
 
 
 @router.post("/proposals/{proposal_id}/undo")
 async def undo(
     request: Request, proposal_id: str, executor: Annotated[ProposalActions, Depends(get_executor)]
 ) -> Response:
-    return await _respond(request, proposal_id, "undo", executor)
+    return await _respond(request, proposal_id, executor.undo)

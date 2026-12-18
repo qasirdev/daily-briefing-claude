@@ -30,6 +30,9 @@ try:
 except ModuleNotFoundError as exc:
     if exc.name not in ("backend.app.features.memory", "backend.app.features.memory.routes"):
         raise
+from backend.app.features.web.app import create_app
+from backend.app.features.web.testing import make_settings
+create_app(make_settings(), None)  # imports the lazily loaded routers too
 print([name in sys.modules for name in {FORBIDDEN!r}])
 """
 
