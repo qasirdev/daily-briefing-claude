@@ -111,7 +111,7 @@ then set `DATABASE_URL=keychain:daily-briefing-database-url` in `.env`. Any sett
 2. Only after step 2.5 (no-training providers): repeat step 4.5 with the REAL account. Run
    `uv run python -m backend.app.cli google-auth` signed in as the real account, then update the keychain
    item with the new refresh token (`-U`).
-3. If you stay in Testing instead, re-run `google-auth` and update the keychain item every 7 days.
+3. If you stay in Testing instead, add the real account as a test user (step 4.3) before `google-auth`, then re-run `google-auth` and update the keychain item every 7 days.
 4. When a token has expired or been revoked, the run fails: `run` prints `status: failed` and
    `error: calendar_auth` (Google rejects the refresh with an HTTP 4xx). The same code shows on the run
    page `/runs/<id>`. Fix it by re-running `google-auth`, updating the keychain item, and then
@@ -151,7 +151,7 @@ steps; read the logs for ids, counts and codes only. A failed run resumes from i
    manual dispatch). The gate passes at aggregate >= 0.85, every case fully cited, and every case at most $0.05.
 3. Download the `eval-live` artifact, copy `backend/app/features/evals/recordings/` into the repo and commit
    the recordings (invented data only) so `make eval` replays real replies.
-4. Turn on the gate: once a live run has passed, make the evals check required in the branch protection.
+4. Turn on the gate: once the secret is set, the live job fails the PR when the gate fails, and `plugins/fde-harness/scripts/merge_gate.py` refuses a merge while any check reported on the PR head has failed or is still pending. Do not make the `evals` check required in branch protection: the workflow is path-filtered, so a required check would stay pending on every PR that does not touch those paths. Branch protection may require only the `ci` jobs (`check`, `secrets`, `supply-chain`).
 
 ## 13. Phase 2 exit checklist
 

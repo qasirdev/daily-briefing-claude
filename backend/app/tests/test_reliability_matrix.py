@@ -64,3 +64,10 @@ def test_ci_runs_postgres_tests() -> None:
     assert "postgres" in job["services"]
     assert job["env"]["TEST_DATABASE_URL"]
     assert any(step.get("run") == "make check" for step in job["steps"])
+
+
+def test_ci_triggers_on_pull_request() -> None:
+    workflow = yaml.safe_load(CI.read_text(encoding="utf-8"))
+    triggers = workflow.get("on", workflow.get(True))  # PyYAML reads the bare `on` key as True
+    assert "pull_request" in triggers
+    assert not (triggers["pull_request"] or {}).get("paths")

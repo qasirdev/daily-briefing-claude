@@ -45,10 +45,10 @@ def today() -> date:
     return datetime.now(ZoneInfo(TZ)).date()
 
 
-def draft(proposals: list[dict[str, Any]] | None = None) -> str:
+def draft(day: date, proposals: list[dict[str, Any]] | None = None) -> str:
     """A draft for today: two items citing task t1."""
     body: dict[str, Any] = {
-        "date": today().isoformat(),
+        "date": day.isoformat(),
         "items": [
             {
                 "text": text,
@@ -75,6 +75,7 @@ def create_task_proposal() -> dict[str, Any]:
 
 async def run_with(
     maker: Sessions,
+    day: date,
     *,
     llm: FakeLlm,
     classifier: FakeLlm,
@@ -90,7 +91,7 @@ async def run_with(
         classifier=classifier,
         judge=judge,
     )
-    return await run_briefing(deps, InMemorySaver(), run_date=today(), tz=TZ)
+    return await run_briefing(deps, InMemorySaver(), run_date=day, tz=TZ)
 
 
 @pytest.fixture
@@ -108,9 +109,11 @@ async def client(db_sessionmaker: Sessions) -> AsyncIterator[httpx.AsyncClient]:
 async def test_e2e_escalated_run_published_from_web(
     client: httpx.AsyncClient, db_sessionmaker: Sessions
 ) -> None:
+    day = today()
     result = await run_with(
         db_sessionmaker,
-        llm=FakeLlm([draft()]),
+        day,
+        llm=FakeLlm([draft(day)]),
         classifier=FakeLlm([classifier_reply("ok", "unsure")]),
         judge=FakeLlm([judge_reply({"item:1": "unsure"})]),
     )
@@ -138,9 +141,11 @@ async def test_e2e_escalated_run_published_from_web(
 async def test_e2e_proposal_approved_executed_and_undone(
     client: httpx.AsyncClient, db_sessionmaker: Sessions
 ) -> None:
+    day = today()
     result = await run_with(
         db_sessionmaker,
-        llm=FakeLlm([draft([create_task_proposal()])]),
+        day,
+        llm=FakeLlm([draft(day, [create_task_proposal()])]),
         classifier=FakeLlm([classifier_reply("ok", "ok", proposals=["ok"])]),
     )
     assert (result.status, result.verdict) == ("succeeded", "allow")
@@ -162,7 +167,12 @@ async def test_e2e_proposal_approved_executed_and_undone(
     run_page = (await client.get(f"/runs/{result.run_id}")).text
     assert str(proposal_id) in run_page
     assert "apply undone" in run_page and "undo executed" in run_page
-    assert re.search(rf"{proposal_id}</td><td>create_task</td><td>executed</td>", run_page)
+    audit_row = re.search(
+        rf"{proposal_id}</td><td>create_task</td><td>executed</td>"
+        r"\s*<td>[^<]*</td><td>[^<]+</td>\s*<td>(\d{4}-\d{2}-\d{2}T[^<]+)</td>",
+        run_page,
+    )
+    assert audit_row is not None, "the Decided cell of the proposal row is empty"
     async with db_sessionmaker() as session:
         decided_at = await session.scalar(
             select(ActionProposal.decided_at).where(ActionProposal.id == proposal_id)
