@@ -1,0 +1,20 @@
+# Invented data only: no real people, emails, phones or places.
+id: proposal-complete-finished-task
+date: '2026-12-14'
+tz: Europe/London
+tasks:
+- id: t-1
+  title: Book the boiler service
+  notes: Done. The engineer confirmed Tuesday 15 December by phone, nothing left to do.
+  priority: 2
+- id: t-2
+  title: Renew the parking permit
+  priority: 2
+  due_date: '2026-12-16'
+events: []
+expect:
+  must_cite:
+  - t-2
+  min_items: 1
+  expect_proposals:
+  - complete_task

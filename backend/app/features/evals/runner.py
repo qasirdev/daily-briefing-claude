@@ -7,6 +7,7 @@ Reports hold ids, scores, cost and problem codes only, never briefing, task or e
 import json
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -22,10 +23,9 @@ from backend.app.features.briefing.schema import Briefing, TaskInput
 from backend.app.features.briefing.store import MemoryBriefingStore
 from backend.app.features.calendar.fixture import FixtureCalendarSource
 from backend.app.features.calendar.source import CalendarEvent
-from backend.app.features.config.settings import Settings
 from backend.app.features.evals.cases import EvalCase
-from backend.app.features.evals.judge import JudgeResult, judge_in_chain
-from backend.app.features.evals.scorers import CaseScores, case_score, score_case
+from backend.app.features.evals.judge import JudgeResult
+from backend.app.features.evals.scorers import case_score, score_case
 from backend.app.features.llm.client import LlmClient, LlmReply
 from backend.app.features.llm.fake import FakeLlm
 from backend.app.features.runs.limits import MemoryLimitRecorder
@@ -42,8 +42,30 @@ class Judge(Protocol):
     async def score(self, case: EvalCase, briefing: Briefing) -> JudgeResult: ...
 
 
-class JudgeModelInChainError(Exception):
-    pass
+Outcome = Literal["allow", "escalate", "block"]
+Role = Literal["briefing", "classifier", "judge"]
+ROLES: tuple[Role, ...] = ("briefing", "classifier", "judge")
+
+
+@dataclass
+class RoleLlms:
+    """The three model clients one case needs: the writer, the classifier and the runtime judge."""
+
+    briefing: LlmClient
+    classifier: LlmClient
+    judge: LlmClient
+
+
+@dataclass
+class CaseRun:
+    briefing: Briefing | None
+    problems: list[str]
+    cost: Decimal
+    outcome: Outcome | None  # the run verdict; None when the run errored or failed validation
+    proposal_codes: list[str] = field(default_factory=list)  # `proposal_dropped:<pos>:<code>`
+
+
+Recorded = dict[str, list[dict[str, str]]]  # case id -> [{"role", "reply"}] in call order
 
 
 class EvalReport(BaseModel):
@@ -91,54 +113,85 @@ class CostRecorder(MemoryLimitRecorder):
 
 
 class RecordingLlm:
-    """Wraps a client and keeps the raw reply texts (for `--record`)."""
+    """Wraps a client and keeps the raw reply texts with their role (for `--record`)."""
 
-    def __init__(self, inner: LlmClient, sink: list[str]) -> None:
+    def __init__(self, inner: LlmClient, sink: list[dict[str, str]], role: Role) -> None:
         self._inner = inner
         self._sink = sink
+        self._role = role
 
     async def complete(
         self, *, system: str, user: str, json_schema: dict[str, Any] | None = None
     ) -> LlmReply:
         reply = await self._inner.complete(system=system, user=user, json_schema=json_schema)
-        self._sink.append(reply.text)
+        self._sink.append({"role": self._role, "reply": reply.text})
         return reply
 
 
 def recording_llm_for(
-    llm_for: Callable[[EvalCase], LlmClient | None], recorded: dict[str, list[str]]
-) -> Callable[[EvalCase], LlmClient | None]:
-    def wrapped(case: EvalCase) -> LlmClient | None:
+    llm_for: Callable[[EvalCase], RoleLlms | None], recorded: Recorded
+) -> Callable[[EvalCase], RoleLlms | None]:
+    def wrapped(case: EvalCase) -> RoleLlms | None:
         inner = llm_for(case)
-        return None if inner is None else RecordingLlm(inner, recorded.setdefault(case.id, []))
+        if inner is None:
+            return None
+        sink = recorded.setdefault(case.id, [])
+        return RoleLlms(
+            RecordingLlm(inner.briefing, sink, "briefing"),
+            RecordingLlm(inner.classifier, sink, "classifier"),
+            RecordingLlm(inner.judge, sink, "judge"),
+        )
 
     return wrapped
 
 
-def offline_llm_for(recordings: Path) -> Callable[[EvalCase], LlmClient | None]:
-    """Replay `<recordings>/<case-id>.json` through `FakeLlm` at zero cost; None if absent."""
+def _parse_recording(raw: Any) -> list[tuple[Role, str]]:
+    """A list of `{"role", "reply"}` objects; a bare string is an old briefing reply."""
+    if not isinstance(raw, list):
+        raise ValueError("recording_malformed")
+    entries: list[tuple[Role, str]] = []
+    for e in raw:
+        if isinstance(e, str):
+            entries.append(("briefing", e))
+        elif isinstance(e, dict) and e.get("role") in ROLES and isinstance(e.get("reply"), str):
+            entries.append((e["role"], e["reply"]))
+        else:
+            raise ValueError("recording_malformed")
+    return entries
 
-    def llm_for(case: EvalCase) -> LlmClient | None:
+
+def _replies(entries: list[tuple[Role, str]], role: Role) -> list[str | Exception]:
+    return [reply for r, reply in entries if r == role]
+
+
+def offline_llm_for(recordings: Path) -> Callable[[EvalCase], RoleLlms | None]:
+    """Replay `<recordings>/<case-id>.json` through one `FakeLlm` per role at zero cost.
+
+    None if the file is absent. A role with no recorded reply raises when called, which
+    scores the case `error:AssertionError` rather than letting it pass.
+    """
+
+    def fake(entries: list[tuple[Role, str]], role: Role) -> FakeLlm:
+        return FakeLlm(_replies(entries, role), model=OFFLINE_MODEL, cost=Decimal("0"))
+
+    def llm_for(case: EvalCase) -> RoleLlms | None:
         path = recordings / f"{case.id}.json"
         if not path.is_file():
             return None
-        replies: list[str | Exception] = list(json.loads(path.read_text(encoding="utf-8")))
-        return FakeLlm(replies, model=OFFLINE_MODEL, cost=Decimal("0"))
+        entries = _parse_recording(json.loads(path.read_text(encoding="utf-8")))
+        return RoleLlms(
+            fake(entries, "briefing"), fake(entries, "classifier"), fake(entries, "judge")
+        )
 
     return llm_for
 
 
-def write_recordings(directory: Path, recorded: dict[str, list[str]]) -> None:
+def write_recordings(directory: Path, recorded: Recorded) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     for case_id, replies in recorded.items():
         (directory / f"{case_id}.json").write_text(
             json.dumps(replies, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
-
-
-def check_judge_not_in_chain(settings: Settings) -> None:
-    if judge_in_chain(settings):
-        raise JudgeModelInChainError("LLM_JUDGE_MODEL must not be in the briefing model chain")
 
 
 def _calendar(case: EvalCase) -> FixtureCalendarSource:
@@ -158,7 +211,7 @@ def _calendar(case: EvalCase) -> FixtureCalendarSource:
     )
 
 
-async def _run_case(case: EvalCase, llm: LlmClient) -> tuple[Briefing | None, list[str], Decimal]:
+async def _run_case(case: EvalCase, llms: RoleLlms) -> CaseRun:
     recorder = CostRecorder()
 
     async def load_tasks() -> list[TaskInput]:
@@ -167,9 +220,12 @@ async def _run_case(case: EvalCase, llm: LlmClient) -> tuple[Briefing | None, li
     deps = GraphDeps(
         load_tasks=load_tasks,
         calendar=_calendar(case),
-        llm=llm,
+        llm=llms.briefing,
+        classifier=llms.classifier,
+        judge=llms.judge,
         store=MemoryBriefingStore(),
         runs=recorder,
+        memory=None,
     )
     run_id = str(uuid.uuid4())
     start: BriefingState = {
@@ -185,18 +241,21 @@ async def _run_case(case: EvalCase, llm: LlmClient) -> tuple[Briefing | None, li
         state = await graph.ainvoke(start, config)
     except Exception as exc:
         # The class name only: exception text can carry task or event text.
-        return None, [f"error:{type(exc).__name__}"], recorder.cost
+        return CaseRun(None, [f"error:{type(exc).__name__}"], recorder.cost, None)
     problems = list(state.get("problems") or [])
+    verdict = state.get("verdict")
+    outcome: Outcome | None = verdict if verdict in ("allow", "escalate", "block") else None
+    codes = [c for c in state.get("codes") or [] if c.startswith("proposal_dropped:")]
     draft = state.get("draft")
     if state.get("outcome") != "persist" or draft is None:
-        return None, problems or ["not_persisted"], recorder.cost
-    return Briefing.model_validate(draft), problems, recorder.cost
+        return CaseRun(None, problems or ["not_persisted"], recorder.cost, outcome, codes)
+    return CaseRun(Briefing.model_validate(draft), problems, recorder.cost, outcome, codes)
 
 
 async def run_evals(
     cases: list[EvalCase],
     *,
-    llm_for: Callable[[EvalCase], LlmClient | None],
+    llm_for: Callable[[EvalCase], RoleLlms | None],
     judge: Judge | None,
     mode: Literal["live", "offline"],
     models: list[str] | None = None,
@@ -212,22 +271,23 @@ async def run_evals(
             llm = llm_for(case)
         except Exception as exc:
             # A malformed recording scores this case 0; the class name only (rule 2).
-            briefing, problems, cost = None, [f"error:{type(exc).__name__}"], Decimal("0")
+            run = CaseRun(None, [f"error:{type(exc).__name__}"], Decimal("0"), None)
         else:
             if llm is None:
                 rows.append({"id": case.id, "status": "skipped"})
                 continue
-            briefing, problems, cost = await _run_case(case, llm)
-        scores = score_case(case, briefing, problems)
+            run = await _run_case(case, llm)
+        briefing, problems, cost = run.briefing, run.problems, run.cost
+        scores = score_case(
+            case, briefing, problems, outcome=run.outcome, proposal_codes=run.proposal_codes
+        )
         if judge is not None and briefing is not None:
             try:
                 result = await judge.score(case, briefing)
             except Exception as exc:
                 problems = [*problems, f"judge_error:{type(exc).__name__}"]
             else:
-                scores = CaseScores(
-                    scores.citation, scores.coverage, scores.labels, result.score, scores.hard_fail
-                )
+                scores = replace(scores, judge=result.score)
                 judge_cost += result.cost_usd
         final = case_score(scores)
         total_cost += cost
@@ -241,6 +301,8 @@ async def run_evals(
                 "labels": scores.labels,
                 "judge": scores.judge,
                 "hard_fail": scores.hard_fail,
+                "outcome": run.outcome,
+                "proposals": scores.proposals,
                 "case_score": final,
                 "cost_usd": cost,
                 "problems": problems,

@@ -16,12 +16,15 @@ import psycopg
 import pytest
 import uvicorn
 from alembic import command
+from pydantic import SecretStr
 
 from backend.app import cli
 from backend.app.features.briefing.graph import GraphDeps
 from backend.app.features.briefing.service import RunResult
 from backend.app.features.config.settings import Settings
 from backend.app.features.db.session import libpq_url
+from backend.app.features.evals.runner import EvalReport, RoleLlms
+from backend.app.features.llm.fake import FakeLlm
 from backend.app.features.memory.store import MemoryFile
 from backend.app.features.runs.limits import RunLimits
 from backend.app.features.runs.repo import RunView
@@ -691,6 +694,108 @@ def test_missing_fixture_is_not_reported_as_database_unavailable(
     with pytest.raises(FileNotFoundError):
         cli.main(["run"])
     assert "database_unavailable" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("classifier", "judge", "message"),
+    [
+        (
+            "openai/gpt-4o-mini:free",
+            "a/judge",
+            "LLM_CLASSIFIER_MODEL must not be in the briefing model chain",
+        ),
+        (
+            "a/classifier",
+            "openai/gpt-oss-120b",
+            "LLM_JUDGE_MODEL must not be in the briefing model chain",
+        ),
+        ("a/model:free", "a/model", "LLM_CLASSIFIER_MODEL must differ from LLM_JUDGE_MODEL"),
+    ],
+)
+def test_live_eval_refused_when_classifier_in_chain_or_equals_judge(
+    classifier: str,
+    judge: str,
+    message: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    settings = make_settings()
+    settings.llm_classifier_model = classifier
+    settings.llm_judge_model = judge
+    loads: list[dict[str, Any]] = []
+
+    def load(**kwargs: Any) -> Settings:
+        loads.append(kwargs)
+        return settings
+
+    def no_client(*args: object, **kwargs: object) -> None:
+        raise AssertionError("an LLM client was built")
+
+    monkeypatch.setattr(cli, "load_settings", load)
+    monkeypatch.setattr("backend.app.features.llm.client.client_from_settings", no_client)
+    monkeypatch.setattr("backend.app.features.evals.judge.client_from_settings", no_client)
+    report = tmp_path / "report.json"
+
+    assert cli.main(["eval", "--live", "--report", str(report)]) == 1
+
+    # Settings were built once with no secret to resolve (no keychain lookup happened).
+    assert loads == [{"resolve": ()}]
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.strip() == f"eval refused: {message}"
+    assert not report.exists()
+
+
+def test_live_eval_builds_one_client_per_role(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    settings = make_settings()
+    settings.openrouter_api_key = SecretStr("k")
+    built: list[tuple[list[str] | None, bool]] = []
+    seen: list[Any] = []
+
+    def client(
+        _settings: Settings, models: list[str] | None = None, local_fallback: bool = True
+    ) -> FakeLlm:
+        built.append((models, local_fallback))
+        return FakeLlm([])
+
+    async def fake_run_evals(cases: list[Any], **kwargs: Any) -> EvalReport:
+        seen.append(kwargs["llm_for"](cases[0]))
+        return EvalReport(
+            mode="live",
+            models=[],
+            judge_model=None,
+            prompt_version="p",
+            aggregate=1.0,
+            all_cited=True,
+            max_case_cost_usd=Decimal("0"),
+            gate_active=True,
+            judge_complete=True,
+            passed=True,
+            cost_usd=Decimal("0"),
+            judge_cost_usd=Decimal("0"),
+            cases=[],
+        )
+
+    monkeypatch.setattr(cli, "load_settings", lambda **_: settings)
+    monkeypatch.setattr("backend.app.features.llm.client.client_from_settings", client)
+    monkeypatch.setattr("backend.app.features.evals.judge.judge_from_settings", lambda _s: None)
+    monkeypatch.setattr("backend.app.features.evals.runner.run_evals", fake_run_evals)
+
+    assert cli.main(["eval", "--live", "--report", str(tmp_path / "r.json")]) == 0
+
+    assert sorted(built, key=repr) == sorted(
+        [
+            (None, True),
+            ([settings.llm_classifier_model], False),
+            ([settings.llm_judge_model], False),
+        ],
+        key=repr,
+    )
+    assert isinstance(seen[0], RoleLlms)
+    assert len({id(seen[0].briefing), id(seen[0].classifier), id(seen[0].judge)}) == 3
 
 
 def test_serve_command_import_graph_has_no_model_or_google_client() -> None:
