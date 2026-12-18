@@ -375,6 +375,8 @@ def build_graph(deps: GraphDeps) -> StateGraph[BriefingState]:
                 else:
                     preferences = memory.text
                     result.detail["memory"] = memory.status
+                    if memory.truncated:
+                        result.detail["memory_truncated"] = 1  # a code, never text
             if deps.runs is not None:
                 # Written every time: a clean re-run of this node (after a crash between an
                 # earlier `mark_degraded` and the checkpoint) clears the stale flag.

@@ -318,7 +318,7 @@ async def test_memory_and_calendar_degrade_together() -> None:
     assert detail == {"calendar": "degraded", "error": "CalendarError", "memory": "degraded"}
 
 
-async def test_preferences_in_prompt_and_kept_in_state_for_resume() -> None:
+async def test_preferences_kept_in_state_for_resume() -> None:
     saver = InMemorySaver()
     source = FakeMemory(MemoryRead("Prefer short items.", "ok"))
     first = make_deps(FakeLlm([RuntimeError("provider down")]))
@@ -389,3 +389,16 @@ async def test_preferences_text_never_logged_or_traced(caplog: pytest.LogCapture
     assert "memory" in exported or "memory" in steps  # the checks looked at real output
     assert marker in llm.calls[0][1]
     assert marker not in llm.calls[0][0]
+
+
+async def test_truncated_memory_records_a_code_not_degraded() -> None:
+    runs = FakeRuns()
+    deps = make_deps(FakeLlm([GOOD_REPLY]), runs=runs)
+    deps.memory = FakeMemory(MemoryRead("Prefer short items.", "ok", True))
+    run_id = await runs.create_run(RUN_DATE, "v1")
+    graph = build_graph(deps).compile(checkpointer=InMemorySaver())
+    state: BriefingState = {"run_id": str(run_id), "run_date": RUN_DATE.isoformat(), "tz": TZ}
+    result = await graph.ainvoke(state, {"configurable": {"thread_id": str(run_id)}})
+    assert result["degraded"] == []
+    (detail,) = [d for _, name, _, d in runs.steps if name == "load_inputs"]
+    assert detail == {"memory": "ok", "memory_truncated": 1}

@@ -5,13 +5,13 @@ Reads the user's `preferences.md` (outside the repo) so the briefing prompt can 
 Spec: `specs/015-memory.md`.
 
 ## Owns
-- `store.py`: `MAX_BYTES`, `PREFERENCES_FILE`, `MARKER_RE`, `MemoryRead`, `MemoryFile(directory).read()`, `clean_text`.
+- `store.py`: `MAX_BYTES`, `PREFERENCES_FILE`, `MARKER_RE` (tail only), `strip_marker`, `MemoryRead`, `MemoryFile(directory).read()`, `clean_text`.
 - The `MEMORY_DIR` setting is in `config`; the block rendering is in `briefing/prompt.py`.
 
 ## Contracts
 - `read()` never raises: missing file `absent`; `OSError` or non-UTF-8 `unavailable` (the run degrades with `memory`); else `ok`.
 - At most 4096 bytes are read; a longer file is cut at the last newline within the cap and `truncated=True` (not degraded).
-- Control characters except newline and tab are removed, then a trailing `<!-- k:<12 hex> -->` marker is stripped per line, in linear time (the marker is matched only in the last 23 characters).
+- Control and format (Cc, Cf) characters except newline and tab are removed, then a trailing `<!-- k:<12 hex> -->` marker is stripped per line, in linear time (the marker is matched only in the last 23 characters).
 - Pure stdlib; `briefing/graph.py` depends on `MemoryRead` through the `PreferencesSource` protocol.
 
 ## Never

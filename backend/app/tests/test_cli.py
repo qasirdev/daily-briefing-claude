@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -21,6 +22,7 @@ from backend.app.features.briefing.graph import GraphDeps
 from backend.app.features.briefing.service import RunResult
 from backend.app.features.config.settings import Settings
 from backend.app.features.db.session import libpq_url
+from backend.app.features.memory.store import MemoryFile
 from backend.app.features.runs.limits import RunLimits
 from backend.app.features.runs.repo import RunView
 from backend.app.features.web.testing import make_settings
@@ -470,6 +472,25 @@ async def test_build_deps_passes_run_limits_from_settings(
     settings.run_timeout_s = 9.0
     async with cli.build_deps(settings) as ctx:
         assert ctx.graph_deps.limits == RunLimits(4, Decimal("0.02"), 9.0)
+
+
+async def test_build_deps_reads_memory_from_memory_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from pydantic import SecretStr
+
+    @asynccontextmanager
+    async def checkpointer(settings: Settings) -> AsyncIterator[Any]:
+        yield SimpleNamespace()
+
+    monkeypatch.setattr(cli, "postgres_checkpointer", checkpointer)
+    settings = make_settings()
+    settings.openrouter_api_key = SecretStr("sk-or-test")
+    settings.memory_dir = str(tmp_path)
+    async with cli.build_deps(settings) as ctx:
+        memory = ctx.graph_deps.memory
+        assert isinstance(memory, MemoryFile)
+        assert memory.path == tmp_path / "preferences.md"
 
 
 async def test_default_calendar_is_the_fixture_source() -> None:

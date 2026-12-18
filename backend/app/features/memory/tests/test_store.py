@@ -4,12 +4,12 @@ import time
 from pathlib import Path
 
 from backend.app.features.memory.store import (
-    MARKER_RE,
     MAX_BYTES,
     PREFERENCES_FILE,
     MemoryFile,
     MemoryRead,
     clean_text,
+    strip_marker,
 )
 
 
@@ -97,7 +97,23 @@ def test_marker_stripping_is_linear_time(tmp_path: Path) -> None:
     ]
     for body in bodies:
         started = time.perf_counter()
-        MARKER_RE.search(body[-23:])
+        strip_marker(body)
         clean_text(body)
         _write(tmp_path, body).read()
         assert time.perf_counter() - started < 1.0, body[:10]
+
+
+def test_cut_exactly_at_cap_with_more_after(tmp_path: Path) -> None:
+    result = _write(tmp_path, "a" * MAX_BYTES + "\nmore").read()
+    assert result == MemoryRead("a" * MAX_BYTES, "ok", True)
+
+
+def test_trailing_blanks_after_marker_are_stripped(tmp_path: Path) -> None:
+    assert _write(tmp_path, "text <!-- k:0123456789ab -->  ").read() == MemoryRead("text", "ok")
+    assert strip_marker("x  <!-- k:0123456789ab -->") == "x"
+    assert strip_marker("x <!-- k:0123456789AB -->") == "x <!-- k:0123456789AB -->"
+
+
+def test_format_chars_stripped_like_control_chars(tmp_path: Path) -> None:
+    result = _write(tmp_path, "pay\u202e evil\u200b ok\n").read()
+    assert result == MemoryRead("pay evil ok\n", "ok")
