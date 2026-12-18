@@ -32,3 +32,4 @@ database. Spec: `specs/003-db.md`.
 `TEST_DATABASE_URL=postgresql+psycopg://briefing:briefing@localhost:54329/briefing`).
 
 ## Learnings
+- `make_engine` sets `hide_parameters=True`, so SQL parameters never appear in exception text (standing rule 2).

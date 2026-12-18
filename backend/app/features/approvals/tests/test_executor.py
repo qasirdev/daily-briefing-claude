@@ -3,11 +3,12 @@
 import asyncio
 import uuid
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from sqlalchemy import func, select
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.features.approvals.executor import (
@@ -504,3 +505,41 @@ async def test_retry_of_unknown_after_expiry_is_refused(db_sessionmaker: Session
     assert result == ActionResult("refused", "expired")
     assert (await _proposal(db_sessionmaker, pid)).status == "expired"
     assert await _count(db_sessionmaker, Task) == 0
+
+
+class _Dead:
+    """A session whose reads and commits fail the way a dropped connection does."""
+
+    def __init__(self, fail_commit: bool) -> None:
+        self._fail_commit = fail_commit
+
+    async def __aenter__(self) -> "_Dead":
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+    async def scalar(self, statement: Any) -> Any:
+        if self._fail_commit:
+            return SimpleNamespace(
+                idempotency_key="k",
+                status="executed",
+                finished_at=NOW,
+                inverse={"op": "noop"},
+                target_id=None,
+                after=None,
+            )
+        raise OperationalError("SELECT", None, ConnectionError("lost"))
+
+    def add(self, row: object) -> None:
+        return None
+
+    async def commit(self) -> None:
+        raise IntegrityError("INSERT", None, Exception("duplicate"))
+
+
+async def test_undo_integrity_race_with_lost_connection_is_unknown() -> None:
+    sessions = iter([_Dead(True), _Dead(False)])
+    maker = cast(Sessions, lambda: next(sessions))
+    result = await Executor(maker, clock=Clock()).undo(uuid.uuid4())
+    assert result == ActionResult("unknown", "commit_unknown")

@@ -34,6 +34,7 @@
   <li>Nothing needs attention.</li>
   {% endfor %}
 </ol>
+{% include "cards.html" %}
 {% if view.status == "needs_review" %}
 <form method="post" action="/briefings/{{ view.id }}/review">
   <input type="hidden" name="run_id" value="{{ view.run_id }}">

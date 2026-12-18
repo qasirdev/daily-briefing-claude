@@ -1,0 +1,26 @@
+{% if cards %}
+<h2>Proposals</h2>
+{% for card in cards %}
+<div class="card" id="proposal-{{ card.id }}">
+  <p><strong>{{ card.kind }}</strong> <span class="badge">{{ card.status }}</span></p>
+  <p>{{ card.args }}</p>
+  <p>{{ card.reason }}</p>
+  <p class="sources">
+    {% for source in card.sources %}
+    {% if source.kind == "task" %}<a class="chip" href="/tasks#task-{{ source.id }}">task</a>{% else %}<span class="chip">event {{ source.id[:8] }}</span>{% endif %}
+    {% endfor %}
+  </p>
+  {% if card.message %}<p class="banner">{{ card.message }}</p>{% endif %}
+  {% if card.can_decide %}
+  <form method="post" action="/proposals/{{ card.id }}/approve"><button type="submit">Approve</button></form>
+  <form method="post" action="/proposals/{{ card.id }}/reject"><button type="submit">Reject</button></form>
+  {% endif %}
+  {% if card.can_retry %}
+  <form method="post" action="/proposals/{{ card.id }}/retry"><button type="submit">Retry</button></form>
+  {% endif %}
+  {% if card.can_undo %}
+  <form method="post" action="/proposals/{{ card.id }}/undo"><button type="submit">Undo</button></form>
+  {% endif %}
+</div>
+{% endfor %}
+{% endif %}

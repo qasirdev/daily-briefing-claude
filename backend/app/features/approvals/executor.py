@@ -437,9 +437,12 @@ class Executor:
                 return ActionResult("executed")
         except IntegrityError:
             if apply_key is not None:
-                async with self._maker() as session:
-                    if await self._undo_recorded(session, apply_key):
-                        return ActionResult("executed")  # another request won the race
+                try:
+                    async with self._maker() as session:
+                        if await self._undo_recorded(session, apply_key):
+                            return ActionResult("executed")  # another request won the race
+                except DB_CONNECTION_ERRORS:
+                    return ActionResult("unknown", "commit_unknown")
             raise RuntimeError("undo_integrity") from None  # code only: no SQL parameters
         except DB_CONNECTION_ERRORS:
             if committing:

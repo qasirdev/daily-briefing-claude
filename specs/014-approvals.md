@@ -23,6 +23,8 @@ The briefing model may suggest up to 5 actions (create, update or complete a tas
 - `undo` needs an `apply` row with status `executed` (`not_executed`) finished within `UNDO_WINDOW` = 24 h (`undo_expired`), and the task must equal the `after` snapshot (`changed_since`, nothing changes). It applies the inverse, inserts an `undo` row keyed `undo_key` and sets the apply row `undone` in one transaction. A created task that is already gone is a no-op success. The proposal stays `executed`. An `undo` `IntegrityError` is `executed` only if the keyed `undo` row exists, else a code-only `RuntimeError`. A repeat after the undo happened (apply row `undone`, keyed `undo` row `executed`) is `executed`, a no-op; `not_executed` is for an apply row that never executed.
 - Every commit that errors maps to `unknown`/`commit_unknown` (the conditional mark never touches `executed`); an unexpected `IntegrityError` re-raises as a code-only `RuntimeError`, and the engine hides SQL parameters (`hide_parameters=True`). The executor imports `db.models`, `db.session` and `approvals` only. Results carry codes, never proposal text (standing rule 2).
 
+- Web (`approvals/routes.py`, `approvals/templates/cards.html`): `POST /proposals/{id}/approve|reject|retry|undo`, login and same-origin required, id in the path only. `executed`, `rejected`, `failed` and `unknown` results redirect 303 to `/#proposal-<id>`; `refused` is 409 `conflict.html` with `CONFLICT_MESSAGES[code]` (`not_found` and malformed ids are 404). Cards show for today's `published` briefing only; the card message comes from `STATUS_MESSAGES[error_code]`. Reason and args appear only in the card, autoescaped. A driver error from approve or reject is the app-wide 503.
+
 ## Acceptance checks
 1. `test_end_of_day_is_local_midnight_after_the_date`: `end_of_day(date(2027, 3, 28), "Europe/London")` is `2027-03-29 00:00` London, timezone-aware.
 2. `test_insert_proposals_idempotent_per_run` (db): inserting the same proposals twice for a run leaves two rows; args, sources and `expires_at` are stored.
@@ -76,9 +78,25 @@ The briefing model may suggest up to 5 actions (create, update or complete a tas
 50. `test_undo_lost_response_then_repeat_is_executed` (db): a lost undo response gives `unknown`; the repeat gives `executed` with one `undo` row.
 51. `test_connection_error_before_commit_is_failed_then_retry_executes` (db): a connection error before the commit is `failed`/`db_unavailable`; the retry executes.
 52. `test_retry_of_unknown_after_expiry_is_refused` (db): retrying an `unknown` proposal after `expires_at` with no executed row is refused `expired`; no task.
+53. `test_cards_shown_with_buttons_by_state` (db): `proposed` shows Approve and Reject; `approved`, `unknown` and `failed` with a transient code show Retry; a terminal `failed` shows its fixed message and no buttons.
+54. `test_undo_button_only_inside_the_window` (db): Undo shows for an `executed` apply row within 24 h; none after 24 h, for an `undone` row ("undone") or a `rejected` card.
+55. `test_expired_proposal_shows_no_buttons` (db): a `proposed` row past `expires_at` reads expired with no buttons.
+56. `test_card_reason_and_args_escaped` (db): markup in the reason and args is escaped on the card.
+57. `test_cards_hidden_for_held_briefing` (db): a `needs_review` briefing shows no cards.
+58. `test_approve_route_executes_and_redirects` (db): approve gives 303 to `/#proposal-<id>`; the card shows `executed` with Undo; one task.
+59. `test_reject_and_undo_routes` (db): reject and undo give 303 and the card shows the new state.
+60. `test_approve_twice_returns_409` (db): the second approve is 409 with the `not_proposed` message.
+61. `test_route_responses_by_result` (db): `task_not_found` is 303 with the failure message on the card; `commit_unknown` is 303 with Retry; `undo_expired` and `expired` (Approve and Retry) are 409 with their fixed messages.
+62. `test_unknown_and_malformed_ids_are_404` (db): all four routes.
+63. `test_routes_require_login_and_same_origin`: anonymous gives 303 to `/login`; a missing or foreign Origin gives 403.
+64. `test_refusal_messages_cover_every_code` and `test_refused_result_is_409_with_fixed_message`: one `CONFLICT_MESSAGES` entry per `REFUSAL_CODES` member; a refusal is 409 with it (`not_found` is 404).
+65. `test_approve_during_db_outage_is_503`: a driver error on approve or reject gives 503 with `Retry-After: 30` and no proposal text.
+66. `test_run_page_shows_steps_codes_and_audit` (db): the run page lists step `attempts`/`fallback`, proposal ids, states, codes, timestamps and the apply and undo rows; reason, title and notes markers are absent.
+67. `test_web_import_graph_has_no_model_or_google_client`: importing the web app and the approvals routes (and memory routes when present) loads no `openai`, `llm.client` or `calendar.google` module.
+68. `test_create_app_resolves_no_model_or_google_secret`: with every secret a keychain reference, the serve command resolves exactly the three serve services; the OpenRouter and Google fields stay `None`.
+69. `test_undo_integrity_race_with_lost_connection_is_unknown`: a connection error while re-reading after an undo `IntegrityError` is `unknown`/`commit_unknown`.
 
 ## Out of scope
-- The confirm cards, web routes and audit trail for approving, rejecting, executing and undoing (later tasks).
 - The `memory` writer.
 
 ## Assumptions

@@ -9,6 +9,7 @@ static files. Other features add routes and templates. Spec: `specs/004-web.md`.
 - `auth.py`: `require_user`, `same_origin`, `NotAuthenticated`.
 - `templates/base.html`, `templates/login.html`, `static/app.css`.
 - `pages.py`: `GET /` (briefing, held-for-review form), `POST /briefings/{id}/review`, `GET /runs/{id}` (run page); `testing.py`: shared test helpers.
+- `create_app` also sets `app.state.executor` (approvals) and mounts `approvals.routes`; cards render on `/` for today's published briefing, the run page lists the proposal audit.
 - Routes: `GET/POST /login`, `POST /logout`, `/`, `POST /briefings/{id}/review`, `/runs/{id}`, `/static`. Spec: `specs/011-cli-and-pages.md`.
 
 ## Contracts

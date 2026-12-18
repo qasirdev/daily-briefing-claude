@@ -6,6 +6,7 @@ Stores the action proposals the briefing model suggests, with their briefing, an
 ## Owns
 - `repo.py`: `ProposalStatus`, `ProposalView`, `end_of_day`, `insert_proposals`, `expire_superseded`, `expire_for_run`, `list_for_run`.
 - `executor.py`: `Executor` (`approve`, `reject`, `execute`, `undo`), `ActionResult`, `idempotency_key`, `undo_key`, `canonical_json`, `MemoryWriter`, `HookPoint`.
+- `routes.py`: `POST /proposals/{id}/approve|reject|retry|undo`, `CONFLICT_MESSAGES`, `STATUS_MESSAGES`; `templates/cards.html`. `repo.audit_for_run` feeds the run page (ids, states, codes, timestamps only).
 - Tables `action_proposals` (migration `0004_proposals`) and `action_executions` (`0005_approvals`); models in `db.models`.
 - `tests/fakes.py`: `LossySessionmaker` (loses commit responses).
 
@@ -24,6 +25,8 @@ Stores the action proposals the briefing model suggests, with their briefing, an
 - Import `briefing.store`, `briefing.graph` or `web` from the executor.
 - Log, trace or put in an error code a proposal `reason` or args (standing rule 2); ids, codes and counts only.
 - Commit inside a repo function; the caller owns the transaction.
+
+- Import `openai`, `llm.client` or `calendar.google` (directly or through `runs`/`briefing` imports): the web process never loads them; `test_boundaries.py` enforces it.
 
 ## Test command
 `uv run pytest backend/app/features/approvals` (db tests need `TEST_DATABASE_URL`)
