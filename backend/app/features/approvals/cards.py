@@ -56,7 +56,7 @@ def _card(
     # (for example an Undo notice on a card that is now `undone`).
     # An uncertain-outcome notice only fits a card that can still be retried (or is failed or
     # unknown); on an executed card that offers only Undo it is stale.
-    needs_retry = notice == "commit_unknown" or notice == "memory_io"
+    needs_retry = notice == "commit_unknown"
     if not (can_undo or retry or status in ("failed", "unknown")):
         notice = None
     elif needs_retry and not (retry or status in ("failed", "unknown")):

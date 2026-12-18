@@ -2,11 +2,13 @@
 approved `remember` proposals. Nothing here logs, or raises text from, a line (rule 2)."""
 
 import contextlib
+import fcntl
 import os
 import re
 import tempfile
 import threading
 import unicodedata
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -14,6 +16,7 @@ from typing import Literal
 MAX_BYTES = 4096
 LINE_MAX = 200  # the schema limit for a `remember` line
 PREFERENCES_FILE = "preferences.md"
+LOCK_FILE = ".preferences.lock"
 MARKER_PREFIX_LEN = 12
 # Apply only to the 23-character tail of a line (see `strip_marker`): the leading `\s*` is
 # quadratic on a long run of blanks. `<!-- k:` + 12 hex digits + ` -->` is 23 characters.
@@ -109,9 +112,26 @@ class MemoryFile:
         _check_prefix(prefix)
         return self._has(self._read_bytes(), prefix)
 
+    def _prepare_directory(self) -> None:
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(self.directory, 0o700)  # also tightens a directory that already existed
+
+    @contextlib.contextmanager
+    def _exclusive(self) -> Iterator[None]:
+        """Serialise read-modify-replace: a thread lock, and a `flock` on a lock file so a
+        second process (another worker, the CLI) can never lose an update."""
+        with self._lock:
+            self._prepare_directory()
+            fd = os.open(self.directory / LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                yield
+            finally:
+                os.close(fd)  # closing releases the flock
+
     def _replace(self, data: bytes) -> None:
         """Temp file in the same directory, fsync, then an atomic replace (mode 0o600)."""
-        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._prepare_directory()
         fd, temp = tempfile.mkstemp(dir=self.directory, prefix=".preferences-")
         try:
             with os.fdopen(fd, "wb") as handle:
@@ -120,6 +140,11 @@ class MemoryFile:
                 os.fsync(handle.fileno())
             os.chmod(temp, 0o600)
             os.replace(temp, self.path)
+            dir_fd = os.open(self.directory, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)  # the rename itself survives a power loss
+            finally:
+                os.close(dir_fd)
         except BaseException:
             with contextlib.suppress(OSError):
                 os.unlink(temp)
@@ -131,7 +156,7 @@ class MemoryFile:
         _check_prefix(prefix)
         _check_line(line)
         entry = f"- {line} {marker(prefix)}\n".encode()
-        with self._lock:
+        with self._exclusive():
             data = self._read_bytes()
             if data and not data.endswith(b"\n"):
                 data += b"\n"
@@ -142,7 +167,9 @@ class MemoryFile:
     def remove_marked(self, prefix: str) -> bool:
         """Drop the line(s) carrying the marker; False when none did."""
         _check_prefix(prefix)
-        with self._lock:
+        if not self.directory.is_dir():
+            return False
+        with self._exclusive():
             data = self._read_bytes()
             rows = data.splitlines(keepends=True)
             tag = marker(prefix).encode()

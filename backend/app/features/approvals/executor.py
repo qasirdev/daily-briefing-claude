@@ -5,6 +5,7 @@ status, so a crash leaves either all of it or none. Nothing here logs, traces or
 from a proposal (standing rule 2): results carry codes only.
 """
 
+import asyncio
 import hashlib
 import json
 import uuid
@@ -362,16 +363,17 @@ class Executor:
             return _refused("memory_not_configured")
         prefix = memory_prefix(key)
         async with self._maker() as session:
+            # Lock order everywhere: proposal, then apply row (undo takes the apply row alone).
+            proposal = await session.get(ActionProposal, proposal_id, with_for_update=True)
             row = await session.scalar(
                 select(ActionExecution)
                 .where(ActionExecution.idempotency_key == key, ActionExecution.action == "apply")
                 .with_for_update()
             )
-            proposal = await session.get(ActionProposal, proposal_id, with_for_update=True)
             if row is None or proposal is None:
                 raise RuntimeError("remember_row_missing")  # code only
             if row.status not in ("executed", "undone"):
-                failure = self._append_once(memory, line, prefix)
+                failure = await self._append_once(memory, line, prefix)
                 if failure is not None:
                     return await self._fail_remember(
                         session, proposal, row, failure, mark_committing
@@ -389,11 +391,12 @@ class Executor:
             return ActionResult("executed")
 
     @staticmethod
-    def _append_once(memory: MemoryWriter, line: str, prefix: str) -> str | None:
-        """None when the line is in the file (now or already); else a failure code."""
+    async def _append_once(memory: MemoryWriter, line: str, prefix: str) -> str | None:
+        """None when the line is in the file (now or already); else a failure code. File I/O
+        (with its fsync) runs off the event loop."""
         try:
-            if not memory.has_marker(prefix):
-                memory.append_line(line, prefix)
+            if not await asyncio.to_thread(memory.has_marker, prefix):
+                await asyncio.to_thread(memory.append_line, line, prefix)
         except MemoryFullError:
             return "memory_full"
         except ValueError:
@@ -447,6 +450,35 @@ class Executor:
             proposal.status, proposal.error_code = "executed", None
             await commit()
             return ActionResult("executed")
+        pending: ActionExecution | None = None
+        if proposal.kind == "remember" and self._memory is not None:
+            pending = await session.scalar(
+                select(ActionExecution)
+                .where(
+                    ActionExecution.idempotency_key == key,
+                    ActionExecution.action == "apply",
+                    ActionExecution.status == "pending",
+                )
+                .with_for_update()
+            )
+            if pending is not None:
+                # A crash or lost commit may have left the line in the file: if so it is in
+                # effect, so finish it (undoable) even after expiry or replacement.
+                prefix = memory_prefix(key)
+                try:
+                    present = await asyncio.to_thread(self._memory.has_marker, prefix)
+                except OSError:
+                    proposal.status, proposal.error_code = "failed", "memory_io"
+                    await commit()
+                    return ActionResult("failed", "memory_io")
+                if present:
+                    pending.status, pending.error_code = "executed", None
+                    pending.after = {"prefix": prefix}
+                    pending.inverse = {"op": "remove_memory_line", "prefix": prefix}
+                    pending.finished_at = now
+                    proposal.status, proposal.error_code = "executed", None
+                    await commit()
+                    return ActionResult("executed")
         still_published = await session.scalar(
             select(
                 exists().where(
@@ -456,6 +488,8 @@ class Executor:
         )
         if proposal.expires_at <= now or not still_published:
             proposal.status = "expired"
+            if pending is not None:  # nothing was written: leave no stale `pending` row
+                pending.status, pending.error_code = "failed", "expired"
             await commit()
             return _refused("expired")
         return None
@@ -532,7 +566,9 @@ class Executor:
                         return _refused("memory_not_configured")
                     try:
                         # A line that is already gone is a no-op success.
-                        self._memory.remove_marked(str(inverse.get("prefix", "")))
+                        await asyncio.to_thread(
+                            self._memory.remove_marked, str(inverse.get("prefix", ""))
+                        )
                     except OSError:
                         return ActionResult("failed", "memory_io")
                     except ValueError:

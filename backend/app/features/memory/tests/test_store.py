@@ -1,5 +1,6 @@
 """Acceptance checks for the memory reader in specs/015-memory.md (tmp_path only)."""
 
+import threading
 import time
 from pathlib import Path
 
@@ -139,7 +140,10 @@ def test_append_is_atomic_and_marked(tmp_path: Path) -> None:
     assert marker(P1) == "<!-- k:0123456789ab -->"
     assert memory.has_marker(P1) and memory.has_marker(P2)
     assert not memory.has_marker("000000000000")
-    assert [p.name for p in directory.iterdir()] == [PREFERENCES_FILE]  # no temp file left
+    assert sorted(p.name for p in directory.iterdir()) == [
+        ".preferences.lock",
+        PREFERENCES_FILE,
+    ]  # no temp file left
     assert (directory.stat().st_mode & 0o777) == 0o700
     assert (path.stat().st_mode & 0o777) == 0o600
     assert memory.read().text == "- Prefer mornings\n- Short replies\n"
@@ -208,3 +212,35 @@ def test_append_rejects_invalid_lines(tmp_path: Path, line: str) -> None:
 def test_append_rejects_bad_prefix(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="^memory_prefix_invalid$"):
         MemoryFile(tmp_path).append_line("ok", "not-hex")
+
+
+def test_existing_directory_is_tightened_to_0700(tmp_path: Path) -> None:
+    directory = tmp_path / "memory"
+    directory.mkdir(mode=0o755)
+    directory.chmod(0o755)
+    MemoryFile(directory).append_line("x", P1)
+    assert (directory.stat().st_mode & 0o777) == 0o700
+    assert ((directory / ".preferences.lock").stat().st_mode & 0o777) == 0o600
+
+
+def test_concurrent_appends_from_threads_all_land(tmp_path: Path) -> None:
+    per_thread = 15
+    errors: list[BaseException] = []
+
+    def work(worker: int) -> None:
+        memory = MemoryFile(tmp_path)  # separate instances share only the directory
+        try:
+            for index in range(per_thread):
+                memory.append_line(f"w{worker} n{index}", f"{worker:06x}{index:06x}")
+        except BaseException as error:  # noqa: BLE001 - surfaced below
+            errors.append(error)
+
+    threads = [threading.Thread(target=work, args=(n,)) for n in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert errors == []
+    lines = (tmp_path / PREFERENCES_FILE).read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 4 * per_thread
+    assert len({line.split(" <!--")[0] for line in lines}) == 4 * per_thread

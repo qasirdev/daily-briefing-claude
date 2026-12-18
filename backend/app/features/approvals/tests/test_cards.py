@@ -50,3 +50,10 @@ def test_db_unavailable_notice_still_shown_on_undo_card() -> None:
     view = _view("executed")
     card = _card(view, _audit(view), NOW, "db_unavailable")
     assert card["message"] == STATUS_MESSAGES["db_unavailable"]
+
+
+def test_memory_io_notice_shown_on_executed_card_with_undo() -> None:
+    view = _view("executed")
+    card = _card(view, _audit(view), NOW, "memory_io")
+    assert card["can_undo"] and not card["can_retry"]
+    assert card["message"] == STATUS_MESSAGES["memory_io"]
