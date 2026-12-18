@@ -98,7 +98,7 @@ then set `DATABASE_URL=keychain:daily-briefing-database-url` in `.env`. Any sett
 6. Every briefing item shows a source and an observed or suggested label.
 7. A held briefing: when a run ends `held for review` (exit 0), `/` shows a "Held for review" banner with the reason codes. Press Publish to show it as a normal briefing, or Discard to drop it. Proposal cards of a held briefing stay hidden until it is published.
 8. Confirm cards: on a published briefing, a card offers Approve and Reject. After Approve it shows `executed` and Undo (within 24 hours, while the card is shown); Undo is refused with "changed since" if the task was edited meanwhile. A card that failed or was left unknown offers Retry. Nothing changes until you press a button.
-9. Memory: approving a `remember` card appends a line to `preferences.md` in `MEMORY_DIR` (default `~/.daily-briefing/memory/preferences.md`, 4 KB cap). `/memory` lists the lines. To remove one, press Undo on its card the same day, or edit the file by hand.
+9. Memory: approving a `remember` card appends a line to `preferences.md` in `MEMORY_DIR` (default `~/.daily-briefing/memory/preferences.md`, 4 KB cap). `/memory` lists the lines. To remove one, press Undo on its card within 24 hours, while the card is shown, or edit the file by hand.
 10. `/runs/<id>` shows limits, status, step details (attempts, fallback) and the proposal audit (approve, apply, undo).
 
 ## 9. Switch to your real account
