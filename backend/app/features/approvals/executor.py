@@ -14,12 +14,14 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, Protocol
 
 from sqlalchemy import exists, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.features.db.models import ActionExecution, ActionProposal, Task
 from backend.app.features.db.models import Briefing as BriefingRow
 from backend.app.features.db.session import DB_CONNECTION_ERRORS
+from backend.app.features.memory.store import MARKER_PREFIX_LEN, MemoryFullError
 
 REFUSAL_CODES = frozenset(
     {
@@ -50,6 +52,11 @@ def canonical_json(args: Mapping[str, Any]) -> str:
 
 def idempotency_key(proposal_id: uuid.UUID, args: Mapping[str, Any]) -> str:
     return hashlib.sha256(f"{proposal_id}:{canonical_json(args)}".encode()).hexdigest()
+
+
+def memory_prefix(key: str) -> str:
+    """The marker id of a `remember` line: the first 12 hex digits of its idempotency key."""
+    return key[:MARKER_PREFIX_LEN]
 
 
 def undo_key(apply_key: str) -> str:
@@ -145,7 +152,7 @@ async def _apply(session: AsyncSession, proposal: ActionProposal) -> _Change | s
             "fields": {k: before[k] for k in changes},
         }
         return _Change(target, before, _snapshot(found), inverse)
-    return "memory_io"  # `remember`: the memory writer arrives with Task 12
+    return "memory_io"  # `remember` never gets here: it has its own two-phase path
 
 
 class Executor:
@@ -250,6 +257,12 @@ class Executor:
         now = self._clock()
         start_status: str | None = None
         committing = False
+        key = line = ""
+
+        async def mark_committing() -> None:
+            nonlocal committing
+            committing = True  # an error from here on leaves the outcome unknown
+
         try:
             async with self._maker() as session:
                 proposal = await session.scalar(
@@ -261,38 +274,46 @@ class Executor:
                 key = idempotency_key(proposal.id, proposal.args)
 
                 async def commit() -> None:
-                    nonlocal committing
-                    committing = True  # an error from here on leaves the outcome unknown
+                    await mark_committing()
                     await session.commit()
 
                 early = await self._precheck(session, proposal, key, now, commit)
                 if early is not None:
                     return early
-                change = await _apply(session, proposal)
-                if isinstance(change, str):
-                    proposal.status, proposal.error_code = "failed", change
-                    await commit()
-                    return ActionResult("failed", change)
-                session.add(
-                    ActionExecution(
-                        proposal_id=proposal.id,
-                        action="apply",
-                        idempotency_key=key,
-                        status="executed",
-                        target_id=change.target_id,
-                        before=change.before,
-                        after=change.after,
-                        inverse=change.inverse,
-                        finished_at=now,
+                if proposal.kind == "remember":
+                    line = str(proposal.args.get("line", ""))
+                    await self._begin_remember(session, proposal, key, commit)
+                else:
+                    change = await _apply(session, proposal)
+                    if isinstance(change, str):
+                        proposal.status, proposal.error_code = "failed", change
+                        await commit()
+                        return ActionResult("failed", change)
+                    session.add(
+                        ActionExecution(
+                            proposal_id=proposal.id,
+                            action="apply",
+                            idempotency_key=key,
+                            status="executed",
+                            target_id=change.target_id,
+                            before=change.before,
+                            after=change.after,
+                            inverse=change.inverse,
+                            finished_at=now,
+                        )
                     )
-                )
-                proposal.status, proposal.error_code = "executed", None
-                await self._hit("before_final_commit")
-                await commit()
-                return ActionResult("executed")
+                    proposal.status, proposal.error_code = "executed", None
+                    await self._hit("before_final_commit")
+                    await commit()
+                    return ActionResult("executed")
+            await self._hit("after_pending_commit")
+            return await self._finish_remember(proposal_id, key, line, now, mark_committing)
         except IntegrityError:
             # Lost the unique-key race: the transaction (domain write included) rolled back.
-            recovered = await self._recover_duplicate(proposal_id)
+            try:
+                recovered = await self._recover_duplicate(proposal_id)
+            except DB_CONNECTION_ERRORS:
+                return ActionResult("unknown", "commit_unknown")
             if recovered is None:
                 # The driver message would carry SQL parameters (proposal text): code only.
                 raise RuntimeError("execute_integrity") from None
@@ -303,6 +324,98 @@ class Executor:
                 return ActionResult("unknown", "commit_unknown")
             await self._mark(proposal_id, start_status, "failed", "db_unavailable")
             return ActionResult("failed", "db_unavailable")
+
+    async def _begin_remember(
+        self,
+        session: AsyncSession,
+        proposal: ActionProposal,
+        key: str,
+        commit: Callable[[], Awaitable[None]],
+    ) -> None:
+        """Phase 1: commit a `pending` apply row (a no-op when another executor already did)."""
+        await session.execute(
+            pg_insert(ActionExecution)
+            .values(
+                id=uuid.uuid4(),
+                proposal_id=proposal.id,
+                action="apply",
+                idempotency_key=key,
+                status="pending",
+                target_id=memory_prefix(key),
+            )
+            .on_conflict_do_nothing(index_elements=["idempotency_key"])
+        )
+        await commit()
+
+    async def _finish_remember(
+        self,
+        proposal_id: uuid.UUID,
+        key: str,
+        line: str,
+        now: datetime,
+        mark_committing: Callable[[], Awaitable[None]],
+    ) -> ActionResult:
+        """Phase 2: under a row lock on the keyed apply row, append unless the marker is
+        already in the file, then record `executed`. Recovery runs exactly this."""
+        memory = self._memory
+        if memory is None:  # `_precheck` refused already; kept for the type
+            return _refused("memory_not_configured")
+        prefix = memory_prefix(key)
+        async with self._maker() as session:
+            row = await session.scalar(
+                select(ActionExecution)
+                .where(ActionExecution.idempotency_key == key, ActionExecution.action == "apply")
+                .with_for_update()
+            )
+            proposal = await session.get(ActionProposal, proposal_id, with_for_update=True)
+            if row is None or proposal is None:
+                raise RuntimeError("remember_row_missing")  # code only
+            if row.status not in ("executed", "undone"):
+                failure = self._append_once(memory, line, prefix)
+                if failure is not None:
+                    return await self._fail_remember(
+                        session, proposal, row, failure, mark_committing
+                    )
+                await self._hit("after_memory_write")
+                await self._hit("before_final_commit")
+                row.status = "executed"
+                row.after = {"prefix": prefix}
+                row.inverse = {"op": "remove_memory_line", "prefix": prefix}
+                row.error_code = None
+                row.finished_at = now
+            proposal.status, proposal.error_code = "executed", None
+            await mark_committing()
+            await session.commit()  # releases the row lock
+            return ActionResult("executed")
+
+    @staticmethod
+    def _append_once(memory: MemoryWriter, line: str, prefix: str) -> str | None:
+        """None when the line is in the file (now or already); else a failure code."""
+        try:
+            if not memory.has_marker(prefix):
+                memory.append_line(line, prefix)
+        except MemoryFullError:
+            return "memory_full"
+        except ValueError:
+            return "memory_line_invalid"
+        except OSError:
+            return "memory_io"
+        return None
+
+    @staticmethod
+    async def _fail_remember(
+        session: AsyncSession,
+        proposal: ActionProposal,
+        row: ActionExecution,
+        code: str,
+        mark_committing: Callable[[], Awaitable[None]],
+    ) -> ActionResult:
+        proposal.status, proposal.error_code = "failed", code
+        if code not in TRANSIENT_CODES:  # terminal; a transient failure keeps the pending row
+            row.status, row.error_code = "failed", code
+        await mark_committing()
+        await session.commit()
+        return ActionResult("failed", code)
 
     async def _precheck(
         self,
@@ -414,6 +527,16 @@ class Executor:
                 inverse = applied.inverse or {}
                 current: dict[str, Any] | None = None
                 task = None
+                if inverse.get("op") == "remove_memory_line":
+                    if self._memory is None:
+                        return _refused("memory_not_configured")
+                    try:
+                        # A line that is already gone is a no-op success.
+                        self._memory.remove_marked(str(inverse.get("prefix", "")))
+                    except OSError:
+                        return ActionResult("failed", "memory_io")
+                    except ValueError:
+                        return ActionResult("failed", "memory_line_invalid")
                 if inverse.get("op") in ("delete_task", "restore_task"):
                     task = await _find_task(session, inverse.get("task_id"))
                     current = _snapshot(task) if task is not None else None

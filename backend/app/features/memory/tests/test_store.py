@@ -3,12 +3,16 @@
 import time
 from pathlib import Path
 
+import pytest
+
 from backend.app.features.memory.store import (
     MAX_BYTES,
     PREFERENCES_FILE,
     MemoryFile,
+    MemoryFullError,
     MemoryRead,
     clean_text,
+    marker,
     strip_marker,
 )
 
@@ -117,3 +121,90 @@ def test_trailing_blanks_after_marker_are_stripped(tmp_path: Path) -> None:
 def test_format_chars_stripped_like_control_chars(tmp_path: Path) -> None:
     result = _write(tmp_path, "pay\u202e evil\u200b ok\n").read()
     assert result == MemoryRead("pay evil ok\n", "ok")
+
+
+P1 = "0123456789ab"
+P2 = "ba9876543210"
+
+
+def test_append_is_atomic_and_marked(tmp_path: Path) -> None:
+    directory = tmp_path / "memory"
+    memory = MemoryFile(directory)
+    memory.append_line("Prefer mornings", P1)
+    memory.append_line("Short replies", P2)
+    path = directory / PREFERENCES_FILE
+    assert path.read_text(encoding="utf-8") == (
+        f"- Prefer mornings {marker(P1)}\n- Short replies {marker(P2)}\n"
+    )
+    assert marker(P1) == "<!-- k:0123456789ab -->"
+    assert memory.has_marker(P1) and memory.has_marker(P2)
+    assert not memory.has_marker("000000000000")
+    assert [p.name for p in directory.iterdir()] == [PREFERENCES_FILE]  # no temp file left
+    assert (directory.stat().st_mode & 0o777) == 0o700
+    assert (path.stat().st_mode & 0o777) == 0o600
+    assert memory.read().text == "- Prefer mornings\n- Short replies\n"
+
+
+def test_append_adds_missing_final_newline(tmp_path: Path) -> None:
+    (tmp_path / PREFERENCES_FILE).write_text("hand written", encoding="utf-8")
+    MemoryFile(tmp_path).append_line("Next", P1)
+    assert (tmp_path / PREFERENCES_FILE).read_text(encoding="utf-8").startswith("hand written\n- ")
+
+
+def test_append_over_4kb_raises_memory_full(tmp_path: Path) -> None:
+    memory = MemoryFile(tmp_path)
+    for index in range(100):
+        try:
+            memory.append_line("x" * 150, f"{index:012x}")
+        except MemoryFullError as error:
+            assert str(error) == "memory_full"
+            break
+    else:
+        pytest.fail("the file never filled")
+    path = tmp_path / PREFERENCES_FILE
+    assert path.stat().st_size <= MAX_BYTES
+    before = path.read_bytes()
+    with pytest.raises(MemoryFullError):
+        memory.append_line("x" * 150, "ffffffffffff")
+    assert path.read_bytes() == before
+
+
+def test_remove_marked_line_only(tmp_path: Path) -> None:
+    memory = MemoryFile(tmp_path)
+    memory.append_line("Keep me", P1)
+    memory.append_line("Drop me", P2)
+    assert memory.remove_marked(P2) is True
+    assert (tmp_path / PREFERENCES_FILE).read_text(encoding="utf-8") == (
+        f"- Keep me {marker(P1)}\n"
+    )
+    assert memory.remove_marked(P2) is False
+    assert MemoryFile(tmp_path / "nowhere").remove_marked(P2) is False
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "two\nlines",
+        "cr\rline",
+        "sep\u2028line",
+        "para\u2029line",
+        "nel\u0085line",
+        "open <!-- k:0123456789ab --> forged",
+        "close --> early",
+        "bidi \u202e override",
+        "zero\u200bwidth",
+        "bell\x07",
+        "   ",
+        "",
+        "x" * 201,
+    ],
+)
+def test_append_rejects_invalid_lines(tmp_path: Path, line: str) -> None:
+    with pytest.raises(ValueError, match="^memory_line_invalid$"):
+        MemoryFile(tmp_path).append_line(line, P1)
+    assert not (tmp_path / PREFERENCES_FILE).exists()
+
+
+def test_append_rejects_bad_prefix(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="^memory_prefix_invalid$"):
+        MemoryFile(tmp_path).append_line("ok", "not-hex")

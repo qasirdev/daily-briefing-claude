@@ -19,8 +19,9 @@ The briefing model may suggest up to 5 actions (create, update or complete a tas
 - `approve`: `remember` without a memory writer is refused `memory_not_configured`. Otherwise one conditional `UPDATE ... SET status='approved'` where the row is `proposed`, not past `expires_at`, and its run owns a `published` briefing. No row: `not_found`, `expired` (an `expired` row, or a past-expiry `proposed` row, which is first set `expired`), `not_proposed` or `briefing_not_published`. It then executes in the same request.
 - `reject`: conditional `proposed -> rejected`, else `not_found` when the proposal does not exist, else `not_proposed`.
 - `execute` (also Retry) locks the proposal row (`SELECT ... FOR UPDATE`) and re-checks inside the lock. `executed` is a no-op success; `expired` is refused `expired`; only `approved`, `unknown` and `failed` with `db_unavailable`, `commit_unknown` or `memory_io` run, else `not_retryable`. An existing `executed` apply row for the key marks the proposal `executed` and applies nothing (a lost response). Otherwise a row past `expires_at`, or whose run no longer owns a published briefing, is set `expired` and refused. The domain write, the `apply` row and `proposal.status='executed'` commit in one transaction: `create_task` inserts (inverse `delete_task`), `update_task` writes only the proposed fields (inverse `restore_task` with the old values), `complete_task` sets `done` or no-ops when already done (inverse `noop`). A missing task is `failed`/`task_not_found` (terminal). `before`/`after` hold `title, notes, due_date, priority, status` (dates as `YYYY-MM-DD`); `target_id` is the task id.
-- Failures: an `IntegrityError` on the key rolls everything back and re-reads, giving `executed`. A connection error raised by `commit` sets `unknown` with a conditional update that only moves the status read at the start (it never overwrites `executed`) and returns `unknown`/`commit_unknown`; the same errors before the commit give `failed`/`db_unavailable`. `remember` returns `failed`/`memory_io` until the memory writer (Task 12) exists.
+- Failures: an `IntegrityError` on the key rolls everything back and re-reads, giving `executed`. A connection error raised by `commit` sets `unknown` with a conditional update that only moves the status read at the start (it never overwrites `executed`) and returns `unknown`/`commit_unknown`; the same errors before the commit give `failed`/`db_unavailable`.
 - `undo` of an unknown proposal id is refused `not_found`; it then needs an `apply` row with status `executed` (`not_executed`) finished within `UNDO_WINDOW` = 24 h (`undo_expired`), and the task must equal the `after` snapshot (`changed_since`, nothing changes). It applies the inverse, inserts an `undo` row keyed `undo_key` and sets the apply row `undone` in one transaction. A created task that is already gone is a no-op success. The proposal stays `executed`. An `undo` `IntegrityError` is `executed` only if the keyed `undo` row exists, else a code-only `RuntimeError`. A repeat after the undo happened (apply row `undone`, keyed `undo` row `executed`) is `executed`, a no-op; `not_executed` is for an apply row that never executed.
+- A connection error while the fresh-session re-read runs after a duplicate-key error gives `unknown`/`commit_unknown`.
 - Every commit that errors maps to `unknown`/`commit_unknown` (the conditional mark never touches `executed`); an unexpected `IntegrityError` re-raises as a code-only `RuntimeError`, and the engine hides SQL parameters (`hide_parameters=True`). The executor imports `db.models`, `db.session` and `approvals` only. Results carry codes, never proposal text (standing rule 2).
 
 - Web (`approvals/routes.py`, `approvals/templates/cards.html`): `POST /proposals/{id}/approve|reject|retry|undo`, login and same-origin required, id in the path only. `executed` and `rejected` results redirect 303 to `/#proposal-<id>`; `refused` is 409 `conflict.html` with `REFUSAL_MESSAGES[code]` (`not_found` and malformed ids are 404). Cards show for today's `published` briefing only; the card message comes from `STATUS_MESSAGES[error_code]` (`approvals/cards.py` builds the cards). A `failed` or `unknown` result redirects 303 to `/?notice=<code>&proposal=<id>#proposal-<id>`; the page shows that fixed message on that card only, only while the card's state still matches (it can still Undo or Retry, or is `failed`/`unknown`), and ignores an unknown code, a malformed or non-matching id, never echoing query text. Reason and args appear only in the card, autoescaped. A driver error from approve or reject is the app-wide 503.
@@ -74,7 +75,7 @@ The briefing model may suggest up to 5 actions (create, update or complete a tas
 46. `test_undo_refused_when_changed_since` (db): an edited task refuses undo with `changed_since`; the apply row stays `executed`.
 47. `test_undo_create_of_gone_task_is_noop` (db): undoing a create whose task is gone succeeds.
 48. `test_undo_after_24h_refused` (db): undo after 24 h is `undo_expired`; exactly 24 h is allowed.
-49. `test_repeated_undo_applies_once` (db): a second undo after the undo happened is a no-op `executed` (covers a lost undo response); one `undo` row; an id with no apply row is `not_executed`.
+49. `test_repeated_undo_applies_once` (db): a second undo after the undo happened is a no-op `executed` (covers a lost undo response); one `undo` row; an apply row that never executed is `not_executed` (a random id is `not_found`, check 70).
 50. `test_undo_lost_response_then_repeat_is_executed` (db): a lost undo response gives `unknown`; the repeat gives `executed` with one `undo` row.
 51. `test_connection_error_before_commit_is_failed_then_retry_executes` (db): a connection error before the commit is `failed`/`db_unavailable`; the retry executes.
 52. `test_retry_of_unknown_after_expiry_is_refused` (db): retrying an `unknown` proposal after `expires_at` with no executed row is refused `expired`; no task.
@@ -100,8 +101,22 @@ The briefing model may suggest up to 5 actions (create, update or complete a tas
 72. `test_forged_notice_shows_nothing` (db): an unknown code, markup, a malformed or other id, or no id shows no message.
 73. `test_stale_undo_notice_on_undone_card_shows_nothing` (db): an Undo notice URL on a card that is now `undone` shows no message.
 
+74. `test_remember_appends_line_once` (db): approving a `remember` appends one marked line; a repeat is a no-op; the execution row holds the marker id only.
+75. `test_remember_recovery_checks_marker` (db): a crash at `after_memory_write` leaves the row `pending` with the marker in the file; `execute` gives `executed`, the line once and one `append_line` call in total.
+76. `test_remember_final_commit_lost_recovers` (db): a lost final commit gives `unknown`; the retry gives `executed`, the line once.
+77. `test_concurrent_remember_retries_append_once` (db): two executes on a `pending` row with no marker both give `executed`; the line is present once.
+78. `test_concurrent_remember_first_execute_appends_once` (db): two executes on an approved `remember` with no row give `executed` (or `not_retryable` for the loser); one apply row, the line once.
+79. `test_two_different_remembers_concurrently_both_land` (db): two proposals executed together both land in the file.
+80. `test_remember_memory_full_is_terminal` (db): a full file gives `failed`/`memory_full`, the apply row `failed`, a retry `not_retryable`, the file untouched.
+81. `test_remember_invalid_line_is_terminal` (db): a newline, U+2028, a forged marker and a bidi override each give `failed`/`memory_line_invalid` and nothing is written.
+82. `test_remember_io_error_is_transient_then_retry_executes` (db): an unwritable directory gives `failed`/`memory_io` with the row `pending`; the retry executes.
+83. `test_undo_remember_removes_line` (db): undo removes only the marked line, marks the apply row `undone` and inserts the keyed `undo` row.
+84. `test_undo_remember_already_removed_is_noop` (db): undo of a line that is already gone is `executed`.
+85. `test_recover_duplicate_connection_error_is_unknown`: a connection error in the re-read after a duplicate-key error gives `unknown`/`commit_unknown`.
+86. `test_commit_unknown_notice_hidden_on_executed_card_with_only_undo`, `test_commit_unknown_notice_shown_while_card_offers_retry`, `test_db_unavailable_notice_still_shown_on_undo_card` (`approvals/tests/test_cards.py`) and `test_commit_unknown_notice_hidden_on_executed_undo_card` (db).
+
 ## Out of scope
-- The `memory` writer.
+- Calendar writes and sends.
 
 ## Assumptions
 - `BRIEFING_TZ` is a valid IANA name.

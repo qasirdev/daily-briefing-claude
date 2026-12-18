@@ -1,17 +1,29 @@
-"""Read the user's preferences file (spec 015). Read only; this module never writes."""
+"""The user's preferences file (spec 015): reads for the briefing, appends and removes for
+approved `remember` proposals. Nothing here logs, or raises text from, a line (rule 2)."""
 
+import contextlib
+import os
 import re
+import tempfile
+import threading
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
 MAX_BYTES = 4096
+LINE_MAX = 200  # the schema limit for a `remember` line
 PREFERENCES_FILE = "preferences.md"
+MARKER_PREFIX_LEN = 12
 # Apply only to the 23-character tail of a line (see `strip_marker`): the leading `\s*` is
 # quadratic on a long run of blanks. `<!-- k:` + 12 hex digits + ` -->` is 23 characters.
 MARKER_RE = re.compile(r"\s*<!-- k:[0-9a-f]{12} -->$")
 _MARKER_LEN = len("<!-- k:") + 12 + len(" -->")
+
+_FORBIDDEN_IN_LINE = ("\n", "\r", "\u2028", "\u2029", "\u0085", "<!--", "-->")
+_PREFIX_RE = re.compile(r"[0-9a-f]{12}")
+_LOCKS: dict[str, threading.Lock] = {}
+_LOCKS_GUARD = threading.Lock()
 
 MemoryStatus = Literal["ok", "absent", "unavailable"]
 
@@ -21,6 +33,31 @@ class MemoryRead:
     text: str
     status: MemoryStatus
     truncated: bool = False
+
+
+class MemoryFullError(Exception):
+    """The write would take the file past MAX_BYTES. The message is a fixed code."""
+
+
+def marker(prefix: str) -> str:
+    return f"<!-- k:{prefix} -->"
+
+
+def _check_prefix(prefix: str) -> None:
+    if _PREFIX_RE.fullmatch(prefix) is None:
+        raise ValueError("memory_prefix_invalid")
+
+
+def _check_line(line: str) -> None:
+    """Re-validate a line at the write path (the proposal schema already did)."""
+    invalid = (
+        not line.strip()
+        or len(line) > LINE_MAX
+        or any(bad in line for bad in _FORBIDDEN_IN_LINE)
+        or any(unicodedata.category(c) in {"Cc", "Cf"} for c in line)
+    )
+    if invalid:
+        raise ValueError("memory_line_invalid")
 
 
 def _keep(char: str) -> bool:
@@ -52,7 +89,68 @@ def _cut_at_line(data: bytes) -> bytes:
 
 class MemoryFile:
     def __init__(self, directory: Path) -> None:
+        self.directory = directory
         self.path = directory / PREFERENCES_FILE
+        with _LOCKS_GUARD:
+            self._lock = _LOCKS.setdefault(str(directory.absolute()), threading.Lock())
+
+    def _read_bytes(self) -> bytes:
+        try:
+            return self.path.read_bytes()
+        except FileNotFoundError:
+            return b""
+
+    @staticmethod
+    def _has(data: bytes, prefix: str) -> bool:
+        tag = marker(prefix).encode()
+        return any(row.rstrip().endswith(tag) for row in data.split(b"\n"))
+
+    def has_marker(self, prefix: str) -> bool:
+        _check_prefix(prefix)
+        return self._has(self._read_bytes(), prefix)
+
+    def _replace(self, data: bytes) -> None:
+        """Temp file in the same directory, fsync, then an atomic replace (mode 0o600)."""
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd, temp = tempfile.mkstemp(dir=self.directory, prefix=".preferences-")
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chmod(temp, 0o600)
+            os.replace(temp, self.path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(temp)
+            raise
+
+    def append_line(self, line: str, prefix: str) -> None:
+        """Add `- <line> <marker>` atomically. ValueError (code only) for a bad line or prefix;
+        MemoryFullError when the file would pass MAX_BYTES; OSError for I/O."""
+        _check_prefix(prefix)
+        _check_line(line)
+        entry = f"- {line} {marker(prefix)}\n".encode()
+        with self._lock:
+            data = self._read_bytes()
+            if data and not data.endswith(b"\n"):
+                data += b"\n"
+            if len(data) + len(entry) > MAX_BYTES:
+                raise MemoryFullError("memory_full")
+            self._replace(data + entry)
+
+    def remove_marked(self, prefix: str) -> bool:
+        """Drop the line(s) carrying the marker; False when none did."""
+        _check_prefix(prefix)
+        with self._lock:
+            data = self._read_bytes()
+            rows = data.splitlines(keepends=True)
+            tag = marker(prefix).encode()
+            kept = [row for row in rows if not row.rstrip().endswith(tag)]
+            if len(kept) == len(rows):
+                return False
+            self._replace(b"".join(kept))
+            return True
 
     def read(self) -> MemoryRead:
         try:

@@ -22,14 +22,13 @@ ROOT = Path(__file__).resolve().parents[3]
 FORBIDDEN = ("openai", "backend.app.features.llm.client", "backend.app.features.calendar.google")
 SCRIPT = f"""
 import importlib, sys
-mods = ["backend.app.features.web.app", "backend.app.features.approvals.routes"]
+mods = [
+    "backend.app.features.web.app",
+    "backend.app.features.approvals.routes",
+    "backend.app.features.memory.routes",
+]
 for name in mods:
     importlib.import_module(name)
-try:
-    importlib.import_module("backend.app.features.memory.routes")
-except ModuleNotFoundError as exc:
-    if exc.name not in ("backend.app.features.memory", "backend.app.features.memory.routes"):
-        raise
 from backend.app.features.web.app import create_app
 from backend.app.features.web.testing import make_settings
 create_app(make_settings(), None)  # imports the lazily loaded routers too
