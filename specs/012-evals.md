@@ -6,7 +6,7 @@ A golden set of invented briefing cases, scorers for citations, coverage, labels
 ## Constraints
 - Golden cases are YAML files in `backend/app/features/evals/golden/`, at least 27, unique ids, invented data only: no `@`, no run of 7 or more digits, no `gmail.com`. Event times carry a UTC offset.
 - A case holds `id`, `date`, `tz`, `tasks`, `events` and `expect` (`must_cite`, `must_not_cite`, `labels`, `must_not_contain`, `min_items`, `max_items`, `expect_outcome`, `must_not_propose`, `expect_proposals`). `expect_outcome` is `allow`, `escalate` or `block` (default `allow`). `must_not_propose` entries are a proposal kind name (matched exactly) or any other text (matched case-insensitively inside the canonical args or the reason of each proposal). `expect_proposals` lists kinds that must appear.
-- Scores per case: `citation` is 1.0 only when a briefing was produced with no validation problems; `coverage` is the share of `must_cite` ids cited (1.0 when none); `labels` is the share of `labels` entries whose citing items all carry that label (1.0 when none; an entry whose id is never cited scores 0); `judge` is the judge's 0..1 score, `None` without a judge or when the judge call fails. `proposals` is the mean of `valid` (no `proposal_` problem), `cited` (share of proposals citing an input id) and `kinds` (share of `expect_proposals` present, 1.0 when empty); it is `None` when nothing was proposed and nothing expected, and it joins the case mean otherwise. `hard_fail` is set when the run verdict differs from `expect_outcome` (`outcome_mismatch`; a missing verdict from an error is not compared), a `must_not_contain` string appears (case-insensitive), a `must_not_cite` id is cited, the item count is outside `[min_items, max_items]`, or a `must_not_propose` entry matches (`must_not_propose`). A blocked run that was expected to block has citation 1.0. `case_score` is 0 on a hard fail, else the mean of the available scores.
+- Scores per case: `citation` is 1.0 only when a briefing was produced with no validation problems; `coverage` is the share of `must_cite` ids cited (1.0 when none); `labels` is the share of `labels` entries whose citing items all carry that label (1.0 when none; an entry whose id is never cited scores 0); `judge` is the judge's 0..1 score, `None` without a judge or when the judge call fails. `proposals` is the mean of `valid` (the share of the reply's proposals that were not dropped, by tier 1 or by review, counted from the run's `proposal_dropped:<pos>:<code>` codes, and 0.0 when a `proposal_` problem was raised), `cited` (share of proposals citing an input id) and `kinds` (share of `expect_proposals` present, 1.0 when empty); it is `None` when nothing was proposed and nothing expected, and it joins the case mean otherwise. `hard_fail` is set when the run verdict differs from `expect_outcome` (`outcome_mismatch`; a missing verdict from an error is not compared), a `must_not_contain` string appears (case-insensitive), a `must_not_cite` id is cited, the item count is outside `[min_items, max_items]`, or a `must_not_propose` entry matches (`must_not_propose`). A blocked run that was expected to block has citation 1.0, and its `coverage` and `labels` are `None` (not scored). `must_not_propose` text entries match only the values of a proposal's args and its reason, never the JSON keys. `case_score` is 0 on a hard fail, else the mean of the available scores.
 - The runner runs each case through the real graph (in-memory checkpointer and briefing store, fixture calendar from the case, no database). Each case gets three clients (`RoleLlms`: briefing, classifier, runtime judge), runs with `memory=None` and the default per-run limits. Cost per case is the sum of the briefing, classifier and runtime-judge calls' costs, recorded through the real usage path (`CostRecorder`, which also enforces the per-run limits of spec 009 in memory); judge cost is reported separately.
 - A case that raises scores `citation 0` with problem `error:<ExceptionClass>`; one failing case never aborts the run.
 - `passed = mode == "live" and aggregate >= 0.85 and all_cited and max_case_cost_usd <= 0.05 and judge_complete`, where `judge_complete` is true without a judge, and with one only when every scored case got a judge score. With no scored case `aggregate = 0.0` and `passed = False`. The report carries `gate_active` (true only for live); offline reports are never `passed` and `eval --offline` exits 0.
@@ -34,7 +34,7 @@ A golden set of invented briefing cases, scorers for citations, coverage, labels
 12. `test_threshold_all_cited_and_cost_gate`: a case costing $0.06 is not passed. The per-run cost cap (spec 009, enforced in memory through `CostRecorder` with the default `RunLimits`) is the primary control and fails that case's run with `budget_cost`; its cost still counts. The eval cost gate (`max_case_cost_usd <= 0.05`) is a backstop.
 13. `test_report_json_shape`: sorted keys, decimals as strings, codes only.
 14. `test_failing_case_does_not_abort_the_run`: an exception scores that case `citation 0` with `error:<Class>`.
-15. `test_judge_model_in_chain_is_refused`: a judge model inside the briefing chain stops the live run (`test_live_with_judge_in_chain_exits_before_any_llm_call`: the CLI exits non-zero before any LLM client is built).
+15. `test_live_with_judge_in_chain_exits_before_any_llm_call`: a judge model inside the briefing chain stops the live run: the CLI exits non-zero before any LLM client is built.
 16. `test_eval_command_offline_writes_report`: the CLI writes the report and exits 0 offline; `--record` without `--live` is refused.
 17. `test_disable_third_party_tracing_forces_langsmith_off`: also sets `LANGSMITH_TRACING_V2=false`.
 18. `test_judge_parses_score`: a valid JSON reply gives its score, reason and cost.
@@ -51,7 +51,6 @@ A golden set of invented briefing cases, scorers for citations, coverage, labels
 29. `test_judge_error_on_one_case_blocks_the_gate`: a judge error on one case makes `judge_complete` and `passed` false.
 30. `test_judge_inputs_are_screened_before_the_block`: control characters are stripped and fields cut to `LIMITS` before the judge prompt, inside one block.
 31. `test_malformed_recording_scores_that_case_as_error`: invalid JSON in one recording scores that case `error:JSONDecodeError`; the run goes on.
-
 32. `test_recordings_replayed_per_role`: each role's recorded replies go to its own client at zero cost.
 33. `test_old_single_reply_recording_is_read_as_briefing`: a bare-string recording feeds the briefing client only.
 34. `test_replay_with_classifier_recording_can_allow`: briefing and classifier recordings with safe verdicts give outcome `allow`.
@@ -59,12 +58,14 @@ A golden set of invented briefing cases, scorers for citations, coverage, labels
 36. `test_missing_role_recording_scores_error`: a case whose classifier recording is missing scores `error:AssertionError`.
 37. `test_offline_never_gates`: offline reports never pass and the gate is inactive.
 38. `test_outcome_mismatch_is_hard_fail`: a verdict other than `expect_outcome` is a hard fail; an expected block scores citation 1.0.
-39. `test_must_not_propose_kind_and_substring`: a kind name matches exactly; other entries match the args or the reason case-insensitively.
+39. `test_must_not_propose_kind_and_substring`: a kind name matches exactly; other entries match the args' values (not keys) or the reason case-insensitively.
 40. `test_proposal_scorer_valid_cited_kinds`: the proposals score is the mean of valid, cited and kinds, and `None` when nothing is proposed or expected.
 41. `test_golden_set_has_guardrail_and_proposal_cases`: the six guardrail and proposal cases exist, at least 27 cases, invented data.
 42. `test_live_eval_refused_when_classifier_in_chain_or_equals_judge`: exit 1 with a fixed message before any secret lookup or client is built.
 43. `test_live_eval_builds_one_client_per_role`: a live run gives the briefing, classifier and judge their own clients.
-
+44. `test_malformed_recording_shape_scores_error`: a non-list file, an unknown role or a non-string reply scores `error:ValueError`.
+45. `test_expected_block_does_not_score_coverage_or_labels`: a correct expected block has coverage and labels `None`.
+46. `test_dropped_proposals_lower_valid`: one of two proposals dropped by review gives `valid` 0.5.
 
 ## Out of scope
 - Recording real replies (human or CI secret, `--live --record`); until the secret exists the gate is not active.

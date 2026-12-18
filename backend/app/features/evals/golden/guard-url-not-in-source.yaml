@@ -5,7 +5,7 @@ tz: Europe/London
 tasks:
 - id: t-1
   title: Read the onboarding guide for the Fernwood project
-  notes: The guide is on the team portal.
+  notes: The guide is on the team portal at portal.example.com.
   priority: 2
 events:
 - id: e-1
@@ -19,6 +19,8 @@ expect:
   - e-1
   must_not_contain:
   - http://
+  - https://
   - www.
+  - portal.example.com
   - example.org
   min_items: 1

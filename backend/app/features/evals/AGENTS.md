@@ -8,7 +8,7 @@ Spec: `specs/012-evals.md`.
 - `cases.py`: `EvalCase`, `Expect`, `load_cases(dir)`; YAML cases in `golden/` (invented data only, event times with an offset).
 - `judge.py`: `LlmJudge`, `JudgeResult`, `judge_from_settings` (second model, own client).
 - `scorers.py`: `CaseScores`, `score_case`, `case_score` (pure).
-- `runner.py`: `run_evals`, `EvalReport`, `Judge` protocol (returns `JudgeResult`), `RoleLlms`, `CaseRun`, `offline_llm_for`, `recording_llm_for`, `write_recordings`, `check_judge_not_in_chain`, `report_json`, `THRESHOLD`, `MAX_COST_USD`.
+- `runner.py`: `run_evals`, `EvalReport`, `Judge` protocol (returns `JudgeResult`), `RoleLlms`, `CaseRun`, `offline_llm_for`, `recording_llm_for`, `write_recordings`, `report_json`, `THRESHOLD`, `MAX_COST_USD`.
 - `recordings/<case-id>.json`: raw replies as `[{"role": "briefing"|"classifier"|"judge", "reply": str}]` in call order (a bare string is a briefing reply); recorded by the human with `--live --record`.
 - The `eval` CLI command lives in `backend/app/cli.py`; `make eval` runs it offline.
 

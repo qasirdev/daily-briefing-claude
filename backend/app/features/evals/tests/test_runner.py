@@ -7,16 +7,13 @@ from pathlib import Path
 import pytest
 
 from backend.app.features.briefing.schema import Briefing
-from backend.app.features.config.settings import Settings
 from backend.app.features.evals.cases import EvalCase
 from backend.app.features.evals.judge import JudgeResult
 from backend.app.features.evals.runner import (
     MAX_COST_USD,
     THRESHOLD,
-    JudgeModelInChainError,
     Recorded,
     RoleLlms,
-    check_judge_not_in_chain,
     offline_llm_for,
     recording_llm_for,
     report_json,
@@ -281,30 +278,6 @@ async def test_record_writes_raw_replies(tmp_path: Path) -> None:
     ]
 
 
-def test_judge_model_in_chain_is_refused() -> None:
-    settings = Settings(
-        llm_openrouter_models=["openai/gpt-4o-mini", "anthropic/claude-haiku-5.5"],
-        llm_judge_model="anthropic/claude-haiku-5.5",
-    )
-    with pytest.raises(JudgeModelInChainError):
-        check_judge_not_in_chain(settings)
-    check_judge_not_in_chain(
-        Settings(llm_openrouter_models=["openai/gpt-4o-mini"], llm_judge_model="other/judge")
-    )
-
-
-def test_judge_model_in_chain_ignores_free_suffix() -> None:
-    free_chain = Settings(
-        llm_openrouter_models=["openai/gpt-oss-120b:free"], llm_judge_model="openai/gpt-oss-120b"
-    )
-    free_judge = Settings(
-        llm_openrouter_models=["openai/gpt-oss-120b"], llm_judge_model="openai/gpt-oss-120b:free"
-    )
-    for settings in (free_chain, free_judge):
-        with pytest.raises(JudgeModelInChainError):
-            check_judge_not_in_chain(settings)
-
-
 async def test_malformed_recording_scores_that_case_as_error(tmp_path: Path) -> None:
     (tmp_path / "bad.json").write_text("{not json", encoding="utf-8")
     _record(tmp_path, "good", [_reply("e1")])
@@ -411,3 +384,22 @@ async def test_offline_never_gates(tmp_path: Path) -> None:
     assert [c["status"] for c in report.cases] == ["scored", "scored", "skipped"]
     assert not report.gate_active
     assert not report.passed
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        {"role": "briefing", "reply": "x"},  # an object, not a list
+        [{"role": "Briefing", "reply": "x"}],  # unknown role
+        [{"role": "judge"}],  # no reply
+        [{"role": "judge", "reply": 3}],  # reply not a string
+        [3],
+    ],
+)
+async def test_malformed_recording_shape_scores_error(tmp_path: Path, content: object) -> None:
+    (tmp_path / "a.json").write_text(json.dumps(content), encoding="utf-8")
+    report = await run_evals(
+        [_case("a")], llm_for=offline_llm_for(tmp_path), judge=None, mode="offline"
+    )
+    assert report.cases[0]["problems"] == ["error:ValueError"]
+    assert report.cases[0]["citation"] == 0.0
