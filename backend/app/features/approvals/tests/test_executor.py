@@ -860,6 +860,28 @@ async def test_remember_pending_without_marker_after_expiry_is_expired(
     assert (apply.status, apply.error_code) == ("failed", "expired")
 
 
+@pytest.mark.db
+async def test_undo_locks_proposal_before_apply_row(
+    db_sessionmaker: Sessions, tmp_path: Path
+) -> None:
+    memory = MemoryFile(tmp_path)
+    clock = Clock()
+    pid = await _remembered(db_sessionmaker, memory, clock)
+    async with db_sessionmaker() as holder:
+        await holder.scalar(
+            select(ActionProposal.id).where(ActionProposal.id == pid).with_for_update()
+        )
+        undoing = asyncio.create_task(
+            Executor(db_sessionmaker, memory=memory, clock=clock).undo(pid)
+        )
+        await asyncio.sleep(0.5)
+        assert not undoing.done()  # waiting on the proposal row
+        assert len(_file_lines(tmp_path)) == 1  # nothing touched yet
+        await holder.rollback()
+    assert await asyncio.wait_for(undoing, 10) == EXECUTED
+    assert _file_lines(tmp_path) == []
+
+
 # No database: the fresh-session re-read after a duplicate-key error loses its connection.
 class _RaceSession:
     """First session: an `approved` create_task whose commit hits a duplicate key."""

@@ -24,6 +24,11 @@ from backend.app.features.db.models import Briefing as BriefingRow
 from backend.app.features.db.session import DB_CONNECTION_ERRORS
 from backend.app.features.memory.store import MARKER_PREFIX_LEN, MemoryFullError
 
+# Lock order, everywhere (execute, _precheck, remember phase 2 and undo): the proposal row
+# `FOR UPDATE` first, then the apply row `FOR UPDATE`. The `undo` row insert takes
+# `FOR KEY SHARE` on the proposal row through its foreign key, so an undo that held the apply
+# row first could deadlock against a phase 2 that holds the proposal row.
+
 REFUSAL_CODES = frozenset(
     {
         "not_found",
@@ -539,6 +544,13 @@ class Executor:
         apply_key: str | None = None
         try:
             async with self._maker() as session:
+                locked = await session.scalar(
+                    select(ActionProposal.id)
+                    .where(ActionProposal.id == proposal_id)
+                    .with_for_update()
+                )
+                if locked is None:
+                    return _refused("not_found")
                 applied = await session.scalar(
                     select(ActionExecution)
                     .where(

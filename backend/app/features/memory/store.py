@@ -7,6 +7,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 import unicodedata
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -17,6 +18,8 @@ MAX_BYTES = 4096
 LINE_MAX = 200  # the schema limit for a `remember` line
 PREFERENCES_FILE = "preferences.md"
 LOCK_FILE = ".preferences.lock"
+LOCK_TIMEOUT_S = 2.0
+LOCK_POLL_S = 0.05
 MARKER_PREFIX_LEN = 12
 # Apply only to the 23-character tail of a line (see `strip_marker`): the leading `\s*` is
 # quadratic on a long run of blanks. `<!-- k:` + 12 hex digits + ` -->` is 23 characters.
@@ -120,14 +123,26 @@ class MemoryFile:
     def _exclusive(self) -> Iterator[None]:
         """Serialise read-modify-replace: a thread lock, and a `flock` on a lock file so a
         second process (another worker, the CLI) can never lose an update."""
-        with self._lock:
+        if not self._lock.acquire(timeout=LOCK_TIMEOUT_S):
+            raise OSError("memory_lock_timeout")
+        try:
             self._prepare_directory()
             fd = os.open(self.directory / LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX)
+                deadline = time.monotonic() + LOCK_TIMEOUT_S
+                while True:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            raise OSError("memory_lock_timeout") from None
+                        time.sleep(LOCK_POLL_S)
                 yield
             finally:
                 os.close(fd)  # closing releases the flock
+        finally:
+            self._lock.release()
 
     def _replace(self, data: bytes) -> None:
         """Temp file in the same directory, fsync, then an atomic replace (mode 0o600)."""

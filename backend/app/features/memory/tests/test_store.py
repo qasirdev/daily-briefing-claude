@@ -1,5 +1,7 @@
 """Acceptance checks for the memory reader in specs/015-memory.md (tmp_path only)."""
 
+import fcntl
+import os
 import threading
 import time
 from pathlib import Path
@@ -244,3 +246,31 @@ def test_concurrent_appends_from_threads_all_land(tmp_path: Path) -> None:
     lines = (tmp_path / PREFERENCES_FILE).read_text(encoding="utf-8").splitlines()
     assert len(lines) == 4 * per_thread
     assert len({line.split(" <!--")[0] for line in lines}) == 4 * per_thread
+
+
+def test_lock_timeout_is_an_oserror_within_bounds(tmp_path: Path) -> None:
+    memory = MemoryFile(tmp_path)
+    memory.append_line("first", P1)
+    held = threading.Event()
+    release = threading.Event()
+
+    def hold() -> None:
+        fd = os.open(tmp_path / ".preferences.lock", os.O_RDWR)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        held.set()
+        release.wait(10)
+        os.close(fd)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert held.wait(5)
+    started = time.monotonic()
+    try:
+        with pytest.raises(OSError, match="memory_lock_timeout"):
+            memory.append_line("second", P2)
+        assert time.monotonic() - started < 3.5
+        assert memory.read().text == "- first\n"
+    finally:
+        release.set()
+        holder.join()
+    memory.append_line("third", P2)  # the lock was released after the failure
