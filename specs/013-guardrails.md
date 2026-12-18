@@ -130,4 +130,4 @@ A pure review layer for a draft briefing. Tier 1 rules catch cheap, explainable 
 - Accepted costs of the wider phone separators (they fail closed, into a repair round): reference numbers such as `Ref 123456:789`, `PO 4500/1234 due`, `task_12345_678` or page ranges `pp. 1200–1350` can read as phones when a source does not hold them.
 - An item may add a date or time token at the edge of a long number that appears in a cited source and still match (accept-only matching). This cannot introduce a new contact number, because the digits of the number itself must already appear in the source.
 - Email extraction is bounded to RFC lengths: the local part is at most 64 characters and each domain label at most 63. Longer, invalid addresses are not extracted.
-- When date and time tokens overlap at a separator, trimming removes the leading tokens first. Both points are documentation only.
+- When date and time tokens overlap at a separator, trimming removes the leading tokens first.

@@ -21,27 +21,31 @@ from backend.app.features.web.testing import (
     make_settings,
 )
 
-CALL_DELAY_S = 0.1
+STEP_TIMEOUT_S = 2.0
 GET_BOUND_S = 0.5
 GETS = 5
 
 
-class SlowInvalidLlm:
-    """Every call takes `CALL_DELAY_S` and returns text that is not a briefing."""
+class GatedInvalidLlm:
+    """The first call waits on `release` (a call in flight); every call returns a non-briefing."""
 
     def __init__(self) -> None:
         self.calls = 0
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
 
     async def complete(
         self, *, system: str, user: str, json_schema: dict[str, Any] | None = None
     ) -> LlmReply:
         self.calls += 1
-        await asyncio.sleep(CALL_DELAY_S)
+        if self.calls == 1:
+            self.started.set()
+            await self.release.wait()
         return LlmReply("not json", "fake/model", LlmUsage(0, 0, Decimal("0.001")))
 
 
 async def test_runaway_run_stops_at_limits_while_web_serves() -> None:
-    llm = SlowInvalidLlm()
+    llm = GatedInvalidLlm()
     runs = FakeRuns()
     deps = make_deps(llm, runs=runs, limits=RunLimits(max_llm_calls=2, timeout_s=5.0))
     app = create_app(make_settings(), None)
@@ -50,21 +54,25 @@ async def test_runaway_run_stops_at_limits_while_web_serves() -> None:
     run = asyncio.create_task(run_briefing(deps, InMemorySaver(), run_date=RUN_DATE, tz=TZ))
     durations: list[float] = []
     statuses: list[int] = []
-    run_live: list[bool] = []
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
-        login = await client.post("/login", data={"token": TOKEN}, headers=SAME_ORIGIN)
-        assert login.status_code == 303
+
+    async def serve_pages(client: httpx.AsyncClient) -> None:
         for _ in range(GETS):
             started = time.monotonic()
             response = await client.get("/")
             durations.append(time.monotonic() - started)
             statuses.append(response.status_code)
-            run_live.append(not run.done())
-            await asyncio.sleep(0.02)
-    result = await run
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        login = await client.post("/login", data={"token": TOKEN}, headers=SAME_ORIGIN)
+        assert login.status_code == 303
+        await asyncio.wait_for(llm.started.wait(), STEP_TIMEOUT_S)
+        await asyncio.wait_for(serve_pages(client), STEP_TIMEOUT_S)
+        # Every page was served while the run sat inside its first model call.
+        assert llm.calls == 1 and not run.done()
+        llm.release.set()
+    result = await asyncio.wait_for(run, STEP_TIMEOUT_S)
     assert statuses == [200] * GETS
-    assert run_live[0], "the run ended before the first page was served"
     assert all(d < GET_BOUND_S for d in durations), durations
     assert (result.status, result.error_code) == ("failed", "budget_calls")
     assert llm.calls == 2

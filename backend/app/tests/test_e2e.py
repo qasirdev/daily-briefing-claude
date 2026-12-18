@@ -162,6 +162,7 @@ async def test_e2e_proposal_approved_executed_and_undone(
     run_page = (await client.get(f"/runs/{result.run_id}")).text
     assert str(proposal_id) in run_page
     assert "apply undone" in run_page and "undo executed" in run_page
+    assert re.search(rf"{proposal_id}</td><td>create_task</td><td>executed</td>", run_page)
     async with db_sessionmaker() as session:
         decided_at = await session.scalar(
             select(ActionProposal.decided_at).where(ActionProposal.id == proposal_id)
