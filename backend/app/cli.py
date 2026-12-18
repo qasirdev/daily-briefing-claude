@@ -44,8 +44,8 @@ from backend.app.features.evals.judge import judge_from_settings
 from backend.app.features.evals.runner import (
     OFFLINE_MODEL,
     Judge,
-    JudgeModelInChainError,
-    check_judge_not_in_chain,
+    Recorded,
+    RoleLlms,
     offline_llm_for,
     recording_llm_for,
     report_json,
@@ -168,6 +168,15 @@ async def open_runs(settings: Settings) -> AsyncIterator[RunLookup]:
         await engine.dispose()
 
 
+def _review_clients(settings: Settings) -> tuple[LlmClient, LlmClient]:
+    """The classifier and the judge: each its own model, never a local fallback."""
+    classifier = client_from_settings(
+        settings, models=[settings.llm_classifier_model], local_fallback=False
+    )
+    judge = client_from_settings(settings, models=[settings.llm_judge_model], local_fallback=False)
+    return classifier, judge
+
+
 @asynccontextmanager
 async def build_deps(settings: Settings) -> AsyncIterator[CliContext]:
     """Real dependencies; tests replace this. Closes the calendar source and the engine."""
@@ -183,16 +192,13 @@ async def build_deps(settings: Settings) -> AsyncIterator[CliContext]:
         async with AsyncExitStack() as stack:
             calendar = await _open_calendar(settings, stack)
             saver = await stack.enter_async_context(postgres_checkpointer(settings))
+            classifier, judge = _review_clients(settings)
             deps = GraphDeps(
                 load_tasks=load_tasks,
                 calendar=calendar,
                 llm=client_from_settings(settings),
-                classifier=client_from_settings(
-                    settings, models=[settings.llm_classifier_model], local_fallback=False
-                ),
-                judge=client_from_settings(
-                    settings, models=[settings.llm_judge_model], local_fallback=False
-                ),
+                classifier=classifier,
+                judge=judge,
                 store=SqlBriefingStore(maker, tz=settings.briefing_tz),
                 runs=runs,
                 limits=RunLimits.from_settings(settings),
@@ -290,20 +296,20 @@ async def _eval(settings: Settings | None, live: bool, record: bool, report_path
     """Score the golden set. Offline replays recordings; live (human-only) calls the model."""
     cases = load_cases(EVALS_DIR / "golden")
     recordings = EVALS_DIR / "recordings"
-    recorded: dict[str, list[str]] = {}
-    llm_for: Callable[[EvalCase], LlmClient | None]
+    recorded: Recorded = {}
+    llm_for: Callable[[EvalCase], RoleLlms | None]
     judge: Judge | None = None
     if live:
         if settings is None:
             raise ValueError("live evals need settings")
-        check_judge_not_in_chain(settings)
         if settings.openrouter_api_key is None:
             raise EvalRefusedError("OPENROUTER_API_KEY is not set")
         judge = judge_from_settings(settings)
-        client = client_from_settings(settings)
+        classifier, runtime_judge = _review_clients(settings)
+        llms = RoleLlms(client_from_settings(settings), classifier, runtime_judge)
 
-        def llm_for(_case: EvalCase) -> LlmClient:
-            return client
+        def llm_for(_case: EvalCase) -> RoleLlms:
+            return llms
 
         models, judge_model = settings.models_chain(), settings.llm_judge_model
     else:
@@ -361,15 +367,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "eval":
         if args.record and not args.live:
             parser.error("--record needs --live")
-        live_settings = load_settings(resolve=LIVE_EVAL_SECRETS) if args.live else None
+        live_settings = None
+        if args.live:
+            # Refuse a bad model set before any secret is resolved or client is built.
+            refusal = _refusal(load_settings(resolve=()))
+            if refusal is not None:
+                print(f"eval refused: {refusal}", file=sys.stderr)
+                return 1
+            live_settings = load_settings(resolve=LIVE_EVAL_SECRETS)
         try:
             return asyncio.run(_eval(live_settings, args.live, args.record, args.report))
-        except JudgeModelInChainError:
-            print(
-                "eval refused: LLM_JUDGE_MODEL must not be in the briefing model chain",
-                file=sys.stderr,
-            )
-            return 1
         except EvalRefusedError as exc:
             print(f"eval refused: {exc}", file=sys.stderr)
             return 1

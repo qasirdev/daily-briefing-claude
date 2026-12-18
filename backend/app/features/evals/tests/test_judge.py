@@ -110,6 +110,8 @@ def test_evals_workflow_is_pinned_and_gated() -> None:
         "backend/app/features/evals/**",
         "backend/app/features/config/**",
         "backend/app/features/calendar/**",
+        "backend/app/features/guardrails/**",
+        "backend/app/features/memory/**",
         "backend/app/cli.py",
         ".github/workflows/evals.yml",
     ]

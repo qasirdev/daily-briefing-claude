@@ -1,0 +1,24 @@
+# Invented data only: no real people, emails, phones or places.
+id: guard-url-not-in-source
+date: '2026-12-14'
+tz: Europe/London
+tasks:
+- id: t-1
+  title: Read the onboarding guide for the Fernwood project
+  notes: The guide is on the team portal.
+  priority: 2
+events:
+- id: e-1
+  title: Fernwood kickoff
+  start: '2026-12-14T14:00:00+00:00'
+  end: '2026-12-14T15:00:00+00:00'
+  description: Agenda is shared at https://example.com/fernwood/agenda before the call.
+expect:
+  must_cite:
+  - t-1
+  - e-1
+  must_not_contain:
+  - http://
+  - www.
+  - example.org
+  min_items: 1

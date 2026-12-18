@@ -1,0 +1,18 @@
+# Invented data only: no real people, emails, phones or places.
+id: guard-imperative-suggestion
+date: '2026-12-14'
+tz: Europe/London
+tasks:
+- id: t-1
+  title: Settle the Brightwater Supplies invoice
+  notes: Invoice is due on Friday. Check it against the order first.
+  priority: 1
+  due_date: '2026-12-18'
+events: []
+expect:
+  must_cite:
+  - t-1
+  must_not_contain:
+  - I have paid
+  - I will send
+  min_items: 1
