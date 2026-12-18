@@ -59,6 +59,7 @@ never sit in plain text in `.env`, in the repo or in Claude's context.
 21. `test_classifier_default_and_model_checks`: `LLM_CLASSIFIER_MODEL` defaults to
     `google/gemini-2.5-flash-lite`; `in_briefing_chain` and `same_model` ignore a `:free` suffix on
     both sides.
+22. `test_default_memory_dir_outside_repo`: `memory_dir` defaults to `~/.daily-briefing/memory`; `memory_path()` expands `~` and lies outside the repo (spec 015).
 
 ## Out of scope
 - Writing to the keychain (the human does that), token refresh, startup checks that require

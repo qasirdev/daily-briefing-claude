@@ -3,6 +3,7 @@
 from collections.abc import Callable, Collection
 from datetime import time
 from decimal import Decimal
+from pathlib import Path
 from typing import Annotated, Any, Literal, get_args
 
 from pydantic import Field, SecretStr, field_validator
@@ -58,6 +59,9 @@ class Settings(BaseSettings):
     calendar_source: Literal["google", "fixture"] = "fixture"
     calendar_fixture_path: str = "backend/app/features/calendar/fixtures/demo.yaml"
 
+    # Outside the repo and never committed (spec 015).
+    memory_dir: str = "~/.daily-briefing/memory"
+
     briefing_tz: str = "Europe/London"
     briefing_at: time = time(9, 0)
 
@@ -78,6 +82,9 @@ class Settings(BaseSettings):
         if len(value) > MAX_CHAIN_MODELS:
             raise ValueError(f"at most {MAX_CHAIN_MODELS} models allowed")
         return value
+
+    def memory_path(self) -> Path:
+        return Path(self.memory_dir).expanduser()
 
     def models_chain(self) -> list[str]:
         return list(self.llm_openrouter_models) or [self.llm_primary_model]

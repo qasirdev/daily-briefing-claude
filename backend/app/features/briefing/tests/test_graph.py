@@ -1,5 +1,6 @@
 """Acceptance checks for the briefing graph in specs/010-briefing.md (no database)."""
 
+import logging
 import uuid
 from decimal import Decimal
 from typing import Any
@@ -7,6 +8,9 @@ from typing import Any
 import pytest
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.memory import InMemorySaver
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from backend.app.features.briefing.graph import (
     MAX_ATTEMPTS,
@@ -32,6 +36,7 @@ from backend.app.features.briefing.tests.fakes import (
 from backend.app.features.calendar.source import CalendarError, CalendarScopeError
 from backend.app.features.llm.client import LlmReply, LlmUsage
 from backend.app.features.llm.fake import FakeLlm
+from backend.app.features.memory.store import MemoryRead
 from backend.app.features.runs.limits import BudgetExceededError, RunLimits
 from backend.app.features.tasks.schemas import TaskOut
 
@@ -135,6 +140,7 @@ async def test_state_never_holds_tokens() -> None:
         "attempts",
         "outcome",
         "degraded",
+        "preferences",
         "hits",
         "proposal_drops",
         "classifier",
@@ -235,3 +241,151 @@ async def test_task_out_converts_to_input() -> None:
     assert converted.notes == ""
     assert converted.due_date == RUN_DATE
     assert converted.priority == 1
+
+
+class FakeMemory:
+    """A preferences source that counts reads."""
+
+    def __init__(self, read: MemoryRead) -> None:
+        self.result = read
+        self.reads = 0
+
+    def read(self) -> MemoryRead:
+        self.reads += 1
+        return self.result
+
+
+def _memory_detail(runs: FakeRuns) -> list[Any]:
+    return [d.get("memory") for _, name, _, d in runs.steps if name == "load_inputs"]
+
+
+async def test_memory_read_failure_degrades() -> None:
+    runs, store = FakeRuns(), MemoryBriefingStore()
+    llm = FakeLlm([GOOD_REPLY])
+    deps = make_deps(llm, runs=runs, store=store)
+    deps.memory = FakeMemory(MemoryRead("", "unavailable"))
+    run_id = await runs.create_run(RUN_DATE, "v1")
+    graph = build_graph(deps).compile(checkpointer=InMemorySaver())
+    state: BriefingState = {"run_id": str(run_id), "run_date": RUN_DATE.isoformat(), "tz": TZ}
+    result = await graph.ainvoke(state, {"configurable": {"thread_id": str(run_id)}})
+    assert result["outcome"] == "persist"
+    assert result["degraded"] == ["memory"]
+    assert result["preferences"] == ""
+    assert runs.degraded == [run_id]
+    assert _memory_detail(runs) == ["degraded"]
+    assert "user_preferences" not in llm.calls[0][1]
+    assert RUN_DATE in store.saved
+
+
+async def test_absent_memory_is_not_degraded() -> None:
+    runs = FakeRuns()
+    deps = make_deps(FakeLlm([GOOD_REPLY]), runs=runs)
+    deps.memory = FakeMemory(MemoryRead("", "absent"))
+    run_id = await runs.create_run(RUN_DATE, "v1")
+    graph = build_graph(deps).compile(checkpointer=InMemorySaver())
+    state: BriefingState = {"run_id": str(run_id), "run_date": RUN_DATE.isoformat(), "tz": TZ}
+    result = await graph.ainvoke(state, {"configurable": {"thread_id": str(run_id)}})
+    assert result["degraded"] == []
+    assert runs.degraded == []
+    assert _memory_detail(runs) == ["absent"]
+
+
+async def test_no_memory_source_means_no_preferences_not_degraded() -> None:
+    llm = FakeLlm([GOOD_REPLY])
+    graph = build_graph(make_deps(llm)).compile(checkpointer=InMemorySaver())
+    state, config = _start()
+    result = await graph.ainvoke(state, config)
+    assert result["outcome"] == "persist"
+    assert result["degraded"] == []
+    assert result["preferences"] == ""
+    assert "<user_preferences>" not in llm.calls[0][1]
+
+
+async def test_memory_and_calendar_degrade_together() -> None:
+    runs = FakeRuns()
+    deps = make_deps(
+        FakeLlm([TASK_ONLY_REPLY]),
+        runs=runs,
+        source=FailingCalendar(CalendarError("down")),
+    )
+    deps.memory = FakeMemory(MemoryRead("", "unavailable"))
+    run_id = await runs.create_run(RUN_DATE, "v1")
+    graph = build_graph(deps).compile(checkpointer=InMemorySaver())
+    state: BriefingState = {"run_id": str(run_id), "run_date": RUN_DATE.isoformat(), "tz": TZ}
+    result = await graph.ainvoke(state, {"configurable": {"thread_id": str(run_id)}})
+    assert result["degraded"] == ["calendar", "memory"]
+    (detail,) = [d for _, name, _, d in runs.steps if name == "load_inputs"]
+    assert detail == {"calendar": "degraded", "error": "CalendarError", "memory": "degraded"}
+
+
+async def test_preferences_in_prompt_and_kept_in_state_for_resume() -> None:
+    saver = InMemorySaver()
+    source = FakeMemory(MemoryRead("Prefer short items.", "ok"))
+    first = make_deps(FakeLlm([RuntimeError("provider down")]))
+    first.memory = source
+    state, config = _start()
+    with pytest.raises(RuntimeError):
+        await build_graph(first).compile(checkpointer=saver).ainvoke(state, config)
+    assert source.reads == 1
+
+    # The file changes before the resume: the run keeps the snapshot it started with.
+    source.result = MemoryRead("Changed after the crash.", "ok")
+    llm = FakeLlm(["nope", GOOD_REPLY])
+    second = make_deps(llm)
+    second.memory = source
+    result = await build_graph(second).compile(checkpointer=saver).ainvoke(None, config)
+    assert result["outcome"] == "persist"
+    assert source.reads == 1
+    assert result["preferences"] == "Prefer short items."
+    for _, user in llm.calls:  # the draft and the repair
+        assert "<user_preferences>\nPrefer short items.\n</user_preferences>" in user
+        assert "Changed after the crash" not in user
+
+
+async def test_checkpoint_without_preferences_resumes_with_no_block() -> None:
+    saver = InMemorySaver()
+    source = FakeMemory(MemoryRead("Prefer short items.", "ok"))
+    deps = make_deps(FakeLlm([GOOD_REPLY]))
+    deps.memory = source
+    compiled = build_graph(deps).compile(checkpointer=saver, interrupt_before=["generate"])
+    state, config = _start()
+    await compiled.ainvoke(state, config)
+    # A checkpoint written before preferences existed has no such key.
+    await compiled.aupdate_state(config, {"preferences": None})
+    llm = FakeLlm([GOOD_REPLY])
+    resumed = make_deps(llm)
+    resumed.memory = source
+    result = await build_graph(resumed).compile(checkpointer=saver).ainvoke(None, config)
+    assert result["outcome"] == "persist"
+    assert source.reads == 1  # not re-read mid-run
+    assert "user_preferences" not in llm.calls[0][1]
+
+
+async def test_preferences_text_never_logged_or_traced(caplog: pytest.LogCaptureFixture) -> None:
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    runs = FakeRuns()
+    llm = FakeLlm([GOOD_REPLY])
+    marker = "PREF-SECRET-MARKER"
+    deps = make_deps(llm, runs=runs, tracer=provider.get_tracer("test"))
+    deps.memory = FakeMemory(MemoryRead(f"Call me {marker}", "ok"))
+    run_id = await runs.create_run(RUN_DATE, "v1")
+    graph = build_graph(deps).compile(checkpointer=InMemorySaver())
+    state: BriefingState = {"run_id": str(run_id), "run_date": RUN_DATE.isoformat(), "tz": TZ}
+    with caplog.at_level(logging.DEBUG):
+        result = await graph.ainvoke(state, {"configurable": {"thread_id": str(run_id)}})
+    assert result["outcome"] == "persist"
+    exported = " ".join(
+        f"{s.name} {dict(s.attributes or {})} {[dict(e.attributes or {}) for e in s.events]}"
+        for s in exporter.get_finished_spans()
+    )
+    steps = " ".join(f"{name} {status} {detail}" for _, name, status, detail in runs.steps)
+    codes = " ".join(str(code) for _, _, code in runs.finished.values())
+    assert marker not in caplog.text
+    assert marker not in exported
+    assert marker not in steps
+    assert marker not in codes
+    assert "memory" in exported or "memory" in steps  # the checks looked at real output
+    assert marker in llm.calls[0][1]
+    assert marker not in llm.calls[0][0]

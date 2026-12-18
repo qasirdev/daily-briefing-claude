@@ -5,10 +5,11 @@ Cleans untrusted calendar and task text, flags instruction-like content and wrap
 Spec: `specs/008-screening.md`.
 
 ## Owns
-- `screen.py`: `Screened`, `screen_text`, `render_untrusted`, `LIMITS`, `JOINERS` (translate map that drops ZWNJ/ZWJ; for matching only). No tables, no endpoints.
+- `screen.py`: `Screened`, `screen_text`, `defang_angles`, `render_untrusted`, `LIMITS`, `JOINERS` (translate map that drops ZWNJ/ZWJ; for matching only). No tables, no endpoints.
 
 ## Contracts
 - `screen_text(raw, *, max_len) -> Screened(text, flags)`; flags are a sorted tuple from `control_chars`, `instruction_like`, `truncated`. Text is never dropped because of a flag.
+- `defang_angles(text) -> str` turns `<`, `＜` and `﹤` into `‹` (also used for `<user_preferences>`).
 - `render_untrusted(data) -> str` wraps JSON in `<untrusted_data>` tags; `<`, fullwidth `＜` and small `﹤` anywhere in the dumped body (keys, sets, `str()` of objects) become `‹`.
 - `LIMITS` holds per-field max lengths (title, notes, description, location).
 

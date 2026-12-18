@@ -1,5 +1,6 @@
 from datetime import time
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -161,3 +162,12 @@ def test_classifier_default_and_model_checks() -> None:
     assert chained.in_briefing_chain("google/gemini-2.5-flash-lite")
     assert same_model("a/b:free", "a/b")
     assert not same_model("a/b", "a/c")
+
+
+def test_default_memory_dir_outside_repo() -> None:
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert s.memory_dir == "~/.daily-briefing/memory"
+    path = s.memory_path()
+    assert path.is_absolute()
+    assert path == Path.home() / ".daily-briefing" / "memory"
+    assert Path(__file__).resolve().parents[5] not in path.parents

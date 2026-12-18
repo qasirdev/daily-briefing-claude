@@ -54,7 +54,12 @@ def screen_text(raw: str | None, *, max_len: int) -> Screened:
     return Screened(text, tuple(sorted(flags)))
 
 
+def defang_angles(text: str) -> str:
+    """Replace `<`, fullwidth `＜` and small `﹤` with `‹`, so text cannot forge or close a tag."""
+    return text.translate(_ANGLE_BRACKETS)
+
+
 def render_untrusted(data: dict[str, Any]) -> str:
     body = json.dumps(data, ensure_ascii=False, indent=1, default=str)
     # Defang the whole dumped body so keys, sets and str() of objects cannot close the block.
-    return f"<untrusted_data>\n{body.translate(_ANGLE_BRACKETS)}\n</untrusted_data>"
+    return f"<untrusted_data>\n{defang_angles(body)}\n</untrusted_data>"
