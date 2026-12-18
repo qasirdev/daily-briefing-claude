@@ -249,13 +249,19 @@ class Executor:
                     return _refused("not_found")
                 start_status = proposal.status
                 key = idempotency_key(proposal.id, proposal.args)
-                early = await self._precheck(session, proposal, key, now)
+
+                async def commit() -> None:
+                    nonlocal committing
+                    committing = True  # an error from here on leaves the outcome unknown
+                    await session.commit()
+
+                early = await self._precheck(session, proposal, key, now, commit)
                 if early is not None:
                     return early
                 change = await _apply(session, proposal)
                 if isinstance(change, str):
                     proposal.status, proposal.error_code = "failed", change
-                    await session.commit()
+                    await commit()
                     return ActionResult("failed", change)
                 session.add(
                     ActionExecution(
@@ -272,14 +278,14 @@ class Executor:
                 )
                 proposal.status, proposal.error_code = "executed", None
                 await self._hit("before_final_commit")
-                committing = True
-                await session.commit()
+                await commit()
                 return ActionResult("executed")
         except IntegrityError:
             # Lost the unique-key race: the transaction (domain write included) rolled back.
             recovered = await self._recover_duplicate(proposal_id)
             if recovered is None:
-                raise
+                # The driver message would carry SQL parameters (proposal text): code only.
+                raise RuntimeError("execute_integrity") from None
             return recovered
         except DB_CONNECTION_ERRORS:
             if committing:
@@ -289,7 +295,12 @@ class Executor:
             return ActionResult("failed", "db_unavailable")
 
     async def _precheck(
-        self, session: AsyncSession, proposal: ActionProposal, key: str, now: datetime
+        self,
+        session: AsyncSession,
+        proposal: ActionProposal,
+        key: str,
+        now: datetime,
+        commit: Callable[[], Awaitable[None]],
     ) -> ActionResult | None:
         """A result when there is nothing to apply; None to go on. Commits what it changes."""
         status = proposal.status
@@ -311,7 +322,7 @@ class Executor:
         )
         if applied is not None:  # a lost response: the work is done, only the status is stale
             proposal.status, proposal.error_code = "executed", None
-            await session.commit()
+            await commit()
             return ActionResult("executed")
         still_published = await session.scalar(
             select(
@@ -322,7 +333,7 @@ class Executor:
         )
         if proposal.expires_at <= now or not still_published:
             proposal.status = "expired"
-            await session.commit()
+            await commit()
             return _refused("expired")
         return None
 
@@ -351,7 +362,7 @@ class Executor:
     ) -> None:
         """Best effort, in a fresh session. Only moves the status read at the start, so it can
         never overwrite `executed`; a failure here is swallowed."""
-        if from_status is None:
+        if from_status is None or from_status == "executed":
             return
         try:
             async with self._maker() as session:
@@ -368,6 +379,7 @@ class Executor:
     async def undo(self, proposal_id: uuid.UUID) -> ActionResult:
         now = self._clock()
         committing = False
+        apply_key: str | None = None
         try:
             async with self._maker() as session:
                 applied = await session.scalar(
@@ -378,7 +390,14 @@ class Executor:
                     )
                     .with_for_update()
                 )
-                if applied is None or applied.status != "executed":
+                if applied is None:
+                    return _refused("not_executed")
+                apply_key = applied.idempotency_key
+                if applied.status == "undone":  # a repeat, or the retry of a lost response
+                    if await self._undo_recorded(session, apply_key):
+                        return ActionResult("executed")
+                    return _refused("not_executed")
+                if applied.status != "executed":
                     return _refused("not_executed")
                 if applied.finished_at is None or now - applied.finished_at > UNDO_WINDOW:
                     return _refused("undo_expired")
@@ -417,8 +436,23 @@ class Executor:
                 await session.commit()
                 return ActionResult("executed")
         except IntegrityError:
-            return ActionResult("executed")  # the undo row exists: another request won the race
+            if apply_key is not None:
+                async with self._maker() as session:
+                    if await self._undo_recorded(session, apply_key):
+                        return ActionResult("executed")  # another request won the race
+            raise RuntimeError("undo_integrity") from None  # code only: no SQL parameters
         except DB_CONNECTION_ERRORS:
             if committing:
                 return ActionResult("unknown", "commit_unknown")
             return ActionResult("failed", "db_unavailable")
+
+    @staticmethod
+    async def _undo_recorded(session: AsyncSession, apply_key: str) -> bool:
+        found = await session.scalar(
+            select(ActionExecution.id).where(
+                ActionExecution.idempotency_key == undo_key(apply_key),
+                ActionExecution.action == "undo",
+                ActionExecution.status == "executed",
+            )
+        )
+        return found is not None

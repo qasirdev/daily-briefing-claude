@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 from sqlalchemy import func, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.features.approvals.executor import (
@@ -181,6 +182,7 @@ async def test_lost_response_after_commit_not_applied_twice(db_sessionmaker: Ses
     result = await Executor(lossy, clock=Clock()).approve(pid)
     assert result == ActionResult("unknown", "commit_unknown")
     assert await _count(db_sessionmaker, Task) == 1  # the commit really happened
+    assert (await _proposal(db_sessionmaker, pid)).status == "executed"  # `unknown` must not win
     assert await Executor(db_sessionmaker, clock=Clock()).execute(pid) == EXECUTED
     assert await _count(db_sessionmaker, Task) == 1
     assert await _count(db_sessionmaker, ActionExecution) == 1
@@ -458,6 +460,47 @@ async def test_repeated_undo_applies_once(db_sessionmaker: Sessions) -> None:
     pid = await _applied(db_sessionmaker, "create_task", {"title": "Book"}, clock)
     executor = Executor(db_sessionmaker, clock=clock)
     assert await executor.undo(pid) == EXECUTED
-    assert await executor.undo(pid) == ActionResult("refused", "not_executed")
+    assert await executor.undo(pid) == EXECUTED  # a repeat is a no-op success
     assert len(await _executions(db_sessionmaker, "undo")) == 1
+    assert await _count(db_sessionmaker, Task) == 0
     assert await executor.undo(uuid.uuid4()) == ActionResult("refused", "not_executed")
+
+
+@pytest.mark.db
+async def test_undo_lost_response_then_repeat_is_executed(db_sessionmaker: Sessions) -> None:
+    clock = Clock()
+    pid = await _applied(db_sessionmaker, "create_task", {"title": "Book"}, clock)
+    lossy = LossySessionmaker(db_sessionmaker, mode="after_commit")
+    result = await Executor(lossy, clock=clock).undo(pid)
+    assert result == ActionResult("unknown", "commit_unknown")
+    assert await Executor(db_sessionmaker, clock=clock).undo(pid) == EXECUTED
+    assert len(await _executions(db_sessionmaker, "undo")) == 1
+    assert await _count(db_sessionmaker, Task) == 0
+
+
+@pytest.mark.db
+async def test_connection_error_before_commit_is_failed_then_retry_executes(
+    db_sessionmaker: Sessions,
+) -> None:
+    _, pid = await _seed(db_sessionmaker, status="approved")
+
+    async def drop(point: HookPoint) -> None:
+        if point == "before_final_commit":
+            raise OperationalError("SELECT", None, ConnectionError("connection lost"))
+
+    result = await Executor(db_sessionmaker, clock=Clock(), hook=drop).execute(pid)
+    assert result == ActionResult("failed", "db_unavailable")
+    proposal = await _proposal(db_sessionmaker, pid)
+    assert (proposal.status, proposal.error_code) == ("failed", "db_unavailable")
+    assert await _count(db_sessionmaker, Task) == 0
+    assert await Executor(db_sessionmaker, clock=Clock()).execute(pid) == EXECUTED
+    assert await _count(db_sessionmaker, Task) == 1
+
+
+@pytest.mark.db
+async def test_retry_of_unknown_after_expiry_is_refused(db_sessionmaker: Sessions) -> None:
+    _, pid = await _seed(db_sessionmaker, status="unknown", error_code="commit_unknown")
+    result = await Executor(db_sessionmaker, clock=Clock(EXPIRES)).execute(pid)
+    assert result == ActionResult("refused", "expired")
+    assert (await _proposal(db_sessionmaker, pid)).status == "expired"
+    assert await _count(db_sessionmaker, Task) == 0

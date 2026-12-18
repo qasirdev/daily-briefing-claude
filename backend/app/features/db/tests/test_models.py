@@ -381,6 +381,22 @@ async def test_downgrade_drops_executions_table(db_sessionmaker: Sessions) -> No
         _alembic("upgrade", "head")
 
 
+def test_engine_hides_statement_parameters() -> None:
+    engine = make_engine("postgresql+psycopg://u:p@h:1/d")
+    assert engine.sync_engine.hide_parameters is True
+
+
+@pytest.mark.db
+async def test_statement_error_hides_bound_values(db_sessionmaker: Sessions) -> None:
+    marker = "SECRET-MARKER-7f3a"
+    async with db_sessionmaker() as session:
+        with pytest.raises(sa.exc.DBAPIError) as caught:
+            await session.execute(
+                sa.text("SELECT * FROM no_such_table WHERE title = :title"), {"title": marker}
+            )
+    assert marker not in str(caught.value)
+
+
 def test_include_app_object_skips_foreign_tables() -> None:
     foreign = sa.Table("checkpoints", sa.MetaData(), sa.Column("thread_id", sa.Text))
     assert include_app_object(foreign, "checkpoints", "table", True, None) is False

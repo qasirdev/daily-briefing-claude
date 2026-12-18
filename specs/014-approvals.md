@@ -20,8 +20,8 @@ The briefing model may suggest up to 5 actions (create, update or complete a tas
 - `reject`: conditional `proposed -> rejected`, else `not_proposed`.
 - `execute` (also Retry) locks the proposal row (`SELECT ... FOR UPDATE`) and re-checks inside the lock. `executed` is a no-op success; `expired` is refused `expired`; only `approved`, `unknown` and `failed` with `db_unavailable`, `commit_unknown` or `memory_io` run, else `not_retryable`. An existing `executed` apply row for the key marks the proposal `executed` and applies nothing (a lost response). Otherwise a row past `expires_at`, or whose run no longer owns a published briefing, is set `expired` and refused. The domain write, the `apply` row and `proposal.status='executed'` commit in one transaction: `create_task` inserts (inverse `delete_task`), `update_task` writes only the proposed fields (inverse `restore_task` with the old values), `complete_task` sets `done` or no-ops when already done (inverse `noop`). A missing task is `failed`/`task_not_found` (terminal). `before`/`after` hold `title, notes, due_date, priority, status` (dates as `YYYY-MM-DD`); `target_id` is the task id.
 - Failures: an `IntegrityError` on the key rolls everything back and re-reads, giving `executed`. A connection error raised by `commit` sets `unknown` with a conditional update that only moves the status read at the start (it never overwrites `executed`) and returns `unknown`/`commit_unknown`; the same errors before the commit give `failed`/`db_unavailable`. `remember` returns `failed`/`memory_io` until the memory writer (Task 12) exists.
-- `undo` needs an `apply` row with status `executed` (`not_executed`) finished within `UNDO_WINDOW` = 24 h (`undo_expired`), and the task must equal the `after` snapshot (`changed_since`, nothing changes). It applies the inverse, inserts an `undo` row keyed `undo_key` and sets the apply row `undone` in one transaction. A created task that is already gone is a no-op success. The proposal stays `executed`; a second undo is refused `not_executed`.
-- The executor imports `db.models`, `db.session` and `approvals` only. Results carry codes, never proposal text (standing rule 2).
+- `undo` needs an `apply` row with status `executed` (`not_executed`) finished within `UNDO_WINDOW` = 24 h (`undo_expired`), and the task must equal the `after` snapshot (`changed_since`, nothing changes). It applies the inverse, inserts an `undo` row keyed `undo_key` and sets the apply row `undone` in one transaction. A created task that is already gone is a no-op success. The proposal stays `executed`. An `undo` `IntegrityError` is `executed` only if the keyed `undo` row exists, else a code-only `RuntimeError`. A repeat after the undo happened (apply row `undone`, keyed `undo` row `executed`) is `executed`, a no-op; `not_executed` is for an apply row that never executed.
+- Every commit that errors maps to `unknown`/`commit_unknown` (the conditional mark never touches `executed`); an unexpected `IntegrityError` re-raises as a code-only `RuntimeError`, and the engine hides SQL parameters (`hide_parameters=True`). The executor imports `db.models`, `db.session` and `approvals` only. Results carry codes, never proposal text (standing rule 2).
 
 ## Acceptance checks
 1. `test_end_of_day_is_local_midnight_after_the_date`: `end_of_day(date(2027, 3, 28), "Europe/London")` is `2027-03-29 00:00` London, timezone-aware.
@@ -49,30 +49,33 @@ The briefing model may suggest up to 5 actions (create, update or complete a tas
 23. `test_failing_save_does_not_leak_proposal_text`: a `save` error that quotes proposal text reaches no log, span, step detail, code or result.
 24. `test_key_is_sha256_of_id_and_canonical_args`: the key is the SHA-256 of the id and the canonical args, whatever the key order.
 25. `test_undo_key_differs_from_apply_key`: the undo key is derived from, and differs from, the apply key.
-26. `test_approve_then_execute_creates_task_once (db)`: approving a `create_task` proposal creates one task, one `apply` row with snapshots and inverse, and an `executed` proposal.
-27. `test_repeated_approve_is_refused_and_applies_nothing (db)`: a second approve is refused `not_proposed`; one task, one execution.
-28. `test_concurrent_approves_apply_once (db)`: two concurrent approves give one `executed` and one `refused`; one task.
-29. `test_concurrent_executes_apply_once (db)`: two concurrent executes on an approved proposal leave one task and one `apply` row.
-30. `test_lost_response_after_commit_not_applied_twice (db)`: a commit that succeeds but reports an error gives `unknown`; the retry gives `executed` with one task and one execution row.
-31. `test_retry_after_lost_commit_applies_once (db)`: a commit that never happened gives `unknown`; the retry applies once.
-32. `test_retry_from_approved_after_crash_executes_once (db)`: a crash after the approve commit leaves `approved` with no execution; `execute` applies once.
-33. `test_retry_of_approved_after_replacement_expires (db)`: an approved proposal whose run was replaced is refused `expired` (with and without the expire helper); no task.
-34. `test_update_applies_only_proposed_fields (db)`: an update writes only the proposed fields and stores the matching inverse.
-35. `test_update_of_deleted_task_fails_terminal (db)`: a missing task is `failed`/`task_not_found`; a retry is refused `not_retryable`.
-36. `test_complete_already_done_is_noop_executed (db)`: completing a done task is `executed` with inverse `noop`.
-37. `test_approve_expired_refused (db)`: approving past `expires_at` is refused `expired` and marks the row.
-38. `test_approve_after_replacement_refused (db)`: approving after the date was replaced is refused `expired`.
-39. `test_approve_held_briefing_refused (db)`: approving a proposal of a `needs_review` briefing is refused `briefing_not_published`.
-40. `test_approve_unknown_proposal_and_remember_without_memory (db)`: an unknown id is `not_found`; `remember` without a writer is `memory_not_configured` and stays `proposed`.
-41. `test_reject_sets_rejected (db)`: reject sets `rejected`; reject or approve afterwards is `not_proposed`.
-42. `test_failed_transient_is_retryable (db)`: `failed` with a transient code is retried to `executed`; a terminal code is `not_retryable`.
-43. `test_undo_create_deletes_task (db)`: undoing a create deletes the task, marks the apply row `undone` and inserts the keyed `undo` row.
-44. `test_undo_update_restores_fields (db)`: undoing an update restores the old values.
-45. `test_undo_complete_reopens (db)`: undoing a completion reopens the task.
-46. `test_undo_refused_when_changed_since (db)`: an edited task refuses undo with `changed_since`; the apply row stays `executed`.
-47. `test_undo_create_of_gone_task_is_noop (db)`: undoing a create whose task is gone succeeds.
-48. `test_undo_after_24h_refused (db)`: undo after 24 h is `undo_expired`; exactly 24 h is allowed.
-49. `test_repeated_undo_applies_once (db)`: a second undo is refused `not_executed`; one `undo` row.
+26. `test_approve_then_execute_creates_task_once` (db): approving a `create_task` proposal creates one task, one `apply` row with snapshots and inverse, and an `executed` proposal.
+27. `test_repeated_approve_is_refused_and_applies_nothing` (db): a second approve is refused `not_proposed`; one task, one execution.
+28. `test_concurrent_approves_apply_once` (db): two concurrent approves give one `executed` and one `refused`; one task.
+29. `test_concurrent_executes_apply_once` (db): two concurrent executes on an approved proposal leave one task and one `apply` row.
+30. `test_lost_response_after_commit_not_applied_twice` (db): a commit that succeeds but reports an error gives `unknown`; the retry gives `executed` with one task and one execution row.
+31. `test_retry_after_lost_commit_applies_once` (db): a commit that never happened gives `unknown`; the retry applies once.
+32. `test_retry_from_approved_after_crash_executes_once` (db): a crash after the approve commit leaves `approved` with no execution; `execute` applies once.
+33. `test_retry_of_approved_after_replacement_expires` (db): an approved proposal whose run was replaced is refused `expired` (with and without the expire helper); no task.
+34. `test_update_applies_only_proposed_fields` (db): an update writes only the proposed fields and stores the matching inverse.
+35. `test_update_of_deleted_task_fails_terminal` (db): a missing task is `failed`/`task_not_found`; a retry is refused `not_retryable`.
+36. `test_complete_already_done_is_noop_executed` (db): completing a done task is `executed` with inverse `noop`.
+37. `test_approve_expired_refused` (db): approving past `expires_at` is refused `expired` and marks the row.
+38. `test_approve_after_replacement_refused` (db): approving after the date was replaced is refused `expired`.
+39. `test_approve_held_briefing_refused` (db): approving a proposal of a `needs_review` briefing is refused `briefing_not_published`.
+40. `test_approve_unknown_proposal_and_remember_without_memory` (db): an unknown id is `not_found`; `remember` without a writer is `memory_not_configured` and stays `proposed`.
+41. `test_reject_sets_rejected` (db): reject sets `rejected`; reject or approve afterwards is `not_proposed`.
+42. `test_failed_transient_is_retryable` (db): `failed` with a transient code is retried to `executed`; a terminal code is `not_retryable`.
+43. `test_undo_create_deletes_task` (db): undoing a create deletes the task, marks the apply row `undone` and inserts the keyed `undo` row.
+44. `test_undo_update_restores_fields` (db): undoing an update restores the old values.
+45. `test_undo_complete_reopens` (db): undoing a completion reopens the task.
+46. `test_undo_refused_when_changed_since` (db): an edited task refuses undo with `changed_since`; the apply row stays `executed`.
+47. `test_undo_create_of_gone_task_is_noop` (db): undoing a create whose task is gone succeeds.
+48. `test_undo_after_24h_refused` (db): undo after 24 h is `undo_expired`; exactly 24 h is allowed.
+49. `test_repeated_undo_applies_once` (db): a second undo after the undo happened is a no-op `executed` (covers a lost undo response); one `undo` row; an id with no apply row is `not_executed`.
+50. `test_undo_lost_response_then_repeat_is_executed` (db): a lost undo response gives `unknown`; the repeat gives `executed` with one `undo` row.
+51. `test_connection_error_before_commit_is_failed_then_retry_executes` (db): a connection error before the commit is `failed`/`db_unavailable`; the retry executes.
+52. `test_retry_of_unknown_after_expiry_is_refused` (db): retrying an `unknown` proposal after `expires_at` with no executed row is refused `expired`; no task.
 
 ## Out of scope
 - The confirm cards, web routes and audit trail for approving, rejecting, executing and undoing (later tasks).
