@@ -2,6 +2,7 @@ import asyncio
 import os
 import subprocess
 import sys
+import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
 from types import SimpleNamespace
@@ -263,6 +264,36 @@ async def test_proposal_defaults_and_cascade(db_sessionmaker: Sessions) -> None:
         await session.execute(sa.delete(Run).where(Run.id == run_id))
         await session.commit()
         assert (await session.execute(select(ActionProposal))).scalars().all() == []
+
+
+@pytest.mark.db
+async def test_proposal_server_defaults(db_sessionmaker: Sessions) -> None:
+    async with db_sessionmaker() as session:
+        run_id = (await _run(session)).id
+        await session.execute(
+            sa.text(
+                "INSERT INTO action_proposals (id, run_id, briefing_date, position, kind, args,"
+                " reason, expires_at) VALUES (:id, :run_id, '2026-12-14', 0, 'remember',"
+                " '{}'::jsonb, 'r', now())"
+            ),
+            {"id": uuid.uuid4(), "run_id": run_id},
+        )
+        await session.commit()
+    async with db_sessionmaker() as session:
+        row = (
+            await session.execute(
+                sa.text(
+                    "SELECT status, sources, created_at IS NOT NULL AS has_created,"
+                    " updated_at IS NOT NULL AS has_updated FROM action_proposals"
+                )
+            )
+        ).one()
+    assert (row.status, row.sources, row.has_created, row.has_updated) == (
+        "proposed",
+        [],
+        True,
+        True,
+    )
 
 
 @pytest.mark.db

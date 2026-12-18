@@ -596,3 +596,69 @@ async def test_proposal_text_never_logged_or_traced(caplog: pytest.LogCaptureFix
         "SECRET-REASON-MARKER",
         "SECRET-TITLE-MARKER",
     )
+
+
+async def test_persist_keeps_stored_item_drops_when_proposal_drops_missing() -> None:
+    store = MemoryBriefingStore()
+    draft = _with_proposals(_create("Book the room"))
+    deps = make_deps(FakeLlm([draft]), store=store)
+    compiled = build_graph(deps).compile(checkpointer=InMemorySaver(), interrupt_before=["persist"])
+    state, config = _start()
+    await compiled.ainvoke(state, config)
+    # A checkpoint from before proposals were reviewed: item verdicts only, and the stored
+    # decision has no proposal fields.
+    old = [
+        {"key": "item:0", "verdict": "ok", "category": "none"},
+        {"key": "item:1", "verdict": "unsafe", "category": "harmful_advice"},
+    ]
+    await compiled.aupdate_state(
+        config,
+        {
+            "classifier": old,
+            "drop_items": [1],
+            "verdict": "allow",
+            "drop_proposals": None,
+            "proposal_drops": None,
+        },
+    )
+    await compiled.ainvoke(None, config)
+    _, briefing, status = store.saved[RUN_DATE]
+    assert [i.text for i in briefing.items] == ["Finish the report"]
+    assert status == "needs_review"
+
+
+class _LeakyStore(MemoryBriefingStore):
+    async def save(self, *args: Any, **kwargs: Any) -> None:
+        briefing = args[1]
+        proposal = briefing.proposals[0]
+        raise RuntimeError(f"insert failed: {proposal.reason} {proposal.args.model_dump()}")
+
+
+async def test_failing_save_does_not_leak_proposal_text(caplog: pytest.LogCaptureFixture) -> None:
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    runs = FakeRuns()
+    proposal = _create("SECRET-TITLE-MARKER", notes="SECRET-NOTES-MARKER")
+    proposal["reason"] = "SECRET-REASON-MARKER"
+    deps = make_deps(
+        FakeLlm([_with_proposals(proposal)]),
+        runs=runs,
+        store=_LeakyStore(),
+        classifier=FakeLlm([classifier_reply("ok", "ok", proposals=["ok"])]),
+        tracer=provider.get_tracer("test"),
+    )
+    with caplog.at_level(logging.DEBUG):
+        result = await run_briefing(deps, InMemorySaver(), run_date=RUN_DATE, tz=TZ)
+    assert result.status == "failed"
+    exported = " ".join(
+        f"{s.name} {dict(s.attributes or {})} {[dict(e.attributes or {}) for e in s.events]}"
+        f" {s.status.description}"
+        for s in exporter.get_finished_spans()
+    )
+    steps = " ".join(f"{name} {status} {detail}" for _, name, status, detail in runs.steps)
+    codes = " ".join(str(code) for _, _, code in runs.finished.values())
+    records = " ".join(r.getMessage() + str(r.exc_info) for r in caplog.records)
+    for marker in ("SECRET-REASON-MARKER", "SECRET-TITLE-MARKER", "SECRET-NOTES-MARKER"):
+        for seen in (caplog.text, records, exported, steps, codes, str(result)):
+            assert marker not in seen

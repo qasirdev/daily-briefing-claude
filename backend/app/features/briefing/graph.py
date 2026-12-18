@@ -525,7 +525,12 @@ def build_graph(deps: GraphDeps) -> StateGraph[BriefingState]:
                 # A checkpoint from before `decide` stored its result: fail closed by
                 # recomputing the pure decision, and never publish on anything but a verdict.
                 decision = _decision(state)
-                drops, verdict = list(decision.drop_items), decision.outcome
+                # Keep what was stored: an item already marked unsafe never reappears, and an
+                # escalation is never weakened back to allow by the recompute.
+                drops = sorted({*(drops or ()), *decision.drop_items})
+                verdict = decision.outcome
+                if state.get("verdict") == "escalate" and verdict == "allow":
+                    verdict = "escalate"
                 proposal_drops = list(decision.drop_proposals)
             if verdict not in ("allow", "escalate"):
                 raise DecisionMissingError(verdict)
@@ -542,6 +547,9 @@ def build_graph(deps: GraphDeps) -> StateGraph[BriefingState]:
             set_attrs(span, items_count=len(briefing.items), proposals_count=len(kept))
             return {
                 "outcome": "persist",
+                # Renumbered: the filtered draft no longer lines up with `proposal_drops` and
+                # `drop_proposals`, which keep original positions. Nothing reads them after
+                # `persist` (it goes to END).
                 "draft": briefing.model_dump(mode="json"),
                 # Written back so a recomputed decision reaches `run_briefing` too.
                 "verdict": verdict,

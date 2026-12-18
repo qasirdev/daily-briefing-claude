@@ -35,6 +35,9 @@ The briefing model may suggest up to 5 actions (create, update or complete a tas
 18. `test_proposal_kind_status_position_checks` (db): each check accepts a boundary value and rejects a forbidden one.
 19. `test_proposal_defaults_and_cascade` (db): defaults (`proposed`, `[]`), the run/position unique key and the cascade from `runs`.
 20. `test_downgrade_drops_proposals_table` (db): `alembic downgrade 0003` removes the table; `upgrade head` restores it.
+21. `test_proposal_server_defaults` (db): a row inserted without `status`, `sources`, `created_at` and `updated_at` reads `proposed`, `[]` and non-null timestamps.
+22. `test_persist_keeps_stored_item_drops_when_proposal_drops_missing`: when only the proposal fields are missing from state, stored `drop_items` are kept and an escalation is not weakened.
+23. `test_failing_save_does_not_leak_proposal_text`: a `save` error that quotes proposal text reaches no log, span, step detail, code or result.
 
 ## Out of scope
 - Approving, rejecting, executing and undoing proposals, and their cards (later tasks).

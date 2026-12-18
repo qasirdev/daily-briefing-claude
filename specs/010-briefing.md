@@ -152,6 +152,7 @@ Defines what the model must return (a short list of cited, labelled items), the 
 113. `test_persist_recomputes_missing_proposal_drops`: a state without `drop_proposals` is recomputed, not read as empty.
 114. `test_proposal_text_never_logged_or_traced`: proposal reason, title and notes never reach logs, spans, step details or error codes.
 115. `test_discard_expires_proposals`, `test_replacement_expires_proposed_and_approved_keeps_executed` and `test_save_stores_original_positions` (db, in `approvals/tests/test_repo.py`): `SqlBriefingStore` stores proposals with the briefing, expires them on replacement and discard (spec 014).
+116. `test_persist_keeps_stored_item_drops_when_proposal_drops_missing` and `test_failing_save_does_not_leak_proposal_text` (spec 014 checks 22 and 23).
 
 ## Out of scope
 - The CLI, pages and scheduling (spec 011); scoring (evals).
