@@ -80,6 +80,7 @@ The scheduled `run` command that produces the day's briefing exactly once, the l
 54. `test_approve_route_executes_and_redirects`, `test_approve_twice_returns_409`, `test_route_responses_by_result`, `test_routes_require_login_and_same_origin`, `test_approve_during_db_outage_is_503` (spec 014, checks 58 to 65).
 55. `test_run_page_shows_steps_codes_and_audit` (db): the run page's proposal audit trail and step `attempts`; no proposal text.
 56. `test_web_import_graph_has_no_model_or_google_client` and `test_create_app_resolves_no_model_or_google_secret`: the web process imports and resolves no model or Google client or secret.
+57. `test_serve_command_import_graph_has_no_model_or_google_client`: a subprocess that imports `backend.app.cli` and builds the serve app finds `openai`, `llm.client` and `calendar.google` absent from `sys.modules`; `cli.py` imports them only inside the `run`, `google-auth` and `eval` code paths.
 
 ## Out of scope
 - The eval command (Task 13), scheduling the job (launchd), HTTPS, multi-user.
