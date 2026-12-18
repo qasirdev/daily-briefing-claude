@@ -129,6 +129,7 @@ The briefing model may suggest up to 5 actions (create, update or complete a tas
 91. `test_crash_then_real_replacement_then_reconcile_executes` (db): a crash after the write, a replacing `SqlBriefingStore.save`, then `reconcile_pending()` gives `executed`, the line once, the apply row `executed`, undoable.
 92. `test_reconcile_pending_without_marker_expires_dead_rows` and `test_reconcile_pending_leaves_live_unwritten_row_for_retry` (db).
 93. `test_phase_two_does_not_append_when_proposal_expired_meanwhile` (db): nothing is written; the row is `failed`/`expired`.
+94. `test_phase_two_does_not_append_when_row_closed_meanwhile` (db): phase 2 appends only while the apply row is still `pending` and the proposal is live. When a concurrent precheck or reconcile closed the row (`failed`/`expired`, or `executed`) after phase 1, nothing is appended, the proposal is not flipped, and the row's settled outcome is returned.
 
 ## Out of scope
 - Calendar writes and sends.

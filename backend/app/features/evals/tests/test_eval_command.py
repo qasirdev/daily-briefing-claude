@@ -67,7 +67,7 @@ def test_live_with_judge_in_chain_exits_before_any_llm_call(
     def no_client(*args: object, **kwargs: object) -> None:
         raise AssertionError("an LLM client was built")
 
-    monkeypatch.setattr(cli, "client_from_settings", no_client)
+    monkeypatch.setattr("backend.app.features.llm.client.client_from_settings", no_client)
     monkeypatch.setattr("backend.app.features.evals.judge.client_from_settings", no_client)
     report = tmp_path / "report.json"
     assert cli.main(["eval", "--live", "--report", str(report)]) != 0
@@ -89,7 +89,7 @@ def test_unexpected_value_error_propagates_and_cli_prints_nothing_of_it(
     def boom(_directory: Path) -> list[object]:
         raise ValueError("secret task text")
 
-    monkeypatch.setattr(cli, "load_cases", boom)
+    monkeypatch.setattr("backend.app.features.evals.cases.load_cases", boom)
     with pytest.raises(ValueError):
         cli.main(["eval", "--offline", "--report", str(tmp_path / "r.json")])
     captured = capsys.readouterr()

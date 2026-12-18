@@ -10,6 +10,7 @@ from backend.app.features.briefing.schema import (
     Source,
     TaskInput,
 )
+from backend.app.features.guardrails import rules
 from backend.app.features.guardrails.rules import (
     FIXABLE,
     ProposalDrop,
@@ -322,6 +323,51 @@ def test_rule_regexes_are_linear_time() -> None:
         item = _briefing(body[:500], "suggested")
         check_items(item, _inputs(notes=body))
         assert time.perf_counter() - started < 1.0, body[:20]
+
+
+def test_new_linear_patterns_on_long_adversarial_input() -> None:
+    attacks = [
+        "a" * 100_000,
+        "a." * 50_000,
+        "a" * 100_000 + "@",
+        "a@" + "b." * 50_000,
+        ". " + " " * 100_000 + "x",
+        ". - " * 25_000,
+        ". please, " * 10_000,
+        '\n- "' * 25_000,
+        "1-1-2026 " * 11_000 + "1",
+        "1:30 " * 20_000 + "x",
+        "1-1-2026 12:34 " * 6_000 + "1",
+    ]
+    for body in attacks:
+        assert len(body) >= 90_000
+        started = time.perf_counter()
+        rules._IMPERATIVE_RE.search(body)
+        rules._EMAIL_RE.findall(body)
+        rules._trim_tokens(body)
+        rules._phone_runs(body, min_residue=3)
+        assert time.perf_counter() - started < 0.5, body[:20]
+
+
+def test_trim_tokens_strips_both_ends_only() -> None:
+    assert rules._digits(rules._trim_tokens("14-12-2026 020 7946 0000 12:34")) == "02079460000"
+    assert rules._digits(rules._trim_tokens("020 14-12-2026 7946")) == "020141220267946"
+    assert rules._digits(rules._trim_tokens("020 12:34 7946")) == "02012347946"
+    assert rules._digits(rules._trim_tokens("1.1.2026 12:34 020 7946 0000")) == "02079460000"
+
+
+def test_repeated_citations_are_matched_once_and_fast() -> None:
+    notes = ("Call 020 7946 0000 " + "x" * 20) * 500
+    notes = notes[:10_000]
+    inputs = _inputs(notes=notes)
+    text = "Call 020 7946 0000 or mail a@b.co"
+    once = _briefing(text)
+    many = _briefing(text)
+    many.items[0].sources = [Source(kind="task", id="t1")] * 40
+    started = time.perf_counter()
+    hits_many = check_items(many, inputs)
+    assert time.perf_counter() - started < 1.0
+    assert hits_many == check_items(once, inputs)
 
 
 def test_digit_pairs_that_look_like_years_are_flagged() -> None:
