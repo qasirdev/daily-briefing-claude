@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -22,6 +22,8 @@ from backend.app.features.approvals.executor import (
 )
 from backend.app.features.approvals.repo import expire_superseded
 from backend.app.features.approvals.tests.fakes import LossySessionmaker
+from backend.app.features.approvals.tests.test_repo import _briefing  # noqa: PLC2701
+from backend.app.features.briefing.store import SqlBriefingStore
 from backend.app.features.briefing.tests.fakes import RUN_DATE
 from backend.app.features.db.models import ActionExecution, ActionProposal, Task
 from backend.app.features.db.models import Briefing as BriefingRow
@@ -832,7 +834,8 @@ async def test_remember_recovery_after_replacement_finishes_written_line(
     clock = Clock()
     run_id, pid = await _seed(db_sessionmaker, "remember", _remember_args())
     await _crash_after_write(db_sessionmaker, memory, pid, clock)
-    await _replace(db_sessionmaker, run_id, expire=False)
+    await _replace(db_sessionmaker, run_id)  # with `expire_superseded`, as `save` does
+    assert (await _proposal(db_sessionmaker, pid)).status == "expired"
     executor = Executor(db_sessionmaker, memory=memory, clock=clock)
     assert await executor.execute(pid) == EXECUTED
     assert len(_file_lines(tmp_path)) == 1
@@ -880,6 +883,93 @@ async def test_undo_locks_proposal_before_apply_row(
         await holder.rollback()
     assert await asyncio.wait_for(undoing, 10) == EXECUTED
     assert _file_lines(tmp_path) == []
+
+
+@pytest.mark.db
+async def test_crash_then_real_replacement_then_reconcile_executes(
+    db_sessionmaker: Sessions, tmp_path: Path
+) -> None:
+    memory = MemoryFile(tmp_path)
+    clock = Clock()
+    _, pid = await _seed(db_sessionmaker, "remember", _remember_args())
+    await _crash_after_write(db_sessionmaker, memory, pid, clock)
+    new_run = await RunStore(db_sessionmaker).create_run(RUN_DATE, "v1")
+    await SqlBriefingStore(db_sessionmaker, tz="Europe/London").save(new_run, _briefing())
+    assert (await _proposal(db_sessionmaker, pid)).status == "expired"
+    executor = Executor(db_sessionmaker, memory=memory, clock=clock)
+    assert await executor.reconcile_pending() == 1
+    assert (await _proposal(db_sessionmaker, pid)).status == "executed"
+    assert len(_file_lines(tmp_path)) == 1
+    (apply,) = await _executions(db_sessionmaker, "apply")
+    assert apply.status == "executed"
+    assert await executor.reconcile_pending() == 0
+    assert await executor.undo(pid) == EXECUTED
+
+
+@pytest.mark.db
+async def test_reconcile_pending_without_marker_expires_dead_rows(
+    db_sessionmaker: Sessions, tmp_path: Path
+) -> None:
+    _, dead = await _seed(db_sessionmaker, "remember", _remember_args("Dead"), status="expired")
+    async with db_sessionmaker() as session:
+        session.add(
+            ActionExecution(
+                proposal_id=dead,
+                action="apply",
+                idempotency_key=idempotency_key(dead, _remember_args("Dead")),
+                status="pending",
+            )
+        )
+        await session.commit()
+    executor = Executor(db_sessionmaker, memory=MemoryFile(tmp_path), clock=Clock())
+    assert await executor.reconcile_pending() == 1
+    (apply,) = await _executions(db_sessionmaker, "apply")
+    assert (apply.status, apply.error_code) == ("failed", "expired")
+    assert _file_lines(tmp_path) == []
+    assert await Executor(db_sessionmaker, clock=Clock()).reconcile_pending() == 0  # no memory
+
+
+@pytest.mark.db
+async def test_reconcile_pending_leaves_live_unwritten_row_for_retry(
+    db_sessionmaker: Sessions, tmp_path: Path
+) -> None:
+    _, pid = await _seed(db_sessionmaker, "remember", _remember_args(), status="approved")
+    async with db_sessionmaker() as session:
+        session.add(
+            ActionExecution(
+                proposal_id=pid,
+                action="apply",
+                idempotency_key=idempotency_key(pid, _remember_args()),
+                status="pending",
+            )
+        )
+        await session.commit()
+    executor = Executor(db_sessionmaker, memory=MemoryFile(tmp_path), clock=Clock())
+    assert await executor.reconcile_pending() == 0
+    assert [e.status for e in await _executions(db_sessionmaker, "apply")] == ["pending"]
+    assert await executor.execute(pid) == EXECUTED
+
+
+@pytest.mark.db
+async def test_phase_two_does_not_append_when_proposal_expired_meanwhile(
+    db_sessionmaker: Sessions, tmp_path: Path
+) -> None:
+    _, pid = await _seed(db_sessionmaker, "remember", _remember_args())
+
+    async def expire_now(point: HookPoint) -> None:
+        if point == "after_pending_commit":
+            async with db_sessionmaker() as session:
+                await session.execute(
+                    update(ActionProposal).where(ActionProposal.id == pid).values(status="expired")
+                )
+                await session.commit()
+
+    memory = SpyMemory(tmp_path)
+    executor = Executor(db_sessionmaker, memory=memory, clock=Clock(), hook=expire_now)
+    assert await executor.approve(pid) == ActionResult("refused", "expired")
+    assert memory.appends == 0 and _file_lines(tmp_path) == []
+    (apply,) = await _executions(db_sessionmaker, "apply")
+    assert (apply.status, apply.error_code) == ("failed", "expired")
 
 
 # No database: the fresh-session re-read after a duplicate-key error loses its connection.

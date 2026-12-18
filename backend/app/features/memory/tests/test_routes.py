@@ -58,3 +58,29 @@ def test_memory_page_read_failure_message(tmp_path: Path) -> None:
     assert response.status_code == 200
     assert "Preferences could not be read." in response.text
     assert "No preferences yet." not in response.text
+
+
+class _CountingExecutor:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def reconcile_pending(self) -> int:
+        self.calls += 1
+        return 0
+
+
+def test_memory_page_reconciles_pending_rows_first(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    executor = _CountingExecutor()
+    client.app.state.executor = executor  # type: ignore[attr-defined]
+    assert client.get("/memory").status_code == 200
+    assert executor.calls == 1
+
+
+def test_startup_reconciles_pending_rows(tmp_path: Path) -> None:
+    app = create_app(make_settings(), None)
+    executor = _CountingExecutor()
+    app.state.executor = executor
+    with TestClient(app):
+        pass
+    assert executor.calls == 1

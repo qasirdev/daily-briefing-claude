@@ -173,6 +173,8 @@ class MemoryFile:
         entry = f"- {line} {marker(prefix)}\n".encode()
         with self._exclusive():
             data = self._read_bytes()
+            if self._has(data, prefix):
+                return  # already written (a second executor, or a retry): never twice
             if data and not data.endswith(b"\n"):
                 data += b"\n"
             if len(data) + len(entry) > MAX_BYTES:

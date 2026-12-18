@@ -18,7 +18,8 @@ Stores the action proposals the briefing model suggests, with their briefing, an
 - Proposals of a `needs_review` briefing are stored too; they are not cards until the briefing is published.
 
 - Executor: one transaction holds the task write, the `apply` row (unique key) and `proposal.status='executed'`; it locks the proposal row (`FOR UPDATE`) and re-checks inside. A commit that errors sets `unknown` only from the status read at the start (never over `executed`); a retry finds the keyed row first. All time decisions use the injected `clock()`.
-- `remember` is two-phase: commit a `pending` apply row (`ON CONFLICT DO NOTHING`), then in a new transaction lock the apply row (`FOR UPDATE`), append unless `has_marker`, and commit `executed`. Retry and a lost final commit run the same locked phase 2. Terminal: `memory_full`, `memory_line_invalid`; transient: `memory_io`. Undo removes the marked line; no line text is stored in the database.
+- `remember` is two-phase: commit a `pending` apply row (`ON CONFLICT DO NOTHING`), then in a new transaction lock the proposal then the apply row (`FOR UPDATE`), append unless `has_marker`, and commit `executed`. `_precheck` and `reconcile_pending()` (startup and `GET /memory`) settle a `pending` row from the marker first: present is `executed` even after expiry, absent and dead is `failed`/`expired`. Retry and a lost final commit run the same locked phase 2. Terminal: `memory_full`, `memory_line_invalid`; transient: `memory_io`. Undo removes the marked line; no line text is stored in the database.
+- Global lock order: the proposal row `FOR UPDATE`, then the apply row `FOR UPDATE`, in `execute`, `_precheck`, phase 2, `reconcile_pending` and `undo` (the `undo` row's foreign key takes `KEY SHARE` on the proposal).
 - Undo (24 h) applies the inverse only when the task still equals the `after` snapshot, else `changed_since`.
 
 ## Never

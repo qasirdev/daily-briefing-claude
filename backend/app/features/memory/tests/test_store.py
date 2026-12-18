@@ -274,3 +274,10 @@ def test_lock_timeout_is_an_oserror_within_bounds(tmp_path: Path) -> None:
         release.set()
         holder.join()
     memory.append_line("third", P2)  # the lock was released after the failure
+
+
+def test_append_twice_with_same_prefix_writes_one_line(tmp_path: Path) -> None:
+    memory = MemoryFile(tmp_path)
+    memory.append_line("Once", P1)
+    memory.append_line("Once", P1)
+    assert len((tmp_path / PREFERENCES_FILE).read_text(encoding="utf-8").splitlines()) == 1

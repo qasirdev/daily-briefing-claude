@@ -1,7 +1,9 @@
 """FastAPI app factory: login, session cookie, shared templates and static files."""
 
 import hmac
+import logging
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
@@ -94,7 +96,17 @@ def create_app(
         raise RuntimeError(f"{REQUIRED_MSG}: SESSION_SECRET needs {MIN_SECRET_LEN}+ characters")
     access_token = token.encode()
 
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    @asynccontextmanager
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        executor = application.state.executor
+        if executor is not None:
+            try:  # best effort: close any `remember` row a crash left `pending`
+                await executor.reconcile_pending()
+            except DB_CONNECTION_ERRORS:
+                logging.getLogger(__name__).warning("reconcile_pending_failed")
+        yield
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.sessionmaker = sessionmaker
     app.state.briefing_store = (
         SqlBriefingStore(sessionmaker, tz=settings.briefing_tz) if sessionmaker else None

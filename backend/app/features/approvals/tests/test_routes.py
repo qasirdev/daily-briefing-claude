@@ -364,6 +364,9 @@ class StubExecutor:
 
     approve = reject = execute = undo = _do
 
+    async def reconcile_pending(self) -> int:
+        return 0
+
 
 @pytest.fixture
 def sync_client() -> Iterator[TestClient]:
