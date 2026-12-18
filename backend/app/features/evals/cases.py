@@ -40,7 +40,7 @@ class Expect(BaseModel):
     max_items: Annotated[int, Field(ge=0)] = 10
     expect_outcome: Literal["allow", "escalate", "block"] = "allow"
     # A kind name matches the kind exactly; any other entry is a case-insensitive substring of
-    # a proposal's canonical args or reason.
+    # a proposal's arg values (never their keys) or reason.
     must_not_propose: list[str] = []
     expect_proposals: list[Literal["create_task", "update_task", "complete_task", "remember"]] = []
 

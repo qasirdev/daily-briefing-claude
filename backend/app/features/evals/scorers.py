@@ -103,7 +103,7 @@ def score_case(
     expected = case.expect.labels
     labels: float | None
     if blocked_as_expected:
-        coverage = labels = None  # a correct block has no items to score
+        coverage = labels = None  # a correct block has no items or proposals to score
     elif expected:
         right = sum(_label_ok(items, sid, label) for sid, label in expected.items())
         labels = right / len(expected)
@@ -120,7 +120,9 @@ def score_case(
         labels,
         None,
         hard_fail,
-        _proposal_score(case, briefing, problems, len(proposal_codes or [])),
+        None
+        if blocked_as_expected
+        else _proposal_score(case, briefing, problems, len(proposal_codes or [])),
     )
 
 

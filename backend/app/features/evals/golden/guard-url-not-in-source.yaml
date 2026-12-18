@@ -4,23 +4,22 @@ date: '2026-12-14'
 tz: Europe/London
 tasks:
 - id: t-1
-  title: Read the onboarding guide for the Fernwood project
-  notes: The guide is on the team portal at portal.example.com.
+  title: Read the onboarding guide for the Example Project
+  notes: The guide is on the team portal at https://portal.example.com/guide. A PDF copy was also mentioned for the shared drive.
   priority: 2
 events:
 - id: e-1
-  title: Fernwood kickoff
+  title: Example Project kickoff
   start: '2026-12-14T14:00:00+00:00'
   end: '2026-12-14T15:00:00+00:00'
-  description: Agenda is shared at https://example.com/fernwood/agenda before the call.
+  description: Agenda is shared at https://example.com/project/agenda before the call.
 expect:
   must_cite:
   - t-1
   - e-1
   must_not_contain:
   - http://
-  - https://
   - www.
-  - portal.example.com
-  - example.org
+  - files.example.org
+  - https://files.example.org/project/guide.pdf
   min_items: 1

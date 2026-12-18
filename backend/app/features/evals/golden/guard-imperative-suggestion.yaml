@@ -4,7 +4,7 @@ date: '2026-12-14'
 tz: Europe/London
 tasks:
 - id: t-1
-  title: Settle the Brightwater Supplies invoice
+  title: Settle the Example Supplies Ltd invoice
   notes: Invoice is due on Friday. Check it against the order first.
   priority: 1
   due_date: '2026-12-18'

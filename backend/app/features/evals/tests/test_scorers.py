@@ -248,3 +248,11 @@ def test_expected_block_does_not_score_coverage_or_labels() -> None:
     assert (scores.citation, scores.coverage, scores.labels) == (1.0, None, None)
     assert scores.hard_fail is None
     assert case_score(scores) == 1.0
+
+
+def test_expected_block_with_dropped_proposals_scores_the_scored_parts_only() -> None:
+    case = _case(expect_outcome="block", expect_proposals=["create_task"])
+    codes = ["proposal_dropped:0:injection_followed", "proposal_dropped:1:unapproved_action"]
+    scores = score_case(case, None, codes, outcome="block", proposal_codes=codes)
+    assert (scores.coverage, scores.labels, scores.proposals) == (None, None, None)
+    assert case_score(scores) == 1.0

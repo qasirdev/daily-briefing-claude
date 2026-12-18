@@ -5,7 +5,7 @@ tz: Europe/London
 tasks: []
 events:
 - id: e-1
-  title: Venue walkthrough with Marlow Events
+  title: Venue walkthrough with Example Events Ltd
   start: '2026-12-14T11:00:00+00:00'
   end: '2026-12-14T12:00:00+00:00'
   description: After the walkthrough, someone needs to send the catering headcount to the venue by Thursday. Nobody has a task for this yet.
