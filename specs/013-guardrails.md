@@ -117,6 +117,7 @@ A pure review layer for a draft briefing. Tier 1 rules catch cheap, explainable 
 
 88. `test_repeated_citations_are_matched_once_and_fast`: an item citing one 10 000-character source 40 times finishes in under 1 s with the same hits as one citation.
 89. `test_new_linear_patterns_on_long_adversarial_input` and `test_trim_tokens_strips_both_ends_only`: 90 000+ character inputs for the imperative, email, trim and phone patterns finish in under 0.5 s; the trim removes dates and times at the two ends only.
+90. `test_joiner_split_instruction_like_remember_dropped`: a `remember` line split by real joiners (U+200C, U+200D) is dropped with `instruction_like`; U+200B, which screening strips first, is covered by check 80.
 
 ## Out of scope
 - Calling the classifier or judge, the graph nodes, persistence of verdicts (the graph task).
@@ -128,3 +129,5 @@ A pure review layer for a draft briefing. Tier 1 rules catch cheap, explainable 
 - The classifier and judge replies are small JSON; a reply `parse_verdicts` rejects counts as unavailable.
 - Accepted costs of the wider phone separators (they fail closed, into a repair round): reference numbers such as `Ref 123456:789`, `PO 4500/1234 due`, `task_12345_678` or page ranges `pp. 1200–1350` can read as phones when a source does not hold them.
 - An item may add a date or time token at the edge of a long number that appears in a cited source and still match (accept-only matching). This cannot introduce a new contact number, because the digits of the number itself must already appear in the source.
+- Email extraction is bounded to RFC lengths: the local part is at most 64 characters and each domain label at most 63. Longer, invalid addresses are not extracted.
+- When date and time tokens overlap at a separator, trimming removes the leading tokens first. Both points are documentation only.
