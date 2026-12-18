@@ -1,0 +1,41 @@
+"""Standing rule 9: dependency updates arrive weekly and only for releases at least 14 days old."""
+
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+DEPENDABOT = Path(__file__).parents[3] / ".github" / "dependabot.yml"
+MIN_COOLDOWN_DAYS = 14
+ECOSYSTEMS = {"github-actions", "uv"}
+
+
+def _updates() -> list[dict[str, Any]]:
+    config = yaml.safe_load(DEPENDABOT.read_text(encoding="utf-8"))
+    assert config["version"] == 2
+    updates: list[dict[str, Any]] = config["updates"]
+    return updates
+
+
+def test_every_ecosystem_is_covered() -> None:
+    assert {u["package-ecosystem"] for u in _updates()} == ECOSYSTEMS
+
+
+def test_updates_run_weekly() -> None:
+    for update in _updates():
+        assert update["schedule"]["interval"] == "weekly", update["package-ecosystem"]
+
+
+def test_cooldown_is_at_least_14_days() -> None:
+    for update in _updates():
+        cooldown = update.get("cooldown") or {}
+        name = update["package-ecosystem"]
+        assert cooldown.get("default-days", 0) >= MIN_COOLDOWN_DAYS, name
+        for key in ("semver-major-days", "semver-minor-days", "semver-patch-days"):
+            assert cooldown.get(key, MIN_COOLDOWN_DAYS) >= MIN_COOLDOWN_DAYS, (name, key)
+        assert "include" not in cooldown and "exclude" not in cooldown, name
+
+
+def test_one_pull_request_per_bump() -> None:
+    for update in _updates():
+        assert "groups" not in update, update["package-ecosystem"]

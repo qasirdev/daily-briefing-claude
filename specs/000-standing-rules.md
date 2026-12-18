@@ -10,7 +10,7 @@ Every feature must keep these; reviewers cite them by number.
 6. Every run is traced: steps, tool calls, model, tokens, cost, verdict.
 7. Every external call has a timeout and a bounded retry. Writes are idempotent, so repeating them is safe.
 8. Every briefing item is labelled **observed** (from a source) or **suggested** (the model's inference).
-9. Dependencies are locked. GitHub Actions are pinned by SHA. CI produces an SBOM.
+9. Dependencies are locked. GitHub Actions are pinned by SHA. CI produces an SBOM. Dependabot proposes version updates once a week, only for releases at least 14 days old (cooldown), one PR per bump; security updates are not delayed.
 10. The agent that wrote code never reviews it alone. A reviewer with fresh context gives the verdict.
 11. One pull request does one thing.
 12. **Least privilege, shortest life** (agreed 2026-12-12): no agent (Claude Code while developing, or the
