@@ -1,7 +1,9 @@
 """FastAPI app factory: login, session cookie, shared templates and static files."""
 
 import hmac
+import logging
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
@@ -19,6 +21,7 @@ from backend.app.features.approvals.executor import Executor
 from backend.app.features.briefing.store import SqlBriefingStore
 from backend.app.features.config.settings import Settings
 from backend.app.features.db.session import DB_CONNECTION_ERRORS
+from backend.app.features.memory.store import MemoryFile
 from backend.app.features.runs.repo import RunStore
 from backend.app.features.runs.tracing import disable_third_party_tracing
 from backend.app.features.web.auth import (
@@ -93,13 +96,24 @@ def create_app(
         raise RuntimeError(f"{REQUIRED_MSG}: SESSION_SECRET needs {MIN_SECRET_LEN}+ characters")
     access_token = token.encode()
 
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    @asynccontextmanager
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        executor = application.state.executor
+        if executor is not None:
+            try:  # best effort: close any `remember` row a crash left `pending`
+                await executor.reconcile_pending()
+            except DB_CONNECTION_ERRORS:
+                logging.getLogger(__name__).warning("reconcile_pending_failed")
+        yield
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.sessionmaker = sessionmaker
     app.state.briefing_store = (
         SqlBriefingStore(sessionmaker, tz=settings.briefing_tz) if sessionmaker else None
     )
     app.state.run_store = RunStore(sessionmaker) if sessionmaker else None
-    app.state.executor = Executor(sessionmaker) if sessionmaker else None  # Task 12: memory=
+    app.state.memory = MemoryFile(settings.memory_path())
+    app.state.executor = Executor(sessionmaker, memory=app.state.memory) if sessionmaker else None
     app.state.allowed_hosts = list(settings.allowed_hosts)
     app.state.briefing_tz = settings.briefing_tz
     app.add_middleware(
@@ -113,14 +127,17 @@ def create_app(
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
     app.add_middleware(SecurityHeadersMiddleware)  # outermost: covers every response
     from backend.app.features.approvals.routes import router as approvals_router  # circular
+    from backend.app.features.memory.routes import router as memory_router  # circular
     from backend.app.features.tasks.routes import router as tasks_router  # circular otherwise
     from backend.app.features.web.pages import router as pages_router  # circular otherwise
 
     add_template_dir(WEB_DIR.parent / "tasks" / "templates")
     add_template_dir(WEB_DIR.parent / "approvals" / "templates")
+    add_template_dir(WEB_DIR.parent / "memory" / "templates")
     # Not include_router: the route-walk test needs plain APIRoute entries on the app.
     app.router.routes.extend(tasks_router.routes)
     app.router.routes.extend(approvals_router.routes)
+    app.router.routes.extend(memory_router.routes)
     app.router.routes.extend(pages_router.routes)
     app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
 

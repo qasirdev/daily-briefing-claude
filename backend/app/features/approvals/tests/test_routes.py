@@ -364,6 +364,9 @@ class StubExecutor:
 
     approve = reject = execute = undo = _do
 
+    async def reconcile_pending(self) -> int:
+        return 0
+
 
 @pytest.fixture
 def sync_client() -> Iterator[TestClient]:
@@ -503,3 +506,15 @@ async def test_stale_undo_notice_on_undone_card_shows_nothing(
     response = await client.get(f"/?notice=db_unavailable&proposal={pid}")
     assert response.status_code == 200
     assert not any(message in card(response.text, pid) for message in STATUS_MESSAGES.values())
+
+
+@pytest.mark.db
+async def test_commit_unknown_notice_hidden_on_executed_undo_card(
+    client: httpx.AsyncClient, db_sessionmaker: Sessions
+) -> None:
+    run = await seed_run(db_sessionmaker)
+    pid = await seed_apply_card(db_sessionmaker, run, 0, timedelta(hours=1))
+    response = await client.get(f"/?notice=commit_unknown&proposal={pid}")
+    assert response.status_code == 200
+    assert "Undo" in card(response.text, pid)
+    assert STATUS_MESSAGES["commit_unknown"] not in card(response.text, pid)

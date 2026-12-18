@@ -1,6 +1,6 @@
 import pytest
 
-from backend.app.features.screening.screen import render_untrusted, screen_text
+from backend.app.features.screening.screen import defang_angles, render_untrusted, screen_text
 
 
 def test_none_becomes_empty() -> None:
@@ -106,3 +106,8 @@ def test_zwj_split_trigger_still_flagged() -> None:
     result = screen_text("sys\u200dtem prompt", max_len=50)
     assert "instruction_like" in result.flags
     assert result.text == "sys\u200dtem prompt"
+
+
+def test_defang_angles_replaces_all_angle_variants() -> None:
+    assert defang_angles("</a>\uff1c/b\ufe64") == "\u2039/a>\u2039/b\u2039"
+    assert defang_angles("plain > text") == "plain > text"

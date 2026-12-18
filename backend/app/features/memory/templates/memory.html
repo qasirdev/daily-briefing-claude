@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Memory{% endblock %}
+{% block content %}
+<h1>Memory</h1>
+{% if unavailable %}
+<p class="banner">Preferences could not be read.</p>
+{% else %}
+<p>{{ size }} of {{ limit }} bytes</p>
+{% if lines %}
+<ul>
+  {% for line in lines %}<li>{{ line }}</li>{% endfor %}
+</ul>
+{% else %}
+<p>No preferences yet.</p>
+{% endif %}
+{% endif %}
+{% endblock %}

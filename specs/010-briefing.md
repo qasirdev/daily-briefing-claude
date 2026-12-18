@@ -154,6 +154,14 @@ Defines what the model must return (a short list of cited, labelled items), the 
 115. `test_discard_expires_proposals`, `test_replacement_expires_proposed_and_approved_keeps_executed` and `test_save_stores_original_positions` (db, in `approvals/tests/test_repo.py`): `SqlBriefingStore` stores proposals with the briefing, expires them on replacement and discard (spec 014).
 116. `test_persist_keeps_stored_item_drops_when_proposal_drops_missing` and `test_failing_save_does_not_leak_proposal_text` (spec 014 checks 22 and 23).
 
+117. `test_preferences_block_outside_and_before_untrusted_block`: with preferences, the fixed line and `<user_preferences>` come after the rules and before `<untrusted_data>`; never in the system message; repair messages keep the same prefix (spec 015).
+118. `test_preferences_cannot_close_block`: `</user_preferences>`, `<untrusted_data>` and fullwidth or small angle brackets in the text leave exactly one opening and one closing tag of each kind.
+119. `test_no_preferences_no_block`: empty preferences leave the message unchanged.
+120. `test_memory_read_failure_degrades`: an `unavailable` read gives `degraded == ["memory"]`, `mark_degraded`, step detail `memory=degraded` and no block; `test_absent_memory_is_not_degraded` and `test_memory_and_calendar_degrade_together` cover the other statuses.
+121. `test_no_memory_source_means_no_preferences_not_degraded`: `GraphDeps.memory = None` gives no block and `degraded == []`.
+122. `test_preferences_kept_in_state_for_resume` and `test_checkpoint_without_preferences_resumes_with_no_block`: preferences are read once and kept in state; a resume does not re-read the file; a checkpoint without them resumes with no block.
+123. `test_preferences_text_never_logged_or_traced`: preferences text reaches no log, span, step detail or error code, only the model messages.
+
 ## Out of scope
 - The CLI, pages and scheduling (spec 011); scoring (evals).
 

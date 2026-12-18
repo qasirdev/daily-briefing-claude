@@ -30,6 +30,7 @@ Calendar and task text is untrusted (standing rule 4). Before any model call it 
 14. `test_zwj_split_trigger_still_flagged`: a trigger split by ZWJ is flagged and the text keeps the ZWJ.
 
 (`test_render_defangs_keys_sets_and_objects` also covers fullwidth and small angle brackets.)
+15. `test_defang_angles_replaces_all_angle_variants`: `defang_angles` turns `<`, `\uff1c` and `\ufe64` into `\u2039`; `render_untrusted` uses it, and `render_preferences` (spec 015) reuses it.
 
 ## Out of scope
 - Blocking or rewriting flagged text; model-based screening.

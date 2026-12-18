@@ -56,6 +56,7 @@ from backend.app.features.guardrails.rules import (
     check_proposals,
 )
 from backend.app.features.llm.client import LlmClient, LlmError, LlmReply, LlmUsage
+from backend.app.features.memory.store import MemoryRead
 from backend.app.features.runs.limits import (
     LimitRecorder,
     MemoryLimitRecorder,
@@ -84,6 +85,7 @@ class BriefingState(TypedDict, total=False):
     problems: list[str]
     attempts: int
     outcome: str
+    preferences: str  # the memory file's text, read once; absent in older checkpoints
     degraded: list[str]  # input codes read as empty after a transient failure, e.g. "calendar"
     hits: list[dict[str, Any]]  # tier-1 rule hits: pos, code, fixable
     proposal_drops: list[dict[str, Any]]  # tier-1 proposal drops: original pos, code
@@ -98,6 +100,12 @@ class BriefingState(TypedDict, total=False):
 
 class DecisionMissingError(Exception):
     """`persist` was reached without a persistable review decision (message: the outcome)."""
+
+
+class PreferencesSource(Protocol):
+    """Where the user's preferences come from (`MemoryFile`)."""
+
+    def read(self) -> MemoryRead: ...
 
 
 class RunRecorder(StepRecorder, Protocol):
@@ -142,6 +150,8 @@ class GraphDeps:
     # None means unavailable: the review escalates instead of allowing (fail safe).
     classifier: LlmClient | None = None
     judge: LlmClient | None = None
+    # None means no preferences, not degraded (tests, evals).
+    memory: PreferencesSource | None = None
 
 
 def task_input(task: TaskOut) -> TaskInput:
@@ -355,6 +365,18 @@ def build_graph(deps: GraphDeps) -> StateGraph[BriefingState]:
                 events = []
                 degraded = ["calendar"]
                 result.detail.update(calendar="degraded", error=type(exc).__name__)
+            preferences = ""
+            if deps.memory is not None:
+                memory = deps.memory.read()
+                if memory.status == "unavailable":
+                    # Class-free and text-free: the file's content never reaches a detail (rule 2).
+                    degraded.append("memory")
+                    result.detail["memory"] = "degraded"
+                else:
+                    preferences = memory.text
+                    result.detail["memory"] = memory.status
+                    if memory.truncated:
+                        result.detail["memory_truncated"] = 1  # a code, never text
             if deps.runs is not None:
                 # Written every time: a clean re-run of this node (after a crash between an
                 # earlier `mark_degraded` and the checkpoint) clears the stale flag.
@@ -366,6 +388,7 @@ def build_graph(deps: GraphDeps) -> StateGraph[BriefingState]:
                     "events": [_event_dict(e) for e in events],
                 },
                 "degraded": degraded,
+                "preferences": preferences,
             }
 
     async def screen(state: BriefingState) -> BriefingState:
@@ -378,7 +401,9 @@ def build_graph(deps: GraphDeps) -> StateGraph[BriefingState]:
         result = StepResult()
         async with step(state, "generate", result):
             system, user = build_messages(
-                BriefingInputs.model_validate(state["inputs"]), degraded=state.get("degraded", [])
+                BriefingInputs.model_validate(state["inputs"]),
+                degraded=state.get("degraded", []),
+                preferences=state.get("preferences") or "",
             )
             reply = await call_llm(
                 state, "briefing", deps.llm, system, user, BRIEFING_JSON_SCHEMA, result
@@ -407,6 +432,7 @@ def build_graph(deps: GraphDeps) -> StateGraph[BriefingState]:
                 state["reply"],
                 state["problems"],
                 degraded=state.get("degraded", []),
+                preferences=state.get("preferences") or "",
             )
             reply = await call_llm(
                 state, "briefing", deps.llm, system, user, BRIEFING_JSON_SCHEMA, result

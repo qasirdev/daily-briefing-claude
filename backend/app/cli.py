@@ -53,6 +53,7 @@ from backend.app.features.evals.runner import (
     write_recordings,
 )
 from backend.app.features.llm.client import LlmClient, client_from_settings
+from backend.app.features.memory.store import MemoryFile
 from backend.app.features.runs.limits import RunLimits
 from backend.app.features.runs.repo import RunStore, RunView
 from backend.app.features.runs.tracing import disable_third_party_tracing
@@ -195,6 +196,7 @@ async def build_deps(settings: Settings) -> AsyncIterator[CliContext]:
                 store=SqlBriefingStore(maker, tz=settings.briefing_tz),
                 runs=runs,
                 limits=RunLimits.from_settings(settings),
+                memory=MemoryFile(settings.memory_path()),
             )
             yield CliContext(deps, saver)
     finally:

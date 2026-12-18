@@ -30,6 +30,8 @@ STATUS_MESSAGES: dict[str, str] = {
     "db_unavailable": "The database was unavailable; nothing was changed. You can retry.",
     "commit_unknown": "The result is unknown. Retry to find out; it never applies twice.",
     "memory_io": "Memory could not be written. You can retry.",
+    "memory_full": "Memory is full (4096 bytes); nothing was written.",
+    "memory_line_invalid": "That line cannot be stored in memory; nothing was written.",
 }
 
 
@@ -52,7 +54,12 @@ def _card(
     stored = STATUS_MESSAGES.get(view.error_code or "") if status in ("failed", "unknown") else None
     # A notice is for the action that just failed: drop it once the card has moved on
     # (for example an Undo notice on a card that is now `undone`).
+    # An uncertain-outcome notice only fits a card that can still be retried (or is failed or
+    # unknown); on an executed card that offers only Undo it is stale.
+    needs_retry = notice == "commit_unknown"
     if not (can_undo or retry or status in ("failed", "unknown")):
+        notice = None
+    elif needs_retry and not (retry or status in ("failed", "unknown")):
         notice = None
     return {
         "id": view.id,

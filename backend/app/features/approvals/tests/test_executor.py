@@ -3,11 +3,12 @@
 import asyncio
 import uuid
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -15,13 +16,18 @@ from backend.app.features.approvals.executor import (
     ActionResult,
     Executor,
     HookPoint,
+    idempotency_key,
+    memory_prefix,
     undo_key,
 )
 from backend.app.features.approvals.repo import expire_superseded
 from backend.app.features.approvals.tests.fakes import LossySessionmaker
+from backend.app.features.approvals.tests.test_repo import _briefing  # noqa: PLC2701
+from backend.app.features.briefing.store import SqlBriefingStore
 from backend.app.features.briefing.tests.fakes import RUN_DATE
 from backend.app.features.db.models import ActionExecution, ActionProposal, Task
 from backend.app.features.db.models import Briefing as BriefingRow
+from backend.app.features.memory.store import PREFERENCES_FILE, MemoryFile, marker
 from backend.app.features.runs.repo import RunStore
 
 Sessions = async_sessionmaker[AsyncSession]
@@ -556,4 +562,463 @@ async def test_undo_integrity_race_with_lost_connection_is_unknown() -> None:
     sessions = iter([_Dead(True), _Dead(False)])
     maker = cast(Sessions, lambda: next(sessions))
     result = await Executor(maker, clock=Clock()).undo(uuid.uuid4())
+    assert result == ActionResult("unknown", "commit_unknown")
+
+
+# --- remember: two-phase execution with locked, keyed recovery (spec 014) ---
+
+
+class SpyMemory(MemoryFile):
+    def __init__(self, directory: Path) -> None:
+        super().__init__(directory)
+        self.appends = 0
+
+    def append_line(self, line: str, prefix: str) -> None:
+        self.appends += 1
+        super().append_line(line, prefix)
+
+
+def _file_lines(directory: Path) -> list[str]:
+    path = directory / PREFERENCES_FILE
+    return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+
+def _remember_args(line: str = "Prefer mornings") -> dict[str, Any]:
+    return {"line": line}
+
+
+async def _add_proposal(
+    maker: Sessions, run_id: uuid.UUID, position: int, args: dict[str, Any]
+) -> uuid.UUID:
+    proposal_id = uuid.uuid4()
+    async with maker() as session:
+        session.add(
+            ActionProposal(
+                id=proposal_id,
+                run_id=run_id,
+                briefing_date=RUN_DATE,
+                position=position,
+                kind="remember",
+                args=args,
+                reason="Because",
+                status="approved",
+                expires_at=EXPIRES,
+            )
+        )
+        await session.commit()
+    return proposal_id
+
+
+@pytest.mark.db
+async def test_remember_appends_line_once(db_sessionmaker: Sessions, tmp_path: Path) -> None:
+    _, pid = await _seed(db_sessionmaker, "remember", _remember_args())
+    memory = SpyMemory(tmp_path)
+    executor = Executor(db_sessionmaker, memory=memory, clock=Clock())
+    assert await executor.approve(pid) == EXECUTED
+    assert await executor.execute(pid) == EXECUTED  # a repeat is a no-op
+    prefix = memory_prefix(idempotency_key(pid, _remember_args()))
+    assert _file_lines(tmp_path) == [f"- Prefer mornings {marker(prefix)}"]
+    assert memory.appends == 1
+    (apply,) = await _executions(db_sessionmaker, "apply")
+    assert (apply.status, apply.finished_at) == ("executed", NOW)
+    assert apply.inverse == {"op": "remove_memory_line", "prefix": prefix}
+    assert "mornings" not in str((apply.before, apply.after, apply.inverse, apply.target_id))
+    assert (await _proposal(db_sessionmaker, pid)).status == "executed"
+
+
+@pytest.mark.db
+async def test_remember_recovery_checks_marker(db_sessionmaker: Sessions, tmp_path: Path) -> None:
+    _, pid = await _seed(db_sessionmaker, "remember", _remember_args())
+    memory = SpyMemory(tmp_path)
+
+    async def crash(point: HookPoint) -> None:
+        if point == "after_memory_write":
+            raise RuntimeError("crash")
+
+    with pytest.raises(RuntimeError):
+        await Executor(db_sessionmaker, memory=memory, clock=Clock(), hook=crash).approve(pid)
+    (apply,) = await _executions(db_sessionmaker, "apply")
+    assert apply.status == "pending"
+    prefix = memory_prefix(idempotency_key(pid, _remember_args()))
+    assert memory.has_marker(prefix)
+    assert await Executor(db_sessionmaker, memory=memory, clock=Clock()).execute(pid) == EXECUTED
+    assert len(_file_lines(tmp_path)) == 1
+    assert memory.appends == 1
+    assert (await _proposal(db_sessionmaker, pid)).status == "executed"
+    assert [e.status for e in await _executions(db_sessionmaker, "apply")] == ["executed"]
+
+
+@pytest.mark.db
+async def test_remember_final_commit_lost_recovers(
+    db_sessionmaker: Sessions, tmp_path: Path
+) -> None:
+    _, pid = await _seed(db_sessionmaker, "remember", _remember_args())
+    memory = SpyMemory(tmp_path)
+    lossy = LossySessionmaker(db_sessionmaker, mode="before_commit", skip=2)
+    result = await Executor(lossy, memory=memory, clock=Clock()).approve(pid)
+    assert result == ActionResult("unknown", "commit_unknown")
+    proposal = await _proposal(db_sessionmaker, pid)
+    assert (proposal.status, proposal.error_code) == ("unknown", "commit_unknown")
+    assert len(_file_lines(tmp_path)) == 1
+    assert await Executor(db_sessionmaker, memory=memory, clock=Clock()).execute(pid) == EXECUTED
+    assert len(_file_lines(tmp_path)) == 1
+    assert memory.appends == 1
+
+
+@pytest.mark.db
+async def test_concurrent_remember_retries_append_once(
+    db_sessionmaker: Sessions, tmp_path: Path
+) -> None:
+    _, pid = await _seed(db_sessionmaker, "remember", _remember_args(), status="approved")
+    key = idempotency_key(pid, _remember_args())
+    async with db_sessionmaker() as session:
+        session.add(
+            ActionExecution(proposal_id=pid, action="apply", idempotency_key=key, status="pending")
+        )
+        await session.commit()
+    memory = SpyMemory(tmp_path)
+    first = Executor(db_sessionmaker, memory=memory, clock=Clock())
+    second = Executor(db_sessionmaker, memory=memory, clock=Clock())
+    results = await asyncio.gather(first.execute(pid), second.execute(pid))
+    assert list(results) == [EXECUTED, EXECUTED]
+    assert len(_file_lines(tmp_path)) == 1
+    assert memory.appends == 1
+    assert [e.status for e in await _executions(db_sessionmaker, "apply")] == ["executed"]
+
+
+@pytest.mark.db
+async def test_concurrent_remember_first_execute_appends_once(
+    db_sessionmaker: Sessions, tmp_path: Path
+) -> None:
+    _, pid = await _seed(db_sessionmaker, "remember", _remember_args(), status="approved")
+    memory = SpyMemory(tmp_path)
+    first = Executor(db_sessionmaker, memory=memory, clock=Clock())
+    second = Executor(db_sessionmaker, memory=memory, clock=Clock())
+    results = await asyncio.gather(first.execute(pid), second.execute(pid))
+    assert list(results) == [EXECUTED, EXECUTED]
+    assert len(_file_lines(tmp_path)) == 1
+    assert memory.appends == 1
+    assert await _count(db_sessionmaker, ActionExecution) == 1
+    assert (await _proposal(db_sessionmaker, pid)).status == "executed"
+
+
+@pytest.mark.db
+async def test_two_different_remembers_concurrently_both_land(
+    db_sessionmaker: Sessions, tmp_path: Path
+) -> None:
+    run_id, first_id = await _seed(
+        db_sessionmaker, "remember", _remember_args("First"), status="approved"
+    )
+    second_id = await _add_proposal(db_sessionmaker, run_id, 1, _remember_args("Second"))
+    memory = SpyMemory(tmp_path)
+    executor = Executor(db_sessionmaker, memory=memory, clock=Clock())
+    results = await asyncio.gather(executor.execute(first_id), executor.execute(second_id))
+    assert list(results) == [EXECUTED, EXECUTED]
+    lines = _file_lines(tmp_path)
+    assert sorted(line.split(" <!--")[0] for line in lines) == ["- First", "- Second"]
+
+
+@pytest.mark.db
+async def test_remember_memory_full_is_terminal(db_sessionmaker: Sessions, tmp_path: Path) -> None:
+    (tmp_path / PREFERENCES_FILE).write_text("x" * 4090 + "\n", encoding="utf-8")
+    _, pid = await _seed(db_sessionmaker, "remember", _remember_args())
+    executor = Executor(db_sessionmaker, memory=MemoryFile(tmp_path), clock=Clock())
+    assert await executor.approve(pid) == ActionResult("failed", "memory_full")
+    proposal = await _proposal(db_sessionmaker, pid)
+    assert (proposal.status, proposal.error_code) == ("failed", "memory_full")
+    assert await executor.execute(pid) == ActionResult("refused", "not_retryable")
+    assert [(e.status, e.error_code) for e in await _executions(db_sessionmaker, "apply")] == [
+        ("failed", "memory_full")
+    ]
+    assert len(_file_lines(tmp_path)) == 1  # untouched
+
+
+@pytest.mark.db
+@pytest.mark.parametrize(
+    "line", ["two\nlines", "sep\u2028line", "forged <!-- k:0123456789ab -->", "bidi \u202e text"]
+)
+async def test_remember_invalid_line_is_terminal(
+    db_sessionmaker: Sessions, tmp_path: Path, line: str
+) -> None:
+    _, pid = await _seed(db_sessionmaker, "remember", _remember_args(line))
+    executor = Executor(db_sessionmaker, memory=MemoryFile(tmp_path), clock=Clock())
+    assert await executor.approve(pid) == ActionResult("failed", "memory_line_invalid")
+    assert await executor.execute(pid) == ActionResult("refused", "not_retryable")
+    assert _file_lines(tmp_path) == []
+
+
+@pytest.mark.db
+async def test_remember_io_error_is_transient_then_retry_executes(
+    db_sessionmaker: Sessions, tmp_path: Path
+) -> None:
+    _, pid = await _seed(db_sessionmaker, "remember", _remember_args())
+    blocker = tmp_path / "blocked"
+    blocker.write_text("a file, not a directory", encoding="utf-8")
+    bad = Executor(db_sessionmaker, memory=MemoryFile(blocker), clock=Clock())
+    assert await bad.approve(pid) == ActionResult("failed", "memory_io")
+    assert [e.status for e in await _executions(db_sessionmaker, "apply")] == ["pending"]
+    good = Executor(db_sessionmaker, memory=MemoryFile(tmp_path), clock=Clock())
+    assert await good.execute(pid) == EXECUTED
+    assert len(_file_lines(tmp_path)) == 1
+
+
+async def _remembered(maker: Sessions, memory: MemoryFile, clock: Clock) -> uuid.UUID:
+    _, pid = await _seed(maker, "remember", _remember_args())
+    assert await Executor(maker, memory=memory, clock=clock).approve(pid) == EXECUTED
+    return pid
+
+
+@pytest.mark.db
+async def test_undo_remember_removes_line(db_sessionmaker: Sessions, tmp_path: Path) -> None:
+    memory = MemoryFile(tmp_path)
+    clock = Clock()
+    pid = await _remembered(db_sessionmaker, memory, clock)
+    memory.append_line("Other line", "ffffffffffff")
+    assert await Executor(db_sessionmaker, memory=memory, clock=clock).undo(pid) == EXECUTED
+    assert [line.split(" <!--")[0] for line in _file_lines(tmp_path)] == ["- Other line"]
+    (apply,) = await _executions(db_sessionmaker, "apply")
+    assert apply.status == "undone"
+    (undo,) = await _executions(db_sessionmaker, "undo")
+    assert (undo.status, undo.idempotency_key) == ("executed", undo_key(apply.idempotency_key))
+
+
+@pytest.mark.db
+async def test_undo_remember_already_removed_is_noop(
+    db_sessionmaker: Sessions, tmp_path: Path
+) -> None:
+    memory = MemoryFile(tmp_path)
+    clock = Clock()
+    pid = await _remembered(db_sessionmaker, memory, clock)
+    (tmp_path / PREFERENCES_FILE).write_text("", encoding="utf-8")  # removed by hand
+    assert await Executor(db_sessionmaker, memory=memory, clock=clock).undo(pid) == EXECUTED
+    assert [e.status for e in await _executions(db_sessionmaker, "apply")] == ["undone"]
+    assert [e.status for e in await _executions(db_sessionmaker, "undo")] == ["executed"]
+
+
+async def _crash_after_write(
+    maker: Sessions, memory: MemoryFile, pid: uuid.UUID, clock: Clock
+) -> None:
+    async def crash(point: HookPoint) -> None:
+        if point == "after_memory_write":
+            raise RuntimeError("crash")
+
+    with pytest.raises(RuntimeError):
+        await Executor(maker, memory=memory, clock=clock, hook=crash).approve(pid)
+    assert [e.status for e in await _executions(maker, "apply")] == ["pending"]
+
+
+@pytest.mark.db
+async def test_remember_recovery_after_expiry_finishes_written_line(
+    db_sessionmaker: Sessions, tmp_path: Path
+) -> None:
+    memory = MemoryFile(tmp_path)
+    clock = Clock()
+    _, pid = await _seed(db_sessionmaker, "remember", _remember_args())
+    await _crash_after_write(db_sessionmaker, memory, pid, clock)
+    clock.now = EXPIRES + timedelta(hours=1)
+    executor = Executor(db_sessionmaker, memory=memory, clock=clock)
+    assert await executor.execute(pid) == EXECUTED
+    assert len(_file_lines(tmp_path)) == 1
+    assert (await _proposal(db_sessionmaker, pid)).status == "executed"
+    (apply,) = await _executions(db_sessionmaker, "apply")
+    assert apply.status == "executed" and apply.inverse is not None
+    assert await executor.undo(pid) == EXECUTED
+    assert _file_lines(tmp_path) == []
+
+
+@pytest.mark.db
+async def test_remember_recovery_after_replacement_finishes_written_line(
+    db_sessionmaker: Sessions, tmp_path: Path
+) -> None:
+    memory = MemoryFile(tmp_path)
+    clock = Clock()
+    run_id, pid = await _seed(db_sessionmaker, "remember", _remember_args())
+    await _crash_after_write(db_sessionmaker, memory, pid, clock)
+    await _replace(db_sessionmaker, run_id)  # with `expire_superseded`, as `save` does
+    assert (await _proposal(db_sessionmaker, pid)).status == "expired"
+    executor = Executor(db_sessionmaker, memory=memory, clock=clock)
+    assert await executor.execute(pid) == EXECUTED
+    assert len(_file_lines(tmp_path)) == 1
+    assert await executor.undo(pid) == EXECUTED
+    assert _file_lines(tmp_path) == []
+
+
+@pytest.mark.db
+async def test_remember_pending_without_marker_after_expiry_is_expired(
+    db_sessionmaker: Sessions, tmp_path: Path
+) -> None:
+    _, pid = await _seed(db_sessionmaker, "remember", _remember_args(), status="approved")
+    key = idempotency_key(pid, _remember_args())
+    async with db_sessionmaker() as session:
+        session.add(
+            ActionExecution(proposal_id=pid, action="apply", idempotency_key=key, status="pending")
+        )
+        await session.commit()
+    clock = Clock(EXPIRES + timedelta(hours=1))
+    result = await Executor(db_sessionmaker, memory=MemoryFile(tmp_path), clock=clock).execute(pid)
+    assert result == ActionResult("refused", "expired")
+    assert _file_lines(tmp_path) == []
+    assert (await _proposal(db_sessionmaker, pid)).status == "expired"
+    (apply,) = await _executions(db_sessionmaker, "apply")
+    assert (apply.status, apply.error_code) == ("failed", "expired")
+
+
+@pytest.mark.db
+async def test_undo_locks_proposal_before_apply_row(
+    db_sessionmaker: Sessions, tmp_path: Path
+) -> None:
+    memory = MemoryFile(tmp_path)
+    clock = Clock()
+    pid = await _remembered(db_sessionmaker, memory, clock)
+    async with db_sessionmaker() as holder:
+        await holder.scalar(
+            select(ActionProposal.id).where(ActionProposal.id == pid).with_for_update()
+        )
+        undoing = asyncio.create_task(
+            Executor(db_sessionmaker, memory=memory, clock=clock).undo(pid)
+        )
+        await asyncio.sleep(0.5)
+        assert not undoing.done()  # waiting on the proposal row
+        assert len(_file_lines(tmp_path)) == 1  # nothing touched yet
+        await holder.rollback()
+    assert await asyncio.wait_for(undoing, 10) == EXECUTED
+    assert _file_lines(tmp_path) == []
+
+
+@pytest.mark.db
+async def test_crash_then_real_replacement_then_reconcile_executes(
+    db_sessionmaker: Sessions, tmp_path: Path
+) -> None:
+    memory = MemoryFile(tmp_path)
+    clock = Clock()
+    _, pid = await _seed(db_sessionmaker, "remember", _remember_args())
+    await _crash_after_write(db_sessionmaker, memory, pid, clock)
+    new_run = await RunStore(db_sessionmaker).create_run(RUN_DATE, "v1")
+    await SqlBriefingStore(db_sessionmaker, tz="Europe/London").save(new_run, _briefing())
+    assert (await _proposal(db_sessionmaker, pid)).status == "expired"
+    executor = Executor(db_sessionmaker, memory=memory, clock=clock)
+    assert await executor.reconcile_pending() == 1
+    assert (await _proposal(db_sessionmaker, pid)).status == "executed"
+    assert len(_file_lines(tmp_path)) == 1
+    (apply,) = await _executions(db_sessionmaker, "apply")
+    assert apply.status == "executed"
+    assert await executor.reconcile_pending() == 0
+    assert await executor.undo(pid) == EXECUTED
+
+
+@pytest.mark.db
+async def test_reconcile_pending_without_marker_expires_dead_rows(
+    db_sessionmaker: Sessions, tmp_path: Path
+) -> None:
+    _, dead = await _seed(db_sessionmaker, "remember", _remember_args("Dead"), status="expired")
+    async with db_sessionmaker() as session:
+        session.add(
+            ActionExecution(
+                proposal_id=dead,
+                action="apply",
+                idempotency_key=idempotency_key(dead, _remember_args("Dead")),
+                status="pending",
+            )
+        )
+        await session.commit()
+    executor = Executor(db_sessionmaker, memory=MemoryFile(tmp_path), clock=Clock())
+    assert await executor.reconcile_pending() == 1
+    (apply,) = await _executions(db_sessionmaker, "apply")
+    assert (apply.status, apply.error_code) == ("failed", "expired")
+    assert _file_lines(tmp_path) == []
+    assert await Executor(db_sessionmaker, clock=Clock()).reconcile_pending() == 0  # no memory
+
+
+@pytest.mark.db
+async def test_reconcile_pending_leaves_live_unwritten_row_for_retry(
+    db_sessionmaker: Sessions, tmp_path: Path
+) -> None:
+    _, pid = await _seed(db_sessionmaker, "remember", _remember_args(), status="approved")
+    async with db_sessionmaker() as session:
+        session.add(
+            ActionExecution(
+                proposal_id=pid,
+                action="apply",
+                idempotency_key=idempotency_key(pid, _remember_args()),
+                status="pending",
+            )
+        )
+        await session.commit()
+    executor = Executor(db_sessionmaker, memory=MemoryFile(tmp_path), clock=Clock())
+    assert await executor.reconcile_pending() == 0
+    assert [e.status for e in await _executions(db_sessionmaker, "apply")] == ["pending"]
+    assert await executor.execute(pid) == EXECUTED
+
+
+@pytest.mark.db
+async def test_phase_two_does_not_append_when_proposal_expired_meanwhile(
+    db_sessionmaker: Sessions, tmp_path: Path
+) -> None:
+    _, pid = await _seed(db_sessionmaker, "remember", _remember_args())
+
+    async def expire_now(point: HookPoint) -> None:
+        if point == "after_pending_commit":
+            async with db_sessionmaker() as session:
+                await session.execute(
+                    update(ActionProposal).where(ActionProposal.id == pid).values(status="expired")
+                )
+                await session.commit()
+
+    memory = SpyMemory(tmp_path)
+    executor = Executor(db_sessionmaker, memory=memory, clock=Clock(), hook=expire_now)
+    assert await executor.approve(pid) == ActionResult("refused", "expired")
+    assert memory.appends == 0 and _file_lines(tmp_path) == []
+    (apply,) = await _executions(db_sessionmaker, "apply")
+    assert (apply.status, apply.error_code) == ("failed", "expired")
+
+
+# No database: the fresh-session re-read after a duplicate-key error loses its connection.
+class _RaceSession:
+    """First session: an `approved` create_task whose commit hits a duplicate key."""
+
+    def __init__(self) -> None:
+        self._reads = iter(
+            [
+                SimpleNamespace(
+                    id=uuid.uuid4(),
+                    run_id=uuid.uuid4(),
+                    kind="create_task",
+                    args={"title": "x"},
+                    status="approved",
+                    error_code=None,
+                    expires_at=EXPIRES,
+                ),
+                None,  # no executed row yet
+                True,  # still published
+            ]
+        )
+
+    async def __aenter__(self) -> "_RaceSession":
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+    async def scalar(self, statement: Any) -> Any:
+        return next(self._reads)
+
+    def add(self, row: object) -> None:
+        return None
+
+    async def commit(self) -> None:
+        raise IntegrityError("INSERT", None, Exception("duplicate"))
+
+
+class _DeadReread(_RaceSession):
+    def __init__(self) -> None:
+        super().__init__()
+
+    async def scalar(self, statement: Any) -> Any:
+        raise OperationalError("SELECT", None, ConnectionError("lost"))
+
+
+async def test_recover_duplicate_connection_error_is_unknown() -> None:
+    sessions = iter([_RaceSession(), _DeadReread()])
+    maker = cast(Sessions, lambda: next(sessions))
+    result = await Executor(maker, clock=Clock()).execute(uuid.uuid4())
     assert result == ActionResult("unknown", "commit_unknown")
