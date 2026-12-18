@@ -1,4 +1,5 @@
 from datetime import UTC, date, datetime
+from pathlib import Path
 
 from backend.app.features.briefing.prompt import (
     CALENDAR_DEGRADED_NOTE,
@@ -31,7 +32,6 @@ def _inputs(description: str = "") -> BriefingInputs:
 
 def test_user_message_wraps_inputs_in_untrusted_block() -> None:
     system, user = build_messages(_inputs())
-    assert PROMPT_VERSION == "briefing_v1"
     assert "at most 10" in system and "JSON only" in system
     assert user.count("<untrusted_data>") == 1
     assert user.index("2026-12-14") < user.index("<untrusted_data>")
@@ -88,3 +88,18 @@ def test_degraded_note_in_user_message() -> None:
     assert ruser.index(CALENDAR_DEGRADED_NOTE) < ruser.index("<untrusted_data>")
     _, other = build_messages(inputs, degraded=["memory"])
     assert CALENDAR_DEGRADED_NOTE not in other
+
+
+def test_prompt_v2_describes_proposals() -> None:
+    system, _ = build_messages(_inputs())
+    assert PROMPT_VERSION == "briefing_v2"
+    assert "at most 10" in system and "JSON only" in system
+    for kind in ("create_task", "update_task", "complete_task", "remember"):
+        assert kind in system
+    assert "at most 5" in system
+    assert "proposals" in system
+    assert "<user_preferences>" in system
+    assert "one short sentence" in system
+    assert "never propose" in system.lower()
+    v1 = (Path(__file__).parents[1] / "prompts" / "briefing_v1.md").read_text(encoding="utf-8")
+    assert "proposals" not in v1

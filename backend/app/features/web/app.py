@@ -94,7 +94,9 @@ def create_app(
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.sessionmaker = sessionmaker
-    app.state.briefing_store = SqlBriefingStore(sessionmaker) if sessionmaker else None
+    app.state.briefing_store = (
+        SqlBriefingStore(sessionmaker, tz=settings.briefing_tz) if sessionmaker else None
+    )
     app.state.run_store = RunStore(sessionmaker) if sessionmaker else None
     app.state.allowed_hosts = list(settings.allowed_hosts)
     app.state.briefing_tz = settings.briefing_tz

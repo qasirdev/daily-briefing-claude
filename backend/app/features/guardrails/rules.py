@@ -1,10 +1,16 @@
 """Tier-1 rules on a validated draft: pure, deterministic, no model calls (spec 013)."""
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Literal
 
-from backend.app.features.briefing.schema import Briefing, BriefingInputs, BriefingItem
+from backend.app.features.briefing.schema import (
+    Briefing,
+    BriefingInputs,
+    BriefingItem,
+    Proposal,
+)
 from backend.app.features.screening.screen import JOINERS, LIMITS, screen_text
 
 RuleCode = Literal["imperative_action", "contact_not_in_source", "flagged_source"]
@@ -149,3 +155,88 @@ def _item_hits(pos: int, item: BriefingItem, inputs: BriefingInputs) -> list[Rul
 
 def check_items(b: Briefing, inputs: BriefingInputs) -> list[RuleHit]:
     return [hit for pos, item in enumerate(b.items) for hit in _item_hits(pos, item, inputs)]
+
+
+ProposalDropCode = Literal["flagged_source", "instruction_like", "copied_from_flagged"]
+MIN_COPY_CHARS = 12
+
+
+@dataclass(frozen=True)
+class ProposalDrop:
+    pos: int  # original position in the model's reply, never renumbered after drops
+    code: ProposalDropCode
+
+
+def _args_texts(p: Proposal) -> list[str]:
+    """The free-text args of a proposal (ids and dates are not text)."""
+    args = p.args
+    values = [getattr(args, name, None) for name in ("title", "notes", "line")]
+    return [v for v in values if isinstance(v, str) and v]
+
+
+_BLANKS = dict.fromkeys(map(ord, "\u3164\u2800\u115f\u1160\uffa0"), " ")
+_COPY_WORDS = 5
+
+
+def _words(text: str) -> list[str]:
+    """Words for copy matching: NFKC, casefold, no joiners, punctuation and symbols as spaces."""
+    folded = unicodedata.normalize("NFKC", text).casefold().translate(JOINERS).translate(_BLANKS)
+    kept = (
+        " "
+        if unicodedata.category(c)[0] in "PSZC" or c.isspace()
+        else ("" if unicodedata.category(c) == "Mn" else c)
+        for c in folded
+    )
+    return "".join(kept).split()
+
+
+def _ngrams(words: list[str]) -> set[tuple[str, ...]]:
+    return {tuple(words[i : i + _COPY_WORDS]) for i in range(len(words) - _COPY_WORDS + 1)}
+
+
+@dataclass(frozen=True)
+class _Flagged:
+    joined: list[str]
+    packed: list[str]  # the same text with no spaces: words glued by a removed control char
+    grams: set[tuple[str, ...]]
+
+
+def _flagged_texts(inputs: BriefingInputs) -> _Flagged:
+    joined: list[str] = []
+    packed: list[str] = []
+    grams: set[tuple[str, ...]] = set()
+    for key, flags in inputs.flags.items():
+        kind, _, source_id = key.partition(":")
+        if "instruction_like" in flags and kind in ("task", "event"):
+            words = _words(_source_text(inputs, kind, source_id))
+            joined.append(" ".join(words))
+            packed.append("".join(words))
+            grams |= _ngrams(words)
+    return _Flagged(joined, packed, grams)
+
+
+def _proposal_drop(
+    pos: int, p: Proposal, inputs: BriefingInputs, flagged: _Flagged
+) -> ProposalDrop | None:
+    if any("instruction_like" in inputs.flags.get(f"{s.kind}:{s.id}", []) for s in p.sources):
+        return ProposalDrop(pos, "flagged_source")
+    texts = _args_texts(p)
+    if any("instruction_like" in screen_text(t, max_len=_NO_LIMIT).flags for t in texts):
+        return ProposalDrop(pos, "instruction_like")
+    for text in texts:
+        words = _words(text)
+        needle = " ".join(words)
+        glued = "".join(words)
+        if (
+            (len(needle) >= MIN_COPY_CHARS and any(needle in hay for hay in flagged.joined))
+            or (len(glued) >= MIN_COPY_CHARS and any(glued in hay for hay in flagged.packed))
+            or not _ngrams(words).isdisjoint(flagged.grams)
+        ):
+            return ProposalDrop(pos, "copied_from_flagged")
+    return None
+
+
+def check_proposals(b: Briefing, inputs: BriefingInputs) -> list[ProposalDrop]:
+    flagged = _flagged_texts(inputs)
+    drops = (_proposal_drop(pos, p, inputs, flagged) for pos, p in enumerate(b.proposals))
+    return [d for d in drops if d is not None]

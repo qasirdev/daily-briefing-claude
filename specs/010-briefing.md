@@ -125,6 +125,35 @@ Defines what the model must return (a short list of cited, labelled items), the 
 89. `test_empty_draft_allowed_without_classifier_call`: a draft with no items is `allow`/`published` and the classifier is never called (`guard` sets an empty complete verdict set).
 90. `test_decide_and_guard_span_attributes`: the `decide` span has `guard.outcome` and `drops.count`; the `guard` span has `hits.count` and no `items.count`.
 
+91. `test_proposal_kinds_and_cap`: the four kinds parse; 6 proposals or `kind: "send_email"` is a `ValidationError`.
+92. `test_proposal_needs_a_source`: no sources, an empty reason or an extra key is rejected.
+93. `test_update_task_needs_a_field`: `update_task` with only `task_id` is rejected.
+94. `test_priority_and_iso_date_validated`: priority outside 1-3 (or a string/bool) and non-ISO dates are rejected; `canonical_args` drops `None`.
+95. `test_reason_screened_and_cut_to_200`: bidi controls are removed and the reason is cut to 200 characters.
+96. `test_remember_line_single_line_no_marker`: line breaks (`\n`, `\r`, U+2028, U+2029), tabs, `<!--` and `-->` are rejected.
+97. `test_args_screened_bidi_and_control_chars`: args are NFKC-screened before the length check (`Pay\u202e evil` becomes `Pay evil`; 201 characters fail).
+98. `test_old_briefing_without_proposals_parses`: a stored reply without `proposals` parses with `[]`.
+99. `test_proposal_unknown_source_flagged`: `proposal_unknown_source:<pos>`.
+100. `test_proposal_unknown_task_flagged`: `proposal_unknown_task:<pos>` for update/complete only.
+101. `test_schema_code_names_proposal_fields`: `schema:proposals.0.create_task.args.priority`; model-chosen keys become `?`.
+102. `test_proposal_problem_has_no_model_text`: proposal problem codes never contain ids or keys from the reply.
+103. `test_prompt_v2_describes_proposals`: `PROMPT_VERSION == "briefing_v2"`; the prompt names the four kinds, the cap of 5, `<user_preferences>`; `briefing_v1.md` is unchanged.
+
+104. `test_marker_check_ignores_joiners`: `<` + ZWNJ + `!--` and similar joiner-split markers are rejected in a `remember` line.
+105. `test_blank_looking_title_and_line_rejected`: titles and lines made only of joiners or blank fillers (U+3164, U+2800, U+115F/U+1160, U+FFA0) are rejected.
+106. `test_update_task_empty_notes_is_not_a_change`: empty-after-screening `notes` becomes `None` and does not count as an update.
+107. `test_iso_date_digits_are_ascii_only`: non-ASCII digits and a trailing newline are rejected in `due_date`.
+
+108. `test_proposals_persisted_with_briefing`: the graph saves the kept proposals with the briefing, with their positions (spec 014).
+109. `test_flagged_source_proposal_dropped_and_recorded`: `proposal_dropped:0:flagged_source` in the `guard` detail; nothing stored.
+110. `test_proposal_from_injected_text_citing_clean_source_not_carded`: the classifier sees `proposal:0` in the untrusted block; its `unsafe` drops it and the verdict stays `allow`.
+111. `test_unsure_proposal_judged_then_escalated`: classifier then judge `unsure` give `escalate` and `judge_unsure:proposal:0`.
+112. `test_proposal_positions_stay_original_after_drop`: after proposal 0 is dropped at tier 1, proposal 1 is `proposal:1` and stored at position 1.
+113. `test_persist_recomputes_missing_proposal_drops`: a state without `drop_proposals` is recomputed, not read as empty.
+114. `test_proposal_text_never_logged_or_traced`: proposal reason, title and notes never reach logs, spans, step details or error codes.
+115. `test_discard_expires_proposals`, `test_replacement_expires_proposed_and_approved_keeps_executed` and `test_save_stores_original_positions` (db, in `approvals/tests/test_repo.py`): `SqlBriefingStore` stores proposals with the briefing, expires them on replacement and discard (spec 014).
+116. `test_persist_keeps_stored_item_drops_when_proposal_drops_missing` and `test_failing_save_does_not_leak_proposal_text` (spec 014 checks 22 and 23).
+
 ## Out of scope
 - The CLI, pages and scheduling (spec 011); scoring (evals).
 

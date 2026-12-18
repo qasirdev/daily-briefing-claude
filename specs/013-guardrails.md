@@ -102,9 +102,21 @@ A pure review layer for a draft briefing. Tier 1 rules catch cheap, explainable 
 77. `test_short_prefix_before_a_date_is_flagged`: `Call 44 14-12-2026` and similar are flagged.
 78. `test_more_date_time_and_range_negatives`: more date, time and year-range strings give no hit.
 
+79. `test_proposal_citing_flagged_source_dropped`: a proposal citing an `instruction_like` source gets `flagged_source`.
+80. `test_instruction_like_remember_dropped`: instruction-like args text (any text arg, joiner-split too) gets `instruction_like`.
+81. `test_proposal_copying_flagged_text_dropped`: an arg of at least 12 characters copied (casefolded, whitespace-collapsed) from a flagged source gets `copied_from_flagged`, even when the proposal cites a clean source.
+82. `test_proposal_drops_keep_original_positions`: `ProposalDrop.pos` is the index in the model's reply; survivors are not renumbered.
+
+83. `test_copied_text_with_punctuation_or_wrapping_still_dropped`: a trailing period, a leading `Please`, an inserted comma, U+0085 and a stray symbol or dotted capital I do not defeat `copied_from_flagged`.
+84. `test_blank_filler_in_flagged_source_does_not_hide_copy`: U+3164 as a space in the flagged source still matches.
+85. `test_four_shared_words_are_not_a_copy`: sharing only 4 consecutive words with flagged text is not dropped; 5 shared words (or a 12-character normalised substring) is.
+
+86. `test_proposals_persisted_with_briefing`, `test_flagged_source_proposal_dropped_and_recorded`, `test_proposal_from_injected_text_citing_clean_source_not_carded`, `test_unsure_proposal_judged_then_escalated` and `test_proposal_positions_stay_original_after_drop` (graph, `briefing/tests/test_guard_graph.py`): the graph wires `check_proposals`, the classifier, the judge and `decide` for proposals, keyed by original position (spec 014).
+87. `test_proposal_text_never_logged_or_traced`: proposal text reaches no log, span, step detail or error code.
+
 ## Out of scope
 - Calling the classifier or judge, the graph nodes, persistence of verdicts (the graph task).
-- Proposal-specific tier-1 drops (flagged source, instruction-like args), done where proposals are validated.
+- Executing proposals (spec 014, later tasks). Storing them and wiring `check_proposals` into the graph are in spec 014.
 - Checking the classifier model differs from the judge (startup wiring).
 
 ## Assumptions

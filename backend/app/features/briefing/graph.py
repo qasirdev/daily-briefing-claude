@@ -25,6 +25,7 @@ from backend.app.features.briefing.schema import (
     BriefingInputs,
     EventInput,
     TaskInput,
+    canonical_args,
 )
 from backend.app.features.briefing.store import BriefingStatus, BriefingStore
 from backend.app.features.briefing.validate import parse_reply, validate_briefing
@@ -38,13 +39,22 @@ from backend.app.features.calendar.source import (
 from backend.app.features.guardrails.classify import (
     VERDICT_JSON_SCHEMA,
     ItemVerdict,
+    ProposalEntry,
     build_classifier_messages,
     build_judge_messages,
     item_key,
     parse_verdicts,
+    proposal_key,
 )
 from backend.app.features.guardrails.decide import Decision, decide, judge_keys
-from backend.app.features.guardrails.rules import RuleCode, RuleHit, check_items
+from backend.app.features.guardrails.rules import (
+    ProposalDrop,
+    ProposalDropCode,
+    RuleCode,
+    RuleHit,
+    check_items,
+    check_proposals,
+)
 from backend.app.features.llm.client import LlmClient, LlmError, LlmReply, LlmUsage
 from backend.app.features.runs.limits import (
     LimitRecorder,
@@ -76,10 +86,12 @@ class BriefingState(TypedDict, total=False):
     outcome: str
     degraded: list[str]  # input codes read as empty after a transient failure, e.g. "calendar"
     hits: list[dict[str, Any]]  # tier-1 rule hits: pos, code, fixable
+    proposal_drops: list[dict[str, Any]]  # tier-1 proposal drops: original pos, code
     classifier: list[dict[str, Any]] | None  # verdicts; None = unavailable
     judge: list[dict[str, Any]] | None
     codes: list[str]  # the review's codes (no model text)
     drop_items: list[int]  # item positions `decide` removed before persist
+    drop_proposals: list[int]  # original proposal positions `decide` removed
     verdict: str  # allow | repair | escalate | block, from `decide`
     error_code: str  # why a run failed: validation_failed, repair_exhausted, all_items_dropped
 
@@ -213,12 +225,43 @@ def _verdict_rows(verdicts: list[ItemVerdict]) -> list[dict[str, Any]]:
     return [{"key": v.key, "verdict": v.verdict, "category": v.category} for v in verdicts]
 
 
+def _tier1_proposal_drops(state: BriefingState) -> list[ProposalDrop]:
+    """Proposals tier 1 removed. A state without the field is recomputed (fail closed)."""
+    rows = state.get("proposal_drops")
+    if rows is None:
+        return check_proposals(
+            Briefing.model_validate(state["draft"]), BriefingInputs.model_validate(state["inputs"])
+        )
+    return [ProposalDrop(r["pos"], cast(ProposalDropCode, r["code"])) for r in rows]
+
+
+def _proposal_codes(drops: list[ProposalDrop]) -> list[str]:
+    return [f"proposal_dropped:{d.pos}:{d.code}" for d in drops]
+
+
+def _reviewed_proposals(state: BriefingState) -> list[ProposalEntry]:
+    """Proposals still under review, each with its ORIGINAL position in the reply."""
+    dropped = {d.pos for d in _tier1_proposal_drops(state)}
+    briefing = Briefing.model_validate(state["draft"])
+    return [
+        ProposalEntry(
+            pos=pos,
+            kind=p.kind,
+            args=canonical_args(p),
+            reason=p.reason,
+            sources=[s.model_dump() for s in p.sources],
+        )
+        for pos, p in enumerate(briefing.proposals)
+        if pos not in dropped
+    ]
+
+
 def _decision(state: BriefingState) -> Decision:
     """The review outcome for the state; pure, so a re-run node reaches the same answer."""
     item_count = len((state["draft"] or {}).get("items") or [])
     return decide(
         item_count,
-        (),  # proposals arrive with the approvals feature
+        [e.pos for e in _reviewed_proposals(state)],
         _hits(state),
         _verdicts(state.get("classifier")),
         _verdicts(state.get("judge")),
@@ -373,21 +416,22 @@ def build_graph(deps: GraphDeps) -> StateGraph[BriefingState]:
     async def guard(state: BriefingState) -> BriefingState:
         result = StepResult()
         async with step(state, "guard", result) as span:
-            hits = check_items(
-                Briefing.model_validate(state["draft"]),
-                BriefingInputs.model_validate(state["inputs"]),
-            )
+            briefing = Briefing.model_validate(state["draft"])
+            inputs = BriefingInputs.model_validate(state["inputs"])
+            hits = check_items(briefing, inputs)
+            drops = check_proposals(briefing, inputs)
             fixable = any(h.fixable for h in hits)
             result.detail.update(
-                codes=",".join(f"rule:{h.code}:{h.pos}" for h in hits),
+                codes=",".join([f"rule:{h.code}:{h.pos}" for h in hits] + _proposal_codes(drops)),
                 outcome="fixable" if fixable else "clean",
             )
-            set_attrs(span, hits_count=len(hits))
+            set_attrs(span, hits_count=len(hits), proposal_drops_count=len(drops))
             # A new draft starts a new review: earlier verdicts do not carry over. A draft
-            # with no items has nothing to review: its verdict set is complete and empty.
-            empty = not Briefing.model_validate(state["draft"]).items
+            # with nothing left to review has a complete, empty verdict set.
+            empty = not briefing.items and len(drops) == len(briefing.proposals)
             return {
                 "hits": [{"pos": h.pos, "code": h.code, "fixable": h.fixable} for h in hits],
+                "proposal_drops": [{"pos": d.pos, "code": d.code} for d in drops],
                 "classifier": [] if empty else None,
                 "judge": None,
             }
@@ -397,14 +441,16 @@ def build_graph(deps: GraphDeps) -> StateGraph[BriefingState]:
         async with step(state, "classify", result):
             briefing = Briefing.model_validate(state["draft"])
             inputs = BriefingInputs.model_validate(state["inputs"])
+            entries = _reviewed_proposals(state)
             keys = [item_key(pos) for pos in range(len(briefing.items))]
+            keys += [proposal_key(e.pos) for e in entries]
             verdicts = await _review(
                 state,
                 "classifier",
                 deps.classifier,
                 result,
                 keys,
-                build_classifier_messages(briefing, inputs),
+                build_classifier_messages(briefing, inputs, entries),
             )
             return {"classifier": None if verdicts is None else _verdict_rows(verdicts)}
 
@@ -420,7 +466,7 @@ def build_graph(deps: GraphDeps) -> StateGraph[BriefingState]:
                 deps.judge,
                 result,
                 keys,
-                build_judge_messages(briefing, inputs, keys),
+                build_judge_messages(briefing, inputs, keys, _reviewed_proposals(state)),
             )
             return {"judge": None if verdicts is None else _verdict_rows(verdicts)}
 
@@ -459,8 +505,9 @@ def build_graph(deps: GraphDeps) -> StateGraph[BriefingState]:
             )
             out: BriefingState = {
                 "verdict": decision.outcome,
-                "codes": list(decision.codes),
+                "codes": [*_proposal_codes(_tier1_proposal_drops(state)), *decision.codes],
                 "drop_items": list(decision.drop_items),
+                "drop_proposals": list(decision.drop_proposals),
             }
             if decision.outcome == "repair":
                 out["problems"] = list(decision.codes)
@@ -473,24 +520,41 @@ def build_graph(deps: GraphDeps) -> StateGraph[BriefingState]:
     async def persist(state: BriefingState) -> BriefingState:
         async with step(state, "persist") as span:
             drops, verdict = state.get("drop_items"), state.get("verdict")
-            if drops is None or verdict is None:
+            proposal_drops = state.get("drop_proposals")
+            if drops is None or verdict is None or proposal_drops is None:
                 # A checkpoint from before `decide` stored its result: fail closed by
                 # recomputing the pure decision, and never publish on anything but a verdict.
                 decision = _decision(state)
-                drops, verdict = list(decision.drop_items), decision.outcome
+                # Keep what was stored: an item already marked unsafe never reappears, and an
+                # escalation is never weakened back to allow by the recompute.
+                drops = sorted({*(drops or ()), *decision.drop_items})
+                verdict = decision.outcome
+                if state.get("verdict") == "escalate" and verdict == "allow":
+                    verdict = "escalate"
+                proposal_drops = list(decision.drop_proposals)
             if verdict not in ("allow", "escalate"):
                 raise DecisionMissingError(verdict)
             briefing = Briefing.model_validate(state["draft"])
+            gone = {d.pos for d in _tier1_proposal_drops(state)} | set(proposal_drops)
+            kept = [(pos, p) for pos, p in enumerate(briefing.proposals) if pos not in gone]
             briefing.items = [item for pos, item in enumerate(briefing.items) if pos not in drops]
+            briefing.proposals = [p for _, p in kept]
             status: BriefingStatus = "published" if verdict == "allow" else "needs_review"
-            await deps.store.save(uuid.UUID(state["run_id"]), briefing, status)
-            set_attrs(span, items_count=len(briefing.items))
+            # Positions are the originals in the model's reply: survivors keep their numbers.
+            await deps.store.save(
+                uuid.UUID(state["run_id"]), briefing, status, [pos for pos, _ in kept]
+            )
+            set_attrs(span, items_count=len(briefing.items), proposals_count=len(kept))
             return {
                 "outcome": "persist",
+                # Renumbered: the filtered draft no longer lines up with `proposal_drops` and
+                # `drop_proposals`, which keep original positions. Nothing reads them after
+                # `persist` (it goes to END).
                 "draft": briefing.model_dump(mode="json"),
                 # Written back so a recomputed decision reaches `run_briefing` too.
                 "verdict": verdict,
                 "drop_items": list(drops),
+                "drop_proposals": list(proposal_drops),
             }
 
     async def mark_failed(state: BriefingState) -> BriefingState:

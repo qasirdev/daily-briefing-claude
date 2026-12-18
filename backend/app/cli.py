@@ -192,7 +192,7 @@ async def build_deps(settings: Settings) -> AsyncIterator[CliContext]:
                 judge=client_from_settings(
                     settings, models=[settings.llm_judge_model], local_fallback=False
                 ),
-                store=SqlBriefingStore(maker),
+                store=SqlBriefingStore(maker, tz=settings.briefing_tz),
                 runs=runs,
                 limits=RunLimits.from_settings(settings),
             )

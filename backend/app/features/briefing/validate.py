@@ -11,12 +11,35 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import ValidationError
 
-from backend.app.features.briefing.schema import Briefing, BriefingInputs, EventInput
+from backend.app.features.briefing.schema import (
+    PROPOSAL_KINDS,
+    Briefing,
+    BriefingInputs,
+    EventInput,
+)
 
 _FENCE_RE = re.compile(r"^```(?:json)?[ \t]*\n?(.*?)\n?[ \t]*```$", re.DOTALL)
 # Field names of the briefing models; any other loc part came from the model's reply.
 _KNOWN_LOC_NAMES = frozenset(
-    {"date", "items", "text", "label", "sources", "priority", "kind", "id"}
+    {
+        "date",
+        "items",
+        "text",
+        "label",
+        "sources",
+        "priority",
+        "kind",
+        "id",
+        "proposals",
+        "args",
+        "reason",
+        "title",
+        "notes",
+        "due_date",
+        "task_id",
+        "line",
+        *PROPOSAL_KINDS,
+    }
 )
 _TIME_RE = re.compile(r"\b([01]?\d|2[0-3]):([0-5]\d)\b")
 
@@ -81,4 +104,12 @@ def validate_briefing(b: Briefing, inputs: BriefingInputs) -> list[str]:
             if f"{int(hour):02d}:{minute}" not in allowed:
                 problems.append(f"time_mismatch:{pos}")
                 break
+    for pos, proposal in enumerate(b.proposals):
+        if any(s.id not in (task_ids if s.kind == "task" else events) for s in proposal.sources):
+            problems.append(f"proposal_unknown_source:{pos}")
+        if (
+            proposal.kind in ("update_task", "complete_task")
+            and proposal.args.task_id not in task_ids
+        ):
+            problems.append(f"proposal_unknown_task:{pos}")
     return problems

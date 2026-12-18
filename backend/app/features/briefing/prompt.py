@@ -7,7 +7,7 @@ from pathlib import Path
 from backend.app.features.briefing.schema import BriefingInputs
 from backend.app.features.screening.screen import render_untrusted
 
-PROMPT_VERSION = "briefing_v1"
+PROMPT_VERSION = "briefing_v2"
 CALENDAR_DEGRADED_NOTE = (
     "Calendar data was unavailable today: do not say or imply that there are no events."
 )

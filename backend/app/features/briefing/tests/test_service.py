@@ -593,11 +593,17 @@ class _SaveFailsOnce(MemoryBriefingStore):
         super().__init__()
         self.failed = False
 
-    async def save(self, run_id: uuid.UUID, briefing: Any, status: Any = "published") -> None:
+    async def save(
+        self,
+        run_id: uuid.UUID,
+        briefing: Any,
+        status: Any = "published",
+        proposal_positions: Any = None,
+    ) -> None:
         if not self.failed:
             self.failed = True
             raise RuntimeError("crash")
-        await super().save(run_id, briefing, status)
+        await super().save(run_id, briefing, status, proposal_positions)
 
 
 async def test_recovered_escalation_records_escalate_verdict() -> None:
