@@ -404,6 +404,7 @@ def test_scaffolded_feature_passes_budget(tmp_path): scaffold_feature(tmp_path, 
   - `secrets`: checkout with `fetch-depth: 0` → `gitleaks/gitleaks-action` (`GITHUB_TOKEN` env)
   - `supply-chain`: `uv export --format requirements-txt --no-hashes > req.txt` → `uvx pip-audit -r req.txt --strict` → `anchore/sbom-action` with `format: cyclonedx-json`, `output-file: sbom.cdx.json`, `upload-artifact: true`
 - `dependabot.yml`: ecosystems `github-actions` and `uv`, `interval: weekly`, no grouping (IBM note: separate PRs per bump).
+  - Amended 2026-12-18: the shipped file had drifted to `interval: daily`. It is now weekly (Monday 06:00 Europe/London) with `cooldown.default-days: 14`, so only releases at least 14 days old are proposed. `backend/app/tests/test_dependabot_policy.py` pins the policy (standing rule 9).
 
 - [ ] **Step 1: Resolve the SHA for each action tag** with `gh api repos/<owner>/<repo>/commits/<tag> --jq .sha`, for actions/checkout, astral-sh/setup-uv, gitleaks/gitleaks-action and anchore/sbom-action (latest major of each). Write `uses: owner/repo@<sha> # <tag>`.
 - [ ] **Step 2: Run `make check`.** Expected: PASS (the pinned checker now scans real workflows). Then put one action back to a tag temporarily, confirm `make check` fails with `is not pinned to a commit SHA`, and restore it.

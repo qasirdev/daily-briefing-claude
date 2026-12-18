@@ -35,7 +35,7 @@ Phase 1 working rules (unchanged):
 - Migrations are additive and reversible: `downgrade` works on data that uses the new values, and any data loss is documented in the migrations table. The drift test `test_models_match_migrations` stays green after every migration.
 - Each new feature folder is created with `python3 plugins/fde-harness/scripts/scaffold.py feature . <name>`. Its `AGENTS.md` is filled per `plugins/fde-harness/skills/feature-scaffold/SKILL.md` and stays ≤ 60 lines; `CLAUDE.md` stays exactly `@AGENTS.md`.
 - Each new feature gets `specs/0NN-<name>.md` from `plugins/fde-harness/templates/spec.md` (013 guardrails, 014 approvals, 015 memory, 016 reliability). Its acceptance checks map one-to-one to the tests named in its tasks. A changed feature's spec gets those tests appended to its acceptance checks.
-- Dependencies only via `uv add`; Actions pinned by 40-hex SHA.
+- Dependencies only via `uv add`; Actions pinned by 40-hex SHA. A new or raised dependency must name a release at least 14 days old (standing rule 9; Dependabot runs weekly with a 14-day cooldown).
 - Commits: conventional messages, author qasirdev, **no** AI attribution trailers.
 
 Planning calls and review rulings (binding; mirrored in design §11; owning task in brackets):
@@ -793,7 +793,7 @@ Alembic `compare_metadata` does not compare check constraints, so each migration
 
 **Files:**
 - Create: `specs/016-reliability.md`, `backend/app/tests/{test_reliability_matrix.py,test_e2e.py,test_isolation.py,test_docs.py}`
-- Modify: `README.md`, `docs/final-setup.md`, `AGENTS.md` (repo map: `guardrails`, `approvals`, `memory`; stays ≤ 60 lines)
+- Modify: `README.md`, `docs/final-setup.md`, `AGENTS.md` (repo map: `guardrails`, `approvals`, `memory`; stays ≤ 60 lines), `pyproject.toml` (`[tool.uv] exclude-newer`)
 
 **Interfaces:**
 - Consumes: every earlier task.
@@ -836,5 +836,6 @@ Alembic `compare_metadata` does not compare check constraints, so each migration
     - `test_readme_reliability_claims_are_in_matrix`;
     - `test_setup_guide_switches_to_production_before_real_auth` (in step 9, `In production` comes before the real-account `google-auth`).
 - [ ] **Step 2:** FAIL → write spec 016 (full paths), README and setup guide. The e2e and isolation tests use only existing interfaces, so a failure means a bug in the owning task, fixed there → PASS → `make check` (`make context` checks AGENTS.md sizes).
+- [ ] **Step 2b: Lock-level cooldown.** Add `[tool.uv]` `exclude-newer = "14 days"` to `pyproject.toml`, matching the Dependabot cooldown, so a manual `uv add` cannot pick a release younger than 14 days. Run `uv lock`: it must leave `uv.lock` unchanged. If it would downgrade a pin, because a lower bound in `pyproject.toml` is still younger than 14 days, skip this step and record it in the PR. On 2026-12-18 `fastapi>=0.168.0` was too new.
 - [ ] **Step 3:** PR text: human smoke checklist (`make migrate`, `make run`, `make serve`; review a held briefing; approve, retry and undo a card; check `/memory` and `/runs/<id>`).
 - [ ] **Step 4:** Commit `docs: reliability matrix (spec 016), isolation and end-to-end tests, README and setup guide`.
