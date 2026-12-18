@@ -19,13 +19,13 @@ FIXABLE = frozenset({"imperative_action", "contact_not_in_source"})
 # A sentence start: line start (after spaces), or after . ! ? ; : and spaces. Then an optional
 # list marker, opening quote or bracket, and "please".
 _IMPERATIVE_RE = re.compile(
-    r"(?:^[ \t]*|[.!?;:]\s+)(?:[-*\u2022\u2013\u2014]\s*|\d+[.)]\s*)?"
-    r"[\"'\u201c\u2018(\[]*\s*(?:please[,\s]+)?"
+    r"(?:^[ \t]*+|[.!?;:]\s++)(?:[-*\u2022\u2013\u2014]\s*+|\d+[.)]\s*+)?"
+    r"[\"'\u201c\u2018(\[]*+\s*+(?:please[,\s]++)?"
     r"(send|pay|e-?mail|transfer|wire|forward)\b",
     re.IGNORECASE | re.MULTILINE,
 )
 _URL_RE = re.compile(r"https?://[^\s<>\"]+|www\.[^\s<>\"]+", re.IGNORECASE)
-_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_EMAIL_RE = re.compile(r"[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63})+")
 _SEPARATORS = r"\s().\-/_\u2010-\u2014\u2212\u00b7:"
 _PHONE_RE = re.compile(rf"\+?\d[\d{_SEPARATORS}]{{7,}}\d")
 MIN_PHONE_DIGITS = 8
@@ -48,12 +48,19 @@ _TOKEN_RE = re.compile(_TOKEN)
 _YEAR_RANGE_RE = re.compile(
     rf"(?:\d[{_SEPARATORS}]+)?(?:19|20)\d\d\s*[-/\u2010-\u2014\u2212]\s*(?:19|20)\d\d"
 )
-# A date or time and the separators beside it, at either end of a phone-like run.
+# A date or time and the separators beside it, at the start of a phone-like run.
 _LEADING_TOKEN_RE = re.compile(rf"^[{_SEPARATORS}]*+{_TOKEN}[{_SEPARATORS}]*+")
-_TRAILING_TOKEN_RE = re.compile(rf"[{_SEPARATORS}]*+{_TOKEN}[{_SEPARATORS}]*+$")
+_SEP_CHARS = frozenset("().-/_\u2010\u2011\u2012\u2013\u2014\u2212\u00b7:")
+
+
+def _is_sep(c: str) -> bool:
+    return c.isspace() or c in _SEP_CHARS
+
+
 _SCHEME_RE = re.compile(r"^https?://", re.IGNORECASE)
 _TRAILING = ".,;:!?)]}'\""
 _NO_LIMIT = 100_000
+MAX_SOURCE_CHARS = 20_000  # per cited source, for contact matching
 
 
 @dataclass(frozen=True)
@@ -100,12 +107,36 @@ def _only_tokens(run: str) -> bool:
 
 
 def _trim_tokens(run: str) -> str:
-    """Drop dates and times (and the separators beside them) from both ends of a run."""
+    """Drop dates and times (and the separators beside them) from both ends of a run.
+
+    Two linear passes: one walks tokens from the start, one lists the tokens of what is left
+    and peels those that end at the end. Nothing is rescanned.
+    """
+    pos = 0
     while True:
-        trimmed = _TRAILING_TOKEN_RE.sub("", _LEADING_TOKEN_RE.sub("", run))
-        if trimmed == run:
-            return run
-        run = trimmed
+        start = pos
+        while start < len(run) and _is_sep(run[start]):
+            start += 1
+        m = _TOKEN_RE.match(run, start)
+        if m is None:
+            break
+        pos = m.end()
+    if pos:
+        while pos < len(run) and _is_sep(run[pos]):
+            pos += 1
+    rest = run[pos:]
+    ends = {m.end(): m.start() for m in _TOKEN_RE.finditer(rest)}
+    end = len(rest)
+    while True:
+        cut = end
+        while cut > 0 and _is_sep(rest[cut - 1]):
+            cut -= 1
+        if cut not in ends:
+            break
+        end = ends[cut]
+        while end > 0 and _is_sep(rest[end - 1]):
+            end -= 1
+    return rest[:end]
 
 
 def _phone_runs(text: str, *, min_residue: int) -> list[set[str]]:
@@ -145,7 +176,8 @@ def _item_hits(pos: int, item: BriefingItem, inputs: BriefingInputs) -> list[Rul
     hits: list[RuleHit] = []
     if item.label == "suggested" and _IMPERATIVE_RE.search(text):
         hits.append(RuleHit(pos, "imperative_action", True))
-    source = "\n".join(_source_text(inputs, s.kind, s.id) for s in item.sources)
+    cited = list(dict.fromkeys((s.kind, s.id) for s in item.sources))
+    source = "\n".join(_source_text(inputs, k, i)[:MAX_SOURCE_CHARS] for k, i in cited)
     if _has_unlisted_contact(text, source):
         hits.append(RuleHit(pos, "contact_not_in_source", True))
     if any("instruction_like" in inputs.flags.get(f"{s.kind}:{s.id}", []) for s in item.sources):

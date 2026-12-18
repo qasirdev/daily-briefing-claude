@@ -972,6 +972,34 @@ async def test_phase_two_does_not_append_when_proposal_expired_meanwhile(
     assert (apply.status, apply.error_code) == ("failed", "expired")
 
 
+@pytest.mark.db
+async def test_phase_two_does_not_append_when_row_closed_meanwhile(
+    db_sessionmaker: Sessions, tmp_path: Path
+) -> None:
+    _, pid = await _seed(db_sessionmaker, "remember", _remember_args())
+
+    async def close_row(point: HookPoint) -> None:
+        if point == "after_pending_commit":
+            async with db_sessionmaker() as session:
+                await session.execute(
+                    update(ActionExecution)
+                    .where(ActionExecution.proposal_id == pid)
+                    .values(status="failed", error_code="expired")
+                )
+                await session.execute(
+                    update(ActionProposal).where(ActionProposal.id == pid).values(status="expired")
+                )
+                await session.commit()
+
+    memory = SpyMemory(tmp_path)
+    executor = Executor(db_sessionmaker, memory=memory, clock=Clock(), hook=close_row)
+    assert await executor.approve(pid) == ActionResult("refused", "expired")
+    assert memory.appends == 0 and _file_lines(tmp_path) == []
+    assert (await _proposal(db_sessionmaker, pid)).status == "expired"
+    (apply,) = await _executions(db_sessionmaker, "apply")
+    assert (apply.status, apply.error_code) == ("failed", "expired")
+
+
 # No database: the fresh-session re-read after a duplicate-key error loses its connection.
 class _RaceSession:
     """First session: an `approved` create_task whose commit hits a duplicate key."""

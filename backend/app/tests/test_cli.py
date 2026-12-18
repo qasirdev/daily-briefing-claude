@@ -144,7 +144,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> Env:
     monkeypatch.setattr(cli, "open_runs", open_runs)
     monkeypatch.setattr(cli, "build_deps", build_deps)
     monkeypatch.setattr(cli, "run_lock", run_lock)
-    monkeypatch.setattr(cli, "run_briefing", run_briefing)
+    monkeypatch.setattr("backend.app.features.briefing.service.run_briefing", run_briefing)
     monkeypatch.setattr(cli, "load_settings", lambda **_: make_settings())
     return state
 
@@ -283,8 +283,8 @@ async def test_build_deps_builds_classifier_and_judge_clients(
         built.append((models, local_fallback))
         return SimpleNamespace(models=models)
 
-    monkeypatch.setattr(cli, "postgres_checkpointer", checkpointer)
-    monkeypatch.setattr(cli, "client_from_settings", fake_client)
+    monkeypatch.setattr("backend.app.features.briefing.service.postgres_checkpointer", checkpointer)
+    monkeypatch.setattr("backend.app.features.llm.client.client_from_settings", fake_client)
     settings = make_settings()
     settings.openrouter_api_key = SecretStr("sk-or-test")
     async with cli.build_deps(settings) as ctx:
@@ -359,7 +359,7 @@ def test_concurrent_run_exits_when_lock_held(
 
     monkeypatch.setattr(cli, "open_runs", open_runs)
     monkeypatch.setattr(cli, "build_deps", build_deps)
-    monkeypatch.setattr(cli, "run_briefing", run_briefing)
+    monkeypatch.setattr("backend.app.features.briefing.service.run_briefing", run_briefing)
     with psycopg.connect(libpq_url(url), autocommit=True) as other:
         other.execute("SELECT pg_advisory_lock(%s)", (cli.RUN_LOCK_KEY,))
         assert cli.main(["run", "--date", "2026-12-14"]) == 0
@@ -467,7 +467,7 @@ async def test_build_deps_passes_run_limits_from_settings(
     async def checkpointer(settings: Settings) -> AsyncIterator[Any]:
         yield SimpleNamespace()  # no database: the engine below never connects
 
-    monkeypatch.setattr(cli, "postgres_checkpointer", checkpointer)
+    monkeypatch.setattr("backend.app.features.briefing.service.postgres_checkpointer", checkpointer)
     settings = make_settings()
     settings.openrouter_api_key = SecretStr("sk-or-test")
     settings.run_max_llm_calls = 4
@@ -486,7 +486,7 @@ async def test_build_deps_reads_memory_from_memory_dir(
     async def checkpointer(settings: Settings) -> AsyncIterator[Any]:
         yield SimpleNamespace()
 
-    monkeypatch.setattr(cli, "postgres_checkpointer", checkpointer)
+    monkeypatch.setattr("backend.app.features.briefing.service.postgres_checkpointer", checkpointer)
     settings = make_settings()
     settings.openrouter_api_key = SecretStr("sk-or-test")
     settings.memory_dir = str(tmp_path)
@@ -566,7 +566,10 @@ def test_google_auth_resolves_only_google_client_secrets(monkeypatch: pytest.Mon
 
     flow: list[tuple[str, str]] = []
     monkeypatch.setattr(cli, "load_settings", fake_load)
-    monkeypatch.setattr(cli, "run_google_auth", lambda cid, cs: flow.append((cid, cs)))
+    monkeypatch.setattr(
+        "backend.app.features.calendar.auth_cli.run_google_auth",
+        lambda cid, cs: flow.append((cid, cs)),
+    )
     assert cli.main(["google-auth"]) == 0
     assert flow == [("cid", "cs")]
     assert calls == ["svc-client-secret"]
@@ -730,7 +733,7 @@ def test_live_eval_refused_when_classifier_in_chain_or_equals_judge(
         raise AssertionError("an LLM client was built")
 
     monkeypatch.setattr(cli, "load_settings", load)
-    monkeypatch.setattr(cli, "client_from_settings", no_client)
+    monkeypatch.setattr("backend.app.features.llm.client.client_from_settings", no_client)
     monkeypatch.setattr("backend.app.features.evals.judge.client_from_settings", no_client)
     report = tmp_path / "report.json"
 
@@ -777,9 +780,9 @@ def test_live_eval_builds_one_client_per_role(
         )
 
     monkeypatch.setattr(cli, "load_settings", lambda **_: settings)
-    monkeypatch.setattr(cli, "client_from_settings", client)
-    monkeypatch.setattr(cli, "judge_from_settings", lambda _s: None)
-    monkeypatch.setattr(cli, "run_evals", fake_run_evals)
+    monkeypatch.setattr("backend.app.features.llm.client.client_from_settings", client)
+    monkeypatch.setattr("backend.app.features.evals.judge.judge_from_settings", lambda _s: None)
+    monkeypatch.setattr("backend.app.features.evals.runner.run_evals", fake_run_evals)
 
     assert cli.main(["eval", "--live", "--report", str(tmp_path / "r.json")]) == 0
 
@@ -793,3 +796,33 @@ def test_live_eval_builds_one_client_per_role(
     )
     assert isinstance(seen[0], RoleLlms)
     assert len({id(seen[0].briefing), id(seen[0].classifier), id(seen[0].judge)}) == 3
+
+
+def test_serve_command_import_graph_has_no_model_or_google_client() -> None:
+    """`serve` builds the app without importing the model client or the Google client."""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys\n"
+        "import backend.app.cli\n"
+        "from backend.app.features.web.app import create_app\n"
+        "from backend.app.features.web.testing import make_settings\n"
+        "create_app(make_settings(), None)\n"
+        "for name in ('openai', 'backend.app.features.llm.client',"
+        " 'backend.app.features.calendar.google'):\n"
+        "    print(name, name in sys.modules)\n"
+    )
+    out = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=Path(__file__).resolve().parents[3],
+        env={"PYTHONPATH": str(Path(__file__).resolve().parents[3]), "PATH": os.environ["PATH"]},
+    )
+    assert out.stdout.split("\n")[:3] == [
+        "openai False",
+        "backend.app.features.llm.client False",
+        "backend.app.features.calendar.google False",
+    ]

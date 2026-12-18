@@ -394,19 +394,24 @@ class Executor:
                 await mark_committing()
                 await session.commit()
                 return ActionResult("executed") if outcome == "executed" else _refused("expired")
-            if row.status not in ("executed", "undone"):
-                failure = await self._append_once(memory, line, prefix)
-                if failure is not None:
-                    return await self._fail_remember(
-                        session, proposal, row, failure, mark_committing
-                    )
-                await self._hit("after_memory_write")
-                await self._hit("before_final_commit")
-                row.status = "executed"
-                row.after = {"prefix": prefix}
-                row.inverse = {"op": "remove_memory_line", "prefix": prefix}
-                row.error_code = None
-                row.finished_at = now
+            if row.status != "pending":
+                # A concurrent precheck or reconcile already closed the row: never append and
+                # never flip the proposal; answer with the row's settled outcome.
+                if row.status in ("executed", "undone"):
+                    return ActionResult("executed")
+                if row.error_code == "expired":
+                    return _refused("expired")
+                return ActionResult("failed", row.error_code)
+            failure = await self._append_once(memory, line, prefix)
+            if failure is not None:
+                return await self._fail_remember(session, proposal, row, failure, mark_committing)
+            await self._hit("after_memory_write")
+            await self._hit("before_final_commit")
+            row.status = "executed"
+            row.after = {"prefix": prefix}
+            row.inverse = {"op": "remove_memory_line", "prefix": prefix}
+            row.error_code = None
+            row.finished_at = now
             proposal.status, proposal.error_code = "executed", None
             await mark_committing()
             await session.commit()  # releases the row lock

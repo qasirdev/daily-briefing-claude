@@ -28,7 +28,7 @@ Stores the action proposals the briefing model suggests, with their briefing, an
 - Log, trace or put in an error code a proposal `reason` or args (standing rule 2); ids, codes and counts only.
 - Commit inside a repo function; the caller owns the transaction.
 
-- Import `openai`, `llm.client` or `calendar.google` (directly or through `runs`/`briefing` imports): the web process never loads them; `test_boundaries.py` enforces it.
+- Import `openai`, `llm.client` or `calendar.google` (directly or through `runs`/`briefing` imports): the web process never loads them. `cli.py` imports them only inside `run`, `google-auth` and `eval`, so the `serve` entrypoint stays clean; `test_boundaries.py` and `test_serve_command_import_graph_has_no_model_or_google_client` enforce it.
 
 ## Test command
 `uv run pytest backend/app/features/approvals` (db tests need `TEST_DATABASE_URL`)

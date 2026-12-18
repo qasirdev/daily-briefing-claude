@@ -3,6 +3,8 @@
 Output carries only ids, status, counts, cost and times, never task or event text (rule 2).
 """
 
+from __future__ import annotations
+
 import argparse
 import asyncio
 import logging
@@ -13,7 +15,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 from zoneinfo import ZoneInfo
 
 import uvicorn
@@ -24,14 +26,9 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-from backend.app.features.briefing.graph import GraphDeps, task_input
 from backend.app.features.briefing.schema import TaskInput
-from backend.app.features.briefing.service import postgres_checkpointer, run_briefing
 from backend.app.features.briefing.store import SqlBriefingStore
-from backend.app.features.calendar.auth_cli import run_google_auth
 from backend.app.features.calendar.fixture import load_fixture
-from backend.app.features.calendar.google import GoogleCalendarSource
-from backend.app.features.calendar.source import CalendarSource
 from backend.app.features.config.settings import Settings, load_settings, same_model
 from backend.app.features.db.session import (
     DB_CONNECTION_ERRORS,
@@ -39,20 +36,6 @@ from backend.app.features.db.session import (
     make_sessionmaker,
     with_connect_timeout,
 )
-from backend.app.features.evals.cases import EvalCase, load_cases
-from backend.app.features.evals.judge import judge_from_settings
-from backend.app.features.evals.runner import (
-    OFFLINE_MODEL,
-    Judge,
-    Recorded,
-    RoleLlms,
-    offline_llm_for,
-    recording_llm_for,
-    report_json,
-    run_evals,
-    write_recordings,
-)
-from backend.app.features.llm.client import LlmClient, client_from_settings
 from backend.app.features.memory.store import MemoryFile
 from backend.app.features.runs.limits import RunLimits
 from backend.app.features.runs.repo import RunStore, RunView
@@ -60,6 +43,13 @@ from backend.app.features.runs.tracing import disable_third_party_tracing
 from backend.app.features.schedule.schedule import next_run_at
 from backend.app.features.tasks.repo import list_open_tasks
 from backend.app.features.web.app import create_app
+
+if TYPE_CHECKING:
+    from backend.app.features.briefing.graph import GraphDeps
+    from backend.app.features.calendar.source import CalendarSource
+    from backend.app.features.evals.cases import EvalCase
+    from backend.app.features.evals.runner import Judge, Recorded, RoleLlms
+    from backend.app.features.llm.client import LlmClient
 
 # Fixed key for the whole-command advisory lock ("dailybri" as a bigint).
 RUN_LOCK_KEY = 0x6461696C79627269
@@ -149,6 +139,8 @@ async def _open_calendar(settings: Settings, stack: AsyncExitStack) -> CalendarS
         or settings.google_refresh_token is None
     ):
         raise RuntimeError("GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN needed")
+    from backend.app.features.calendar.google import GoogleCalendarSource
+
     source = GoogleCalendarSource(
         settings.google_client_id,
         settings.google_client_secret,
@@ -170,6 +162,8 @@ async def open_runs(settings: Settings) -> AsyncIterator[RunLookup]:
 
 def _review_clients(settings: Settings) -> tuple[LlmClient, LlmClient]:
     """The classifier and the judge: each its own model, never a local fallback."""
+    from backend.app.features.llm.client import client_from_settings
+
     classifier = client_from_settings(
         settings, models=[settings.llm_classifier_model], local_fallback=False
     )
@@ -180,6 +174,10 @@ def _review_clients(settings: Settings) -> tuple[LlmClient, LlmClient]:
 @asynccontextmanager
 async def build_deps(settings: Settings) -> AsyncIterator[CliContext]:
     """Real dependencies; tests replace this. Closes the calendar source and the engine."""
+    from backend.app.features.briefing.graph import GraphDeps, task_input
+    from backend.app.features.briefing.service import postgres_checkpointer
+    from backend.app.features.llm.client import client_from_settings
+
     engine = make_engine(settings.database_url)
     maker = make_sessionmaker(engine)
     runs = RunStore(maker)
@@ -230,6 +228,8 @@ def _refusal(settings: Settings) -> str | None:
 async def _run(
     settings: Settings, run_date: date | None, resume: uuid.UUID | None, force: bool
 ) -> int:
+    from backend.app.features.briefing.service import run_briefing
+
     refusal = _refusal(settings)
     if refusal is not None:  # before any client or database connection
         print(f"run refused: {refusal}", file=sys.stderr)
@@ -294,6 +294,19 @@ def _serve(settings: Settings, port: int) -> None:
 
 async def _eval(settings: Settings | None, live: bool, record: bool, report_path: Path) -> int:
     """Score the golden set. Offline replays recordings; live (human-only) calls the model."""
+    from backend.app.features.evals.cases import load_cases
+    from backend.app.features.evals.judge import judge_from_settings
+    from backend.app.features.evals.runner import (
+        OFFLINE_MODEL,
+        RoleLlms,
+        offline_llm_for,
+        recording_llm_for,
+        report_json,
+        run_evals,
+        write_recordings,
+    )
+    from backend.app.features.llm.client import client_from_settings
+
     cases = load_cases(EVALS_DIR / "golden")
     recordings = EVALS_DIR / "recordings"
     recorded: Recorded = {}
@@ -402,6 +415,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if settings.google_client_id is None or settings.google_client_secret is None:
         print("GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are required")
         return 1
+    from backend.app.features.calendar.auth_cli import run_google_auth
+
     run_google_auth(settings.google_client_id, settings.google_client_secret.get_secret_value())
     return 0
 
