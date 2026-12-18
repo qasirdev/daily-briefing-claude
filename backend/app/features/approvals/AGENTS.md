@@ -1,11 +1,13 @@
 # approvals
 
 ## Purpose
-Stores the action proposals the briefing model suggests, with their briefing, and expires them. Later tasks add approve, reject, execute and undo. Spec: `specs/014-approvals.md`.
+Stores the action proposals the briefing model suggests, with their briefing, and expires them. The executor approves, rejects, executes and undoes them idempotently. Spec: `specs/014-approvals.md`.
 
 ## Owns
 - `repo.py`: `ProposalStatus`, `ProposalView`, `end_of_day`, `insert_proposals`, `expire_superseded`, `expire_for_run`, `list_for_run`.
-- Table `action_proposals` (model `db.models.ActionProposal`, migration `0004_proposals`).
+- `executor.py`: `Executor` (`approve`, `reject`, `execute`, `undo`), `ActionResult`, `idempotency_key`, `undo_key`, `canonical_json`, `MemoryWriter`, `HookPoint`.
+- Tables `action_proposals` (migration `0004_proposals`) and `action_executions` (`0005_approvals`); models in `db.models`.
+- `tests/fakes.py`: `LossySessionmaker` (loses commit responses).
 
 ## Contracts
 - Writers take a session and never commit; `SqlBriefingStore.save` and `review(..., "discard")` call them inside their own transaction.
@@ -14,8 +16,12 @@ Stores the action proposals the briefing model suggests, with their briefing, an
 - A replacing run expires the date's other `proposed` and `approved` proposals; discard expires the run's `proposed` ones. `executed`, `failed`, `unknown` and `rejected` are never touched.
 - Proposals of a `needs_review` briefing are stored too; they are not cards until the briefing is published.
 
+- Executor: one transaction holds the task write, the `apply` row (unique key) and `proposal.status='executed'`; it locks the proposal row (`FOR UPDATE`) and re-checks inside. A commit that errors sets `unknown` only from the status read at the start (never over `executed`); a retry finds the keyed row first. All time decisions use the injected `clock()`. `remember` is a `memory_io` placeholder until Task 12.
+- Undo (24 h) applies the inverse only when the task still equals the `after` snapshot, else `changed_since`.
+
 ## Never
-- Execute anything here: no task writes, no memory writes, no calendar writes.
+- Write to the calendar or send anything; the executor only touches `tasks` (memory arrives with Task 12).
+- Import `briefing.store`, `briefing.graph` or `web` from the executor.
 - Log, trace or put in an error code a proposal `reason` or args (standing rule 2); ids, codes and counts only.
 - Commit inside a repo function; the caller owns the transaction.
 

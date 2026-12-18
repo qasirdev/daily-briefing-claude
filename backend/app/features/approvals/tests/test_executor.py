@@ -1,0 +1,463 @@
+"""Acceptance checks for the executor in specs/014-approvals.md."""
+
+import asyncio
+import uuid
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+
+import pytest
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from backend.app.features.approvals.executor import (
+    ActionResult,
+    Executor,
+    HookPoint,
+    undo_key,
+)
+from backend.app.features.approvals.repo import expire_superseded
+from backend.app.features.approvals.tests.fakes import LossySessionmaker
+from backend.app.features.briefing.tests.fakes import RUN_DATE
+from backend.app.features.db.models import ActionExecution, ActionProposal, Task
+from backend.app.features.db.models import Briefing as BriefingRow
+from backend.app.features.runs.repo import RunStore
+
+Sessions = async_sessionmaker[AsyncSession]
+NOW = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
+EXPIRES = datetime(2026, 12, 15, 0, 0, tzinfo=UTC)
+EXECUTED = ActionResult("executed")
+
+
+class Clock:
+    def __init__(self, now: datetime = NOW) -> None:
+        self.now = now
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+async def _seed(
+    maker: Sessions,
+    kind: str = "create_task",
+    args: dict[str, Any] | None = None,
+    *,
+    status: str = "proposed",
+    error_code: str | None = None,
+    briefing_status: str = "published",
+) -> tuple[uuid.UUID, uuid.UUID]:
+    """A run with a briefing and one proposal. Returns (run id, proposal id)."""
+    run_id = await RunStore(maker).create_run(RUN_DATE, "v1")
+    proposal_id = uuid.uuid4()
+    async with maker() as session:
+        session.add(BriefingRow(run_id=run_id, briefing_date=RUN_DATE, status=briefing_status))
+        session.add(
+            ActionProposal(
+                id=proposal_id,
+                run_id=run_id,
+                briefing_date=RUN_DATE,
+                position=0,
+                kind=kind,
+                args=args if args is not None else {"title": "Book the room", "priority": 1},
+                reason="Because",
+                sources=["task:t1"],
+                status=status,
+                error_code=error_code,
+                expires_at=EXPIRES,
+            )
+        )
+        await session.commit()
+    return run_id, proposal_id
+
+
+async def _task(
+    maker: Sessions, *, status: str = "open", title: str = "Old", **fields: Any
+) -> uuid.UUID:
+    task_id = uuid.uuid4()
+    async with maker() as session:
+        session.add(Task(id=task_id, title=title, status=status, **fields))
+        await session.commit()
+    return task_id
+
+
+async def _count(maker: Sessions, model: type[Task] | type[ActionExecution]) -> int:
+    async with maker() as session:
+        return int(await session.scalar(select(func.count()).select_from(model)) or 0)
+
+
+async def _proposal(maker: Sessions, proposal_id: uuid.UUID) -> ActionProposal:
+    async with maker() as session:
+        return (
+            await session.scalars(select(ActionProposal).where(ActionProposal.id == proposal_id))
+        ).one()
+
+
+async def _task_row(maker: Sessions, task_id: uuid.UUID) -> Task | None:
+    async with maker() as session:
+        return await session.get(Task, task_id)
+
+
+async def _executions(maker: Sessions, action: str) -> list[ActionExecution]:
+    async with maker() as session:
+        rows = await session.scalars(
+            select(ActionExecution).where(ActionExecution.action == action)
+        )
+        return list(rows)
+
+
+async def _replace(maker: Sessions, old_run_id: uuid.UUID, *, expire: bool = True) -> None:
+    """Run B publishes a new briefing for the date, as `SqlBriefingStore.save` does."""
+    new_run = await RunStore(maker).create_run(RUN_DATE, "v1")
+    async with maker() as session:
+        old = (
+            await session.scalars(select(BriefingRow).where(BriefingRow.run_id == old_run_id))
+        ).one()
+        await session.delete(old)
+        await session.flush()
+        session.add(BriefingRow(run_id=new_run, briefing_date=RUN_DATE, status="published"))
+        if expire:
+            await expire_superseded(session, RUN_DATE, new_run)
+        await session.commit()
+
+
+@pytest.mark.db
+async def test_approve_then_execute_creates_task_once(db_sessionmaker: Sessions) -> None:
+    _, pid = await _seed(db_sessionmaker, args={"title": "Book", "notes": "n", "priority": 1})
+    clock = Clock()
+    assert await Executor(db_sessionmaker, clock=clock).approve(pid) == EXECUTED
+    async with db_sessionmaker() as session:
+        task = (await session.scalars(select(Task))).one()
+    assert (task.title, task.notes, task.priority, task.status) == ("Book", "n", 1, "open")
+    (apply,) = await _executions(db_sessionmaker, "apply")
+    assert (apply.status, apply.target_id, apply.finished_at) == ("executed", str(task.id), NOW)
+    assert apply.before is None
+    assert apply.after == {
+        "title": "Book",
+        "notes": "n",
+        "due_date": None,
+        "priority": 1,
+        "status": "open",
+    }
+    assert apply.inverse == {"op": "delete_task", "task_id": str(task.id)}
+    proposal = await _proposal(db_sessionmaker, pid)
+    assert (proposal.status, proposal.decided_at) == ("executed", NOW)
+
+
+@pytest.mark.db
+async def test_repeated_approve_is_refused_and_applies_nothing(db_sessionmaker: Sessions) -> None:
+    _, pid = await _seed(db_sessionmaker)
+    executor = Executor(db_sessionmaker, clock=Clock())
+    assert await executor.approve(pid) == EXECUTED
+    assert await executor.approve(pid) == ActionResult("refused", "not_proposed")
+    assert await _count(db_sessionmaker, Task) == 1
+    assert await _count(db_sessionmaker, ActionExecution) == 1
+
+
+@pytest.mark.db
+async def test_concurrent_approves_apply_once(db_sessionmaker: Sessions) -> None:
+    _, pid = await _seed(db_sessionmaker)
+    executor = Executor(db_sessionmaker, clock=Clock())
+    results = await asyncio.gather(executor.approve(pid), executor.approve(pid))
+    assert sorted(r.status for r in results) == ["executed", "refused"]
+    assert await _count(db_sessionmaker, Task) == 1
+    assert await _count(db_sessionmaker, ActionExecution) == 1
+
+
+@pytest.mark.db
+async def test_concurrent_executes_apply_once(db_sessionmaker: Sessions) -> None:
+    _, pid = await _seed(db_sessionmaker, status="approved")
+    executor = Executor(db_sessionmaker, clock=Clock())
+    results = await asyncio.gather(executor.execute(pid), executor.execute(pid))
+    assert all(r in (EXECUTED, ActionResult("refused", "not_retryable")) for r in results)
+    assert EXECUTED in results
+    assert await _count(db_sessionmaker, Task) == 1
+    assert await _count(db_sessionmaker, ActionExecution) == 1
+    assert (await _proposal(db_sessionmaker, pid)).status == "executed"
+
+
+@pytest.mark.db
+async def test_lost_response_after_commit_not_applied_twice(db_sessionmaker: Sessions) -> None:
+    _, pid = await _seed(db_sessionmaker)
+    lossy = LossySessionmaker(db_sessionmaker, mode="after_commit", skip=1)
+    result = await Executor(lossy, clock=Clock()).approve(pid)
+    assert result == ActionResult("unknown", "commit_unknown")
+    assert await _count(db_sessionmaker, Task) == 1  # the commit really happened
+    assert await Executor(db_sessionmaker, clock=Clock()).execute(pid) == EXECUTED
+    assert await _count(db_sessionmaker, Task) == 1
+    assert await _count(db_sessionmaker, ActionExecution) == 1
+    assert (await _proposal(db_sessionmaker, pid)).status == "executed"
+
+
+@pytest.mark.db
+async def test_retry_after_lost_commit_applies_once(db_sessionmaker: Sessions) -> None:
+    _, pid = await _seed(db_sessionmaker)
+    lossy = LossySessionmaker(db_sessionmaker, mode="before_commit", skip=1)
+    result = await Executor(lossy, clock=Clock()).approve(pid)
+    assert result == ActionResult("unknown", "commit_unknown")
+    proposal = await _proposal(db_sessionmaker, pid)
+    assert (proposal.status, proposal.error_code) == ("unknown", "commit_unknown")
+    assert await _count(db_sessionmaker, Task) == 0
+    assert await Executor(db_sessionmaker, clock=Clock()).execute(pid) == EXECUTED
+    assert await _count(db_sessionmaker, Task) == 1
+    assert await _count(db_sessionmaker, ActionExecution) == 1
+
+
+@pytest.mark.db
+async def test_retry_from_approved_after_crash_executes_once(db_sessionmaker: Sessions) -> None:
+    _, pid = await _seed(db_sessionmaker)
+
+    async def crash(point: HookPoint) -> None:
+        if point == "after_approve_commit":
+            raise RuntimeError("crash")
+
+    with pytest.raises(RuntimeError):
+        await Executor(db_sessionmaker, clock=Clock(), hook=crash).approve(pid)
+    assert (await _proposal(db_sessionmaker, pid)).status == "approved"
+    assert await _count(db_sessionmaker, ActionExecution) == 0
+    assert await Executor(db_sessionmaker, clock=Clock()).execute(pid) == EXECUTED
+    assert await _count(db_sessionmaker, Task) == 1
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("expire_helper", [True, False])
+async def test_retry_of_approved_after_replacement_expires(
+    db_sessionmaker: Sessions, expire_helper: bool
+) -> None:
+    run_id, pid = await _seed(db_sessionmaker, status="approved")
+    await _replace(db_sessionmaker, run_id, expire=expire_helper)
+    result = await Executor(db_sessionmaker, clock=Clock()).execute(pid)
+    assert result == ActionResult("refused", "expired")
+    assert (await _proposal(db_sessionmaker, pid)).status == "expired"
+    assert await _count(db_sessionmaker, Task) == 0
+
+
+@pytest.mark.db
+async def test_update_applies_only_proposed_fields(db_sessionmaker: Sessions) -> None:
+    task_id = await _task(
+        db_sessionmaker, notes="keep", due_date=date(2026, 12, 20), priority=3, title="Old"
+    )
+    _, pid = await _seed(db_sessionmaker, "update_task", {"task_id": str(task_id), "title": "New"})
+    assert await Executor(db_sessionmaker, clock=Clock()).approve(pid) == EXECUTED
+    task = await _task_row(db_sessionmaker, task_id)
+    assert task is not None
+    assert (task.title, task.notes, task.due_date, task.priority) == (
+        "New",
+        "keep",
+        date(2026, 12, 20),
+        3,
+    )
+    (apply,) = await _executions(db_sessionmaker, "apply")
+    assert apply.before is not None and apply.before["title"] == "Old"
+    assert apply.after is not None and apply.after["due_date"] == "2026-12-20"
+    assert apply.inverse == {
+        "op": "restore_task",
+        "task_id": str(task_id),
+        "fields": {"title": "Old"},
+    }
+
+
+@pytest.mark.db
+async def test_update_of_deleted_task_fails_terminal(db_sessionmaker: Sessions) -> None:
+    _, pid = await _seed(
+        db_sessionmaker, "update_task", {"task_id": str(uuid.uuid4()), "title": "New"}
+    )
+    executor = Executor(db_sessionmaker, clock=Clock())
+    assert await executor.approve(pid) == ActionResult("failed", "task_not_found")
+    proposal = await _proposal(db_sessionmaker, pid)
+    assert (proposal.status, proposal.error_code) == ("failed", "task_not_found")
+    assert await executor.execute(pid) == ActionResult("refused", "not_retryable")
+    assert await _count(db_sessionmaker, Task) == 0
+    assert await _count(db_sessionmaker, ActionExecution) == 0
+
+
+@pytest.mark.db
+async def test_complete_already_done_is_noop_executed(db_sessionmaker: Sessions) -> None:
+    task_id = await _task(db_sessionmaker, status="done")
+    _, pid = await _seed(db_sessionmaker, "complete_task", {"task_id": str(task_id)})
+    assert await Executor(db_sessionmaker, clock=Clock()).approve(pid) == EXECUTED
+    (apply,) = await _executions(db_sessionmaker, "apply")
+    assert apply.inverse == {"op": "noop"}
+    assert apply.before == apply.after
+    task = await _task_row(db_sessionmaker, task_id)
+    assert task is not None and task.status == "done"
+
+
+@pytest.mark.db
+async def test_approve_expired_refused(db_sessionmaker: Sessions) -> None:
+    _, pid = await _seed(db_sessionmaker)
+    late = Clock(EXPIRES)
+    result = await Executor(db_sessionmaker, clock=late).approve(pid)
+    assert result == ActionResult("refused", "expired")
+    assert (await _proposal(db_sessionmaker, pid)).status == "expired"
+    assert await _count(db_sessionmaker, Task) == 0
+
+
+@pytest.mark.db
+async def test_approve_after_replacement_refused(db_sessionmaker: Sessions) -> None:
+    run_id, pid = await _seed(db_sessionmaker)
+    await _replace(db_sessionmaker, run_id)
+    result = await Executor(db_sessionmaker, clock=Clock()).approve(pid)
+    assert result == ActionResult("refused", "expired")
+    assert await _count(db_sessionmaker, Task) == 0
+
+
+@pytest.mark.db
+async def test_approve_held_briefing_refused(db_sessionmaker: Sessions) -> None:
+    _, pid = await _seed(db_sessionmaker, briefing_status="needs_review")
+    result = await Executor(db_sessionmaker, clock=Clock()).approve(pid)
+    assert result == ActionResult("refused", "briefing_not_published")
+    assert (await _proposal(db_sessionmaker, pid)).status == "proposed"
+    assert await _count(db_sessionmaker, Task) == 0
+
+
+@pytest.mark.db
+async def test_approve_unknown_proposal_and_remember_without_memory(
+    db_sessionmaker: Sessions,
+) -> None:
+    executor = Executor(db_sessionmaker, clock=Clock())
+    assert await executor.approve(uuid.uuid4()) == ActionResult("refused", "not_found")
+    _, pid = await _seed(db_sessionmaker, "remember", {"line": "Prefer mornings"})
+    assert await executor.approve(pid) == ActionResult("refused", "memory_not_configured")
+    assert (await _proposal(db_sessionmaker, pid)).status == "proposed"
+
+
+@pytest.mark.db
+async def test_reject_sets_rejected(db_sessionmaker: Sessions) -> None:
+    _, pid = await _seed(db_sessionmaker)
+    executor = Executor(db_sessionmaker, clock=Clock())
+    assert await executor.reject(pid) == ActionResult("rejected")
+    proposal = await _proposal(db_sessionmaker, pid)
+    assert (proposal.status, proposal.decided_at) == ("rejected", NOW)
+    assert await executor.reject(pid) == ActionResult("refused", "not_proposed")
+    assert await executor.approve(pid) == ActionResult("refused", "not_proposed")
+    assert await _count(db_sessionmaker, Task) == 0
+
+
+@pytest.mark.db
+async def test_failed_transient_is_retryable(db_sessionmaker: Sessions) -> None:
+    _, pid = await _seed(db_sessionmaker, status="failed", error_code="db_unavailable")
+    assert await Executor(db_sessionmaker, clock=Clock()).execute(pid) == EXECUTED
+    proposal = await _proposal(db_sessionmaker, pid)
+    assert (proposal.status, proposal.error_code) == ("executed", None)
+    assert await _count(db_sessionmaker, Task) == 1
+    _, other = await _seed_second(db_sessionmaker)
+    assert await Executor(db_sessionmaker, clock=Clock()).execute(other) == ActionResult(
+        "refused", "not_retryable"
+    )
+
+
+async def _seed_second(maker: Sessions) -> tuple[uuid.UUID, uuid.UUID]:
+    """A `failed` proposal with a terminal code, on its own run (one briefing per date)."""
+    run_id = await RunStore(maker).create_run(RUN_DATE, "v1")
+    proposal_id = uuid.uuid4()
+    async with maker() as session:
+        session.add(
+            ActionProposal(
+                id=proposal_id,
+                run_id=run_id,
+                briefing_date=RUN_DATE,
+                position=0,
+                kind="create_task",
+                args={"title": "Other"},
+                reason="Because",
+                status="failed",
+                error_code="task_not_found",
+                expires_at=EXPIRES,
+            )
+        )
+        await session.commit()
+    return run_id, proposal_id
+
+
+async def _applied(maker: Sessions, kind: str, args: dict[str, Any], clock: Clock) -> uuid.UUID:
+    _, pid = await _seed(maker, kind, args)
+    assert await Executor(maker, clock=clock).approve(pid) == EXECUTED
+    return pid
+
+
+@pytest.mark.db
+async def test_undo_create_deletes_task(db_sessionmaker: Sessions) -> None:
+    clock = Clock()
+    pid = await _applied(db_sessionmaker, "create_task", {"title": "Book"}, clock)
+    (apply,) = await _executions(db_sessionmaker, "apply")
+    assert await Executor(db_sessionmaker, clock=clock).undo(pid) == EXECUTED
+    assert await _count(db_sessionmaker, Task) == 0
+    (apply,) = await _executions(db_sessionmaker, "apply")
+    assert apply.status == "undone"
+    (undo,) = await _executions(db_sessionmaker, "undo")
+    assert (undo.status, undo.idempotency_key) == ("executed", undo_key(apply.idempotency_key))
+    assert (await _proposal(db_sessionmaker, pid)).status == "executed"
+
+
+@pytest.mark.db
+async def test_undo_update_restores_fields(db_sessionmaker: Sessions) -> None:
+    clock = Clock()
+    task_id = await _task(db_sessionmaker, notes="keep", priority=3, title="Old")
+    args = {"task_id": str(task_id), "title": "New", "priority": 1}
+    pid = await _applied(db_sessionmaker, "update_task", args, clock)
+    assert await Executor(db_sessionmaker, clock=clock).undo(pid) == EXECUTED
+    task = await _task_row(db_sessionmaker, task_id)
+    assert task is not None
+    assert (task.title, task.notes, task.priority) == ("Old", "keep", 3)
+
+
+@pytest.mark.db
+async def test_undo_complete_reopens(db_sessionmaker: Sessions) -> None:
+    clock = Clock()
+    task_id = await _task(db_sessionmaker)
+    pid = await _applied(db_sessionmaker, "complete_task", {"task_id": str(task_id)}, clock)
+    task = await _task_row(db_sessionmaker, task_id)
+    assert task is not None and task.status == "done"
+    assert await Executor(db_sessionmaker, clock=clock).undo(pid) == EXECUTED
+    task = await _task_row(db_sessionmaker, task_id)
+    assert task is not None and task.status == "open"
+
+
+@pytest.mark.db
+async def test_undo_refused_when_changed_since(db_sessionmaker: Sessions) -> None:
+    clock = Clock()
+    pid = await _applied(db_sessionmaker, "create_task", {"title": "Book"}, clock)
+    async with db_sessionmaker() as session:
+        task = (await session.scalars(select(Task))).one()
+        task.title = "Edited by hand"
+        await session.commit()
+    result = await Executor(db_sessionmaker, clock=clock).undo(pid)
+    assert result == ActionResult("refused", "changed_since")
+    assert await _count(db_sessionmaker, Task) == 1
+    (apply,) = await _executions(db_sessionmaker, "apply")
+    assert apply.status == "executed"
+    assert await _executions(db_sessionmaker, "undo") == []
+
+
+@pytest.mark.db
+async def test_undo_create_of_gone_task_is_noop(db_sessionmaker: Sessions) -> None:
+    clock = Clock()
+    pid = await _applied(db_sessionmaker, "create_task", {"title": "Book"}, clock)
+    async with db_sessionmaker() as session:
+        await session.delete((await session.scalars(select(Task))).one())
+        await session.commit()
+    assert await Executor(db_sessionmaker, clock=clock).undo(pid) == EXECUTED
+    (apply,) = await _executions(db_sessionmaker, "apply")
+    assert apply.status == "undone"
+
+
+@pytest.mark.db
+async def test_undo_after_24h_refused(db_sessionmaker: Sessions) -> None:
+    clock = Clock()
+    pid = await _applied(db_sessionmaker, "create_task", {"title": "Book"}, clock)
+    executor = Executor(db_sessionmaker, clock=clock)
+    clock.now = NOW + timedelta(hours=24, seconds=1)
+    assert await executor.undo(pid) == ActionResult("refused", "undo_expired")
+    assert await _count(db_sessionmaker, Task) == 1
+    clock.now = NOW + timedelta(hours=24)  # the window is inclusive
+    assert await executor.undo(pid) == EXECUTED
+
+
+@pytest.mark.db
+async def test_repeated_undo_applies_once(db_sessionmaker: Sessions) -> None:
+    clock = Clock()
+    pid = await _applied(db_sessionmaker, "create_task", {"title": "Book"}, clock)
+    executor = Executor(db_sessionmaker, clock=clock)
+    assert await executor.undo(pid) == EXECUTED
+    assert await executor.undo(pid) == ActionResult("refused", "not_executed")
+    assert len(await _executions(db_sessionmaker, "undo")) == 1
+    assert await executor.undo(uuid.uuid4()) == ActionResult("refused", "not_executed")

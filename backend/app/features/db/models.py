@@ -1,4 +1,4 @@
-"""SQLAlchemy models for tasks, runs, briefings and action proposals (spec 003)."""
+"""SQLAlchemy models for tasks, runs, briefings, action proposals and executions (spec 003)."""
 
 import uuid
 from datetime import date, datetime
@@ -180,6 +180,35 @@ class ActionProposal(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class ActionExecution(Base):
+    """One apply or undo of a proposal. The unique key makes a repeat a no-op."""
+
+    __tablename__ = "action_executions"
+    __table_args__ = (
+        UniqueConstraint("idempotency_key", name="uq_action_executions_idempotency_key"),
+        CheckConstraint("action IN ('apply', 'undo')", name="ck_action_executions_action"),
+        CheckConstraint(
+            "status IN ('pending', 'executed', 'failed', 'unknown', 'undone')",
+            name="ck_action_executions_status",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    proposal_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("action_proposals.id", ondelete="CASCADE"), index=True
+    )
+    action: Mapped[str] = mapped_column(String(10))
+    idempotency_key: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(20))
+    target_id: Mapped[str | None] = mapped_column(String(256))
+    before: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    after: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    inverse: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    error_code: Mapped[str | None] = mapped_column(String)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 def include_app_object(
