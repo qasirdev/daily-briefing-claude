@@ -29,5 +29,25 @@
     {% endfor %}
   </tbody>
 </table>
+<h2>Proposals</h2>
+<table>
+  <thead><tr><th>Proposal</th><th>Kind</th><th>Status</th><th>Code</th><th>Created</th><th>Decided</th><th>Executions</th></tr></thead>
+  <tbody>
+    {% for entry in audit %}
+    <tr>
+      <td>{{ entry.proposal_id }}</td><td>{{ entry.kind }}</td><td>{{ entry.status }}</td>
+      <td>{{ entry.error_code or "" }}</td><td>{{ entry.created_at.isoformat() }}</td>
+      <td>{{ entry.decided_at.isoformat() if entry.decided_at else "" }}</td>
+      <td>
+        {% for e in entry.executions %}
+        <div>{{ e.action }} {{ e.status }}{% if e.error_code %} {{ e.error_code }}{% endif %} {{ e.created_at.isoformat() }}{% if e.finished_at %} to {{ e.finished_at.isoformat() }}{% endif %}</div>
+        {% endfor %}
+      </td>
+    </tr>
+    {% else %}
+    <tr><td colspan="7">No proposals.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
 <p><a href="/">Back to the briefing</a></p>
 {% endblock %}

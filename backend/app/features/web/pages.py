@@ -7,7 +7,10 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from backend.app.features.approvals.cards import build_cards
+from backend.app.features.approvals.repo import audit_for_run
 from backend.app.features.briefing.store import BriefingView, ReviewAction, ReviewOutcome
 from backend.app.features.runs.repo import RunView
 from backend.app.features.web.app import templates
@@ -44,7 +47,7 @@ def get_run_store(request: Request) -> RunReader:
     return store
 
 
-CONFLICT_MESSAGES = {
+REVIEW_CONFLICT_MESSAGES = {
     "already_reviewed": "This briefing was already reviewed.",
     "replaced": "This briefing changed; reload the page.",
     "expired": "This briefing is from an earlier day; it can no longer be reviewed.",
@@ -75,6 +78,8 @@ async def briefing_page(
     request: Request,
     store: Annotated[BriefingReader, Depends(get_briefing_store)],
     runs: Annotated[RunReader, Depends(get_run_store)],
+    notice: str | None = None,
+    proposal: str | None = None,
 ) -> Response:
     today = today_in_briefing_tz(request)
     view = await store.latest_for(today)
@@ -87,8 +92,13 @@ async def briefing_page(
         if view and view.status == "needs_review"
         else []
     )
+    cards = (
+        await build_cards(request.app.state.sessionmaker, view.run_id, utc_now(), notice, proposal)
+        if view and not older and view.status == "published"
+        else []
+    )
     return templates.TemplateResponse(
-        request, "briefing.html", {"view": view, "older": older, "codes": codes}
+        request, "briefing.html", {"view": view, "older": older, "codes": codes, "cards": cards}
     )
 
 
@@ -120,7 +130,7 @@ async def review_briefing(
         return templates.TemplateResponse(
             request, "not_found.html", {"what": "Briefing"}, status_code=404
         )
-    message = CONFLICT_MESSAGES[outcome]
+    message = REVIEW_CONFLICT_MESSAGES[outcome]
     return templates.TemplateResponse(
         request, "conflict.html", {"message": message}, status_code=409
     )
@@ -153,6 +163,10 @@ async def run_page(
     stopped_at = None
     if run.status == "failed" and run.steps and run.steps[-1].status != "ok":
         stopped_at = run.steps[-1].name
+    maker: async_sessionmaker[AsyncSession] | None = request.app.state.sessionmaker
+    audit = await audit_for_run(maker, run.id) if maker is not None else []
     return templates.TemplateResponse(
-        request, "run.html", {"run": run, "steps": steps, "stopped_at": stopped_at}
+        request,
+        "run.html",
+        {"run": run, "steps": steps, "stopped_at": stopped_at, "audit": audit},
     )

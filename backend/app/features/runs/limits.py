@@ -10,10 +10,9 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import TYPE_CHECKING, Literal, Protocol
 
-from backend.app.features.llm.client import LlmReply, LlmUsage
-
 if TYPE_CHECKING:
     from backend.app.features.config.settings import Settings
+    from backend.app.features.llm.client import LlmReply, LlmUsage
 
 BudgetCode = Literal["budget_calls", "budget_cost"]
 ReserveResult = Literal["ok", "budget_calls", "budget_cost"]
@@ -46,7 +45,7 @@ class LimitRecorder(Protocol):
         self, run_id: uuid.UUID, max_calls: int, max_cost: Decimal
     ) -> ReserveResult: ...
 
-    async def add_usage(self, run_id: uuid.UUID, usage: LlmUsage, model: str) -> Decimal: ...
+    async def add_usage(self, run_id: uuid.UUID, usage: "LlmUsage", model: str) -> Decimal: ...
 
 
 class MemoryLimitRecorder:
@@ -66,7 +65,7 @@ class MemoryLimitRecorder:
         self.calls += 1
         return "ok"
 
-    async def add_usage(self, run_id: uuid.UUID, usage: LlmUsage, model: str) -> Decimal:
+    async def add_usage(self, run_id: uuid.UUID, usage: "LlmUsage", model: str) -> Decimal:
         self.cost += usage.cost_usd
         return self.cost
 
@@ -75,8 +74,8 @@ async def limited_call(
     recorder: LimitRecorder,
     run_id: uuid.UUID,
     limits: RunLimits,
-    call: Callable[[], Awaitable[LlmReply]],
-) -> LlmReply:
+    call: Callable[[], Awaitable["LlmReply"]],
+) -> "LlmReply":
     """Reserve a call, make it, record its usage; raise when a budget is spent.
 
     A refused reservation raises before `call` is awaited. A reply that takes the run's

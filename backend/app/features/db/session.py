@@ -31,7 +31,7 @@ def with_connect_timeout(url: str, seconds: int = CONNECT_TIMEOUT_S) -> str:
 
 
 def make_engine(url: str) -> AsyncEngine:
-    return create_async_engine(with_connect_timeout(url), pool_pre_ping=True)
+    return create_async_engine(with_connect_timeout(url), pool_pre_ping=True, hide_parameters=True)
 
 
 def make_sessionmaker(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:

@@ -16,7 +16,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.features.briefing.schema import Proposal, Source, canonical_args
-from backend.app.features.db.models import ActionProposal
+from backend.app.features.db.models import ActionExecution, ActionProposal
 
 ProposalStatus = Literal[
     "proposed", "approved", "executed", "failed", "unknown", "rejected", "expired"
@@ -39,6 +39,28 @@ class ProposalView:
     expires_at: datetime
     created_at: datetime
     decided_at: datetime | None
+
+
+@dataclass(frozen=True)
+class ExecutionEntry:
+    action: str  # apply | undo
+    status: str
+    error_code: str | None
+    created_at: datetime
+    finished_at: datetime | None
+
+
+@dataclass(frozen=True)
+class AuditEntry:
+    """Ids, states, codes and timestamps of one proposal: never its reason or args."""
+
+    proposal_id: uuid.UUID
+    kind: str
+    status: str
+    error_code: str | None
+    created_at: datetime
+    decided_at: datetime | None
+    executions: list[ExecutionEntry]
 
 
 def end_of_day(day: date, tz: str) -> datetime:
@@ -146,4 +168,57 @@ async def list_for_run(
             decided_at=r.decided_at,
         )
         for r in rows
+    ]
+
+
+async def audit_for_run(
+    maker: async_sessionmaker[AsyncSession], run_id: uuid.UUID
+) -> list[AuditEntry]:
+    """Every proposal of the run with its apply and undo rows (the run page's audit trail)."""
+    async with maker() as session:
+        proposals = (
+            await session.execute(
+                select(
+                    ActionProposal.id,
+                    ActionProposal.kind,
+                    ActionProposal.status,
+                    ActionProposal.error_code,
+                    ActionProposal.created_at,
+                    ActionProposal.decided_at,
+                )
+                .where(ActionProposal.run_id == run_id)
+                .order_by(ActionProposal.position)
+            )
+        ).all()
+        executions = (
+            await session.execute(
+                select(
+                    ActionExecution.proposal_id,
+                    ActionExecution.action,
+                    ActionExecution.status,
+                    ActionExecution.error_code,
+                    ActionExecution.created_at,
+                    ActionExecution.finished_at,
+                )
+                .join(ActionProposal, ActionProposal.id == ActionExecution.proposal_id)
+                .where(ActionProposal.run_id == run_id)
+                .order_by(ActionExecution.created_at, ActionExecution.action)
+            )
+        ).all()
+    by_proposal: dict[uuid.UUID, list[ExecutionEntry]] = {}
+    for e in executions:
+        by_proposal.setdefault(e.proposal_id, []).append(
+            ExecutionEntry(e.action, e.status, e.error_code, e.created_at, e.finished_at)
+        )
+    return [
+        AuditEntry(
+            proposal_id=p.id,
+            kind=p.kind,
+            status=p.status,
+            error_code=p.error_code,
+            created_at=p.created_at,
+            decided_at=p.decided_at,
+            executions=by_proposal.get(p.id, []),
+        )
+        for p in proposals
     ]

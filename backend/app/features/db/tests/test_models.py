@@ -22,6 +22,7 @@ from backend.app import cli
 from backend.app.features.briefing import service
 from backend.app.features.config.settings import Settings
 from backend.app.features.db.models import (
+    ActionExecution,
     ActionProposal,
     Base,
     Briefing,
@@ -309,6 +310,91 @@ async def test_downgrade_drops_proposals_table(db_sessionmaker: Sessions) -> Non
             assert exists is None
     finally:
         _alembic("upgrade", "head")
+
+
+def _execution(proposal_id: Any, **values: Any) -> ActionExecution:
+    fields: dict[str, Any] = {
+        "proposal_id": proposal_id,
+        "action": "apply",
+        "idempotency_key": "a" * 64,
+        "status": "executed",
+    }
+    return ActionExecution(**{**fields, **values})
+
+
+async def _proposal_id(session: AsyncSession) -> Any:
+    run_id = (await _run(session)).id
+    proposal = _action_proposal(run_id)
+    session.add(proposal)
+    await session.commit()
+    return proposal.id
+
+
+@pytest.mark.db
+async def test_execution_key_unique(db_sessionmaker: Sessions) -> None:
+    async with db_sessionmaker() as session:
+        proposal_id = await _proposal_id(session)
+        execution = _execution(proposal_id)
+        session.add(execution)
+        await session.commit()
+        assert execution.created_at is not None
+        assert execution.finished_at is None
+        session.add(_execution(proposal_id, action="undo"))
+        with pytest.raises(IntegrityError, match="uq_action_executions_idempotency_key"):
+            await session.commit()
+        await session.rollback()
+        # Deleting the proposal deletes its executions.
+        await session.execute(sa.delete(ActionProposal).where(ActionProposal.id == proposal_id))
+        await session.commit()
+        assert (await session.execute(select(ActionExecution))).scalars().all() == []
+
+
+@pytest.mark.db
+async def test_execution_action_status_checks(db_sessionmaker: Sessions) -> None:
+    cases = (
+        ("action", "undo", "redo", "ck_action_executions_action"),
+        ("status", "undone", "bogus", "ck_action_executions_status"),
+    )
+    for n, (column, allowed, forbidden, constraint) in enumerate(cases):
+        async with db_sessionmaker() as session:
+            proposal_id = await _proposal_id(session)
+            key = f"{n}" * 64
+            session.add(_execution(proposal_id, idempotency_key=key, **{column: allowed}))
+            await session.commit()  # the boundary value is accepted
+            session.add(_execution(proposal_id, idempotency_key="f" * 64, **{column: forbidden}))
+            with pytest.raises(IntegrityError, match=constraint):
+                await session.commit()
+
+
+@pytest.mark.db
+async def test_downgrade_drops_executions_table(db_sessionmaker: Sessions) -> None:
+    async with db_sessionmaker() as session:
+        session.add(_execution(await _proposal_id(session)))
+        await session.commit()
+    try:
+        _alembic("downgrade", "0004")
+        async with db_sessionmaker() as session:
+            exists = await session.scalar(sa.text("SELECT to_regclass('action_executions')"))
+            assert exists is None
+            assert await session.scalar(sa.text("SELECT count(*) FROM action_proposals")) == 1
+    finally:
+        _alembic("upgrade", "head")
+
+
+def test_engine_hides_statement_parameters() -> None:
+    engine = make_engine("postgresql+psycopg://u:p@h:1/d")
+    assert engine.sync_engine.hide_parameters is True
+
+
+@pytest.mark.db
+async def test_statement_error_hides_bound_values(db_sessionmaker: Sessions) -> None:
+    marker = "SECRET-MARKER-7f3a"
+    async with db_sessionmaker() as session:
+        with pytest.raises(sa.exc.DBAPIError) as caught:
+            await session.execute(
+                sa.text("SELECT * FROM no_such_table WHERE title = :title"), {"title": marker}
+            )
+    assert marker not in str(caught.value)
 
 
 def test_include_app_object_skips_foreign_tables() -> None:

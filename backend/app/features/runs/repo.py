@@ -4,15 +4,17 @@ import uuid
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from sqlalchemy import ARRAY, String, any_, case, false, func, literal, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.features.db.models import Run, RunStep
-from backend.app.features.llm.client import LlmUsage
 from backend.app.features.runs.limits import TERMINAL_ERROR_CODES, ReserveResult
 from backend.app.features.runs.tracing import StepStatus
+
+if TYPE_CHECKING:
+    from backend.app.features.llm.client import LlmUsage
 
 
 @dataclass(frozen=True)
@@ -142,7 +144,7 @@ class RunStore:
             raise LookupError(f"unknown run {run_id}")
         return "budget_calls" if row.llm_calls >= max_calls else "budget_cost"
 
-    async def add_usage(self, run_id: uuid.UUID, usage: LlmUsage, model: str) -> Decimal:
+    async def add_usage(self, run_id: uuid.UUID, usage: "LlmUsage", model: str) -> Decimal:
         """Add one call's tokens and cost; return the run's cumulative cost.
 
         One UPDATE does the arithmetic and the models list in SQL, so concurrent calls

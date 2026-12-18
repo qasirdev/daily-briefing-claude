@@ -8,7 +8,7 @@ database. Spec: `specs/003-db.md`.
 - `models.py`: `Base`, `Task`, `Run`, `RunStep`, `Briefing`, `BriefingItem`, `ActionProposal`, `include_app_object`.
 - `session.py`: `make_engine`, `make_sessionmaker`, `libpq_url`, `CONNECT_TIMEOUT_S` (5), `with_connect_timeout`, `DB_CONNECTION_ERRORS`.
 - `migrations/` (Alembic, config in `/alembic.ini`), `/docker-compose.yml`, `/scripts/dev_db.sh`.
-- Tables: `tasks`, `runs`, `run_steps`, `briefings`, `briefing_items`, `action_proposals` (spec 014). No endpoints.
+- Tables: `tasks`, `runs`, `run_steps`, `briefings`, `briefing_items`, `action_proposals`, `action_executions` (spec 014). No endpoints.
 
 ## Contracts
 - `make_engine(url) -> AsyncEngine`; `make_sessionmaker(engine) -> async_sessionmaker`.
@@ -32,3 +32,4 @@ database. Spec: `specs/003-db.md`.
 `TEST_DATABASE_URL=postgresql+psycopg://briefing:briefing@localhost:54329/briefing`).
 
 ## Learnings
+- `make_engine` sets `hide_parameters=True`, so SQL parameters never appear in exception text (standing rule 2).

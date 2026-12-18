@@ -76,6 +76,10 @@ The scheduled `run` command that produces the day's briefing exactly once, the l
 50. `test_reason_codes_are_escaped` (db): a reason code containing `<` and `&` is rendered escaped.
 51. `test_review_after_midnight_refused` (db): a held briefing of yesterday gives 409 with the earlier-day text for Publish and Discard and stays `needs_review`.
 52. `test_review_expiry_uses_briefing_tz_across_dst` (db): with the clock at 2027-10-30 23:30 UTC (00:30 BST on 31 Oct), the 30 Oct briefing is refused and the 31 Oct one can be published.
+53. `test_cards_shown_with_buttons_by_state`, `test_card_reason_and_args_escaped`, `test_cards_hidden_for_held_briefing` (db): the confirm cards on `/` (spec 014, checks 53 to 57).
+54. `test_approve_route_executes_and_redirects`, `test_approve_twice_returns_409`, `test_route_responses_by_result`, `test_routes_require_login_and_same_origin`, `test_approve_during_db_outage_is_503` (spec 014, checks 58 to 65).
+55. `test_run_page_shows_steps_codes_and_audit` (db): the run page's proposal audit trail and step `attempts`; no proposal text.
+56. `test_web_import_graph_has_no_model_or_google_client` and `test_create_app_resolves_no_model_or_google_secret`: the web process imports and resolves no model or Google client or secret.
 
 ## Out of scope
 - The eval command (Task 13), scheduling the job (launchd), HTTPS, multi-user.
