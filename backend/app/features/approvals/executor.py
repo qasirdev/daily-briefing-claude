@@ -560,7 +560,7 @@ class Executor:
                     .with_for_update()
                 )
                 if applied is None:
-                    return _refused(await self._absent_or(session, proposal_id, "not_executed"))
+                    return _refused("not_executed")  # the proposal exists: it was locked above
                 apply_key = applied.idempotency_key
                 if applied.status == "undone":  # a repeat, or the retry of a lost response
                     if await self._undo_recorded(session, apply_key):
