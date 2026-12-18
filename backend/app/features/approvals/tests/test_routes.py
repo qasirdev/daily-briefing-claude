@@ -492,3 +492,14 @@ async def test_forged_notice_shows_nothing(
         assert not any(message in response.text for message in STATUS_MESSAGES.values())
         assert "<script>alert" not in response.text
         assert "not_a_code" not in response.text
+
+
+@pytest.mark.db
+async def test_stale_undo_notice_on_undone_card_shows_nothing(
+    client: httpx.AsyncClient, db_sessionmaker: Sessions
+) -> None:
+    run = await seed_run(db_sessionmaker)
+    pid = await seed_apply_card(db_sessionmaker, run, 0, timedelta(hours=1), "undone")
+    response = await client.get(f"/?notice=db_unavailable&proposal={pid}")
+    assert response.status_code == 200
+    assert not any(message in card(response.text, pid) for message in STATUS_MESSAGES.values())

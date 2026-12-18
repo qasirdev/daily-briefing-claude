@@ -50,6 +50,10 @@ def _card(
         status == "failed" and view.error_code in TRANSIENT_CODES
     )
     stored = STATUS_MESSAGES.get(view.error_code or "") if status in ("failed", "unknown") else None
+    # A notice is for the action that just failed: drop it once the card has moved on
+    # (for example an Undo notice on a card that is now `undone`).
+    if not (can_undo or retry or status in ("failed", "unknown")):
+        notice = None
     return {
         "id": view.id,
         "kind": KIND_LABELS.get(view.kind, view.kind),
