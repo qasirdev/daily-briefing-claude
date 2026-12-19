@@ -22,9 +22,9 @@
 </table>
 </div>
 {% if older %}
-<p><a href="/runs?before={{ older | urlencode }}">Older</a></p>
+<p><a href="/runs?before={{ older.before | urlencode }}&amp;before_id={{ older.before_id | urlencode }}">Older</a></p>
 {% endif %}
 {% else %}
-<p>No runs yet.</p>
+<p>{% if paged %}No older runs.{% else %}No runs yet.{% endif %}</p>
 {% endif %}
 {% endblock %}

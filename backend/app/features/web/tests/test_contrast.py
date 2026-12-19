@@ -16,7 +16,13 @@ TOKEN_PAIRS: list[tuple[str, str, float]] = [
     ("--danger", "--bg", 4.5),
     ("--ok", "--bg", 4.5),
     ("--warn", "--bg", 4.5),
+    ("--accent", "--bg", 4.5),
+    ("--accent", "--surface", 4.5),
+    ("--text-muted", "--surface", 4.5),
+    ("--ok", "--surface", 4.5),
+    ("--warn", "--surface", 4.5),
     ("--border", "--bg", 3.0),
+    ("--border", "--surface", 3.0),
     ("--focus", "--bg", 3.0),
 ]
 TOKENS = [
@@ -106,6 +112,11 @@ def test_layout_has_viewport_meta_and_no_fixed_width_over_360px() -> None:
         text = template.read_text()
         if "<html" in text:
             assert '<meta name="viewport" content="width=device-width, initial-scale=1">' in text
+    assert "overflow-wrap: anywhere" in _rules("main")
+    for template in (WEB_DIR.parent / "web").parent.glob("*/templates/*.html"):
+        for style in re.findall(r'style="([^"]*)"', template.read_text()):
+            for size in re.findall(r"width\s*:\s*(\d+(?:\.\d+)?)px", style):
+                assert float(size) <= 360, template.name
     for match in re.finditer(r"(?<![-\w])(min-width|width)\s*:\s*([\d.]+)(px|rem|em)", CSS):
         size = float(match.group(2)) * (1 if match.group(3) == "px" else 16)
         assert size <= 360, match.group(0)

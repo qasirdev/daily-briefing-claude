@@ -12,14 +12,14 @@
   </p>
   {% if card.message %}<p class="banner">{{ card.message }}</p>{% endif %}
   {% if card.can_decide %}
-  <form method="post" action="/proposals/{{ card.id }}/approve"><button type="submit">Approve<span class="visually-hidden"> {{ card.kind }}</span></button></form>
-  <form method="post" action="/proposals/{{ card.id }}/reject"><button type="submit">Reject<span class="visually-hidden"> {{ card.kind }}</span></button></form>
+  <form method="post" action="/proposals/{{ card.id }}/approve"><button type="submit" aria-label="Approve: {{ card.kind }}">Approve</button></form>
+  <form method="post" action="/proposals/{{ card.id }}/reject"><button type="submit" aria-label="Reject: {{ card.kind }}">Reject</button></form>
   {% endif %}
   {% if card.can_retry %}
-  <form method="post" action="/proposals/{{ card.id }}/retry"><button type="submit">Retry<span class="visually-hidden"> {{ card.kind }}</span></button></form>
+  <form method="post" action="/proposals/{{ card.id }}/retry"><button type="submit" aria-label="Retry: {{ card.kind }}">Retry</button></form>
   {% endif %}
   {% if card.can_undo %}
-  <form method="post" action="/proposals/{{ card.id }}/undo"><button type="submit">Undo<span class="visually-hidden"> {{ card.kind }}</span></button></form>
+  <form method="post" action="/proposals/{{ card.id }}/undo"><button type="submit" aria-label="Undo: {{ card.kind }}">Undo</button></form>
   {% endif %}
 </div>
 {% endfor %}

@@ -1,5 +1,6 @@
 """Acceptance checks for the accessibility rules in specs/004-web.md and 011 (WCAG 2.2 AA)."""
 
+import re
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, date, datetime
@@ -25,8 +26,6 @@ RUN_ID = uuid.uuid4()
 NOW = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
 TODAY = NOW.date()
 
-VOID = {"meta", "link", "input", "br", "hr", "img"}
-
 
 class Page(HTMLParser):
     """Collects what the accessibility checks need from one document."""
@@ -35,13 +34,12 @@ class Page(HTMLParser):
         super().__init__()
         self.lang: str | None = None
         self.tags: list[tuple[str, dict[str, str | None]]] = []
-        self.unlabelled_inputs: list[str] = []
-        self.unnamed_buttons: list[int] = []
-        self._label_depth = 0
+        self._labels: list[list[Any]] = []  # open labels: [text, controls inside]
         self._label_fors: set[str] = set()
-        self._controls: list[dict[str, str | None]] = []
-        self._button: list[Any] | None = None
+        self._controls: list[dict[str, Any]] = []
+        self._button: list[str] | None = None
         self.buttons_named: list[bool] = []
+        self.label_in_name: list[bool] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = dict(attrs)
@@ -49,26 +47,36 @@ class Page(HTMLParser):
         if tag == "html":
             self.lang = values.get("lang")
         if tag == "label":
-            self._label_depth += 1
+            self._labels.append(["", []])
             if values.get("for"):
                 self._label_fors.add(values["for"] or "")
-        if tag in ("input", "select", "textarea") and values.get("type") not in (
+        if tag in ("input", "select", "textarea") and (values.get("type") or "").lower() not in (
             "hidden",
             "submit",
         ):
-            self._controls.append({**values, "_wrapped": "1" if self._label_depth else None})
+            control: dict[str, Any] = {**values, "_labelled": False}
+            self._controls.append(control)
+            if self._labels:
+                self._labels[-1][1].append(control)
         if tag == "button":
-            self._button = [bool(values.get("aria-label")), ""]
+            self._button = [values.get("aria-label") or "", ""]
 
     def handle_endtag(self, tag: str) -> None:
-        if tag == "label":
-            self._label_depth -= 1
+        if tag == "label" and self._labels:
+            text, controls = self._labels.pop()
+            if text.strip():
+                for control in controls:
+                    control["_labelled"] = True
         if tag == "button" and self._button is not None:
-            named = self._button[0] or bool(self._button[1].strip())
-            self.buttons_named.append(named)
+            label, text = self._button[0].strip(), self._button[1].strip()
+            self.buttons_named.append(bool(label or text))
+            if label and text:
+                self.label_in_name.append(label.lower().startswith(text.lower()))
             self._button = None
 
     def handle_data(self, data: str) -> None:
+        if self._labels:
+            self._labels[-1][0] += data
         if self._button is not None:
             self._button[1] += data
 
@@ -78,13 +86,14 @@ class Page(HTMLParser):
     def attrs_of(self, tag: str) -> list[dict[str, str | None]]:
         return [values for name, values in self.tags if name == tag]
 
-    def unlabelled(self) -> list[dict[str, str | None]]:
+    def unlabelled(self) -> list[dict[str, Any]]:
         return [
             c
             for c in self._controls
             if not (
-                c["_wrapped"]
+                c["_labelled"]
                 or c.get("aria-label")
+                or c.get("aria-labelledby")
                 or (c.get("id") and c["id"] in self._label_fors)
             )
         ]
@@ -145,7 +154,9 @@ class FakeRuns:
     async def get_run(self, run_id: uuid.UUID) -> RunView | None:
         return _run_view() if run_id == RUN_ID else None
 
-    async def list_runs(self, before: datetime | None, limit: int = 20) -> list[RunSummary]:
+    async def list_runs(
+        self, before: datetime | None, before_id: uuid.UUID | None = None, limit: int = 20
+    ) -> list[RunSummary]:
         return [RunSummary(RUN_ID, TODAY, "succeeded", "allow", Decimal("0.01"), 1, NOW, NOW)]
 
 
@@ -258,6 +269,11 @@ def test_nav_links_and_current_page(client: TestClient) -> None:
     current = [v["href"] for v in nav if v.get("aria-current") == "page"]
     assert current == ["/runs"]
     assert "Log out" in html["runs"]
+    for path, expected in (("/", "/"), ("/tasks", "/tasks"), (f"/runs/{RUN_ID}", "/runs")):
+        found = client.get(path).text
+        assert [
+            v["href"] for t, v in parse(found).tags if t == "a" and v.get("aria-current") == "page"
+        ] == [expected], path
     memory_current = [
         v["href"]
         for t, v in parse(html["memory"]).tags
@@ -276,6 +292,13 @@ def test_every_button_has_an_accessible_name(client: TestClient) -> None:
         page = parse(html)
         assert all(page.buttons_named), name
     assert parse(all_pages(client)["login"]).buttons_named == [True]
+    # WCAG 2.5.3 Label in Name: an aria-label starts with the visible text.
+    checked = 0
+    for name, html in all_pages(client).items():
+        page = parse(html)
+        assert all(page.label_in_name), name
+        checked += len(page.label_in_name)
+    assert checked > 0
 
 
 def test_no_positive_tabindex_and_skip_link_present(client: TestClient) -> None:
@@ -288,3 +311,9 @@ def test_no_positive_tabindex_and_skip_link_present(client: TestClient) -> None:
             first_link = next(v for t, v in page.tags if t == "a")
             assert first_link.get("href") == "#main", name
             assert "skip-link" in (first_link.get("class") or ""), name
+
+
+def test_no_javascript_on_any_page(client: TestClient) -> None:
+    for name, html in all_pages(client).items():
+        assert "<script" not in html.lower(), name
+        assert not re.search(r"\son[a-z]+\s*=", html, re.IGNORECASE), name

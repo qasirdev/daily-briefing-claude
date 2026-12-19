@@ -119,6 +119,7 @@ nav form {
 }
 
 main {
+  overflow-wrap: anywhere;
   max-width: 44rem;
   margin: 1.5rem auto;
   padding: 0 1rem;

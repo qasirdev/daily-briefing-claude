@@ -33,7 +33,9 @@ class BriefingReader(Protocol):
 class RunReader(Protocol):
     async def get_run(self, run_id: uuid.UUID) -> RunView | None: ...
 
-    async def list_runs(self, before: datetime | None, limit: int = 20) -> list[RunSummary]: ...
+    async def list_runs(
+        self, before: datetime | None, before_id: uuid.UUID | None = None, limit: int = 20
+    ) -> list[RunSummary]: ...
 
 
 def get_briefing_store(request: Request) -> BriefingReader:
@@ -152,21 +154,38 @@ async def runs_page(
     request: Request,
     store: Annotated[RunReader, Depends(get_run_store)],
     before: str | None = None,
+    before_id: str | None = None,
 ) -> Response:
+    def bad_cursor() -> Response:
+        return templates.TemplateResponse(
+            request, "bad_request.html", {"message": "Invalid page cursor."}, status_code=400
+        )
+
     cursor: datetime | None = None
+    cursor_id: uuid.UUID | None = None
     if before is not None:
         try:
             cursor = datetime.fromisoformat(before)
+            cursor_id = uuid.UUID(before_id) if before_id is not None else None
         except ValueError:
-            return templates.TemplateResponse(
-                request, "bad_request.html", {"message": "Invalid page cursor."}, status_code=400
-            )
+            return bad_cursor()
         if cursor.tzinfo is None:
             cursor = cursor.replace(tzinfo=UTC)
-    rows = await store.list_runs(cursor, PAGE_SIZE)
-    older = rows[-1].started_at.isoformat() if len(rows) == PAGE_SIZE else None
+    elif before_id is not None:
+        return bad_cursor()
+    fetched = await store.list_runs(cursor, cursor_id, PAGE_SIZE + 1)
+    rows = fetched[:PAGE_SIZE]
+    older = (
+        {"before": rows[-1].started_at.isoformat(), "before_id": str(rows[-1].id)}
+        if len(fetched) > PAGE_SIZE
+        else None
+    )
     runs = [{"summary": row, "duration": _duration(row)} for row in rows]
-    return templates.TemplateResponse(request, "runs.html", {"runs": runs, "older": older})
+    return templates.TemplateResponse(
+        request,
+        "runs.html",
+        {"runs": runs, "older": older, "paged": before is not None},
+    )
 
 
 @router.get("/runs/{run_id}", response_class=HTMLResponse)

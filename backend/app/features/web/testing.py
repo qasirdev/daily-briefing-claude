@@ -49,5 +49,7 @@ class EmptyRunStore:
     async def get_run(self, run_id: uuid.UUID) -> RunView | None:
         return None
 
-    async def list_runs(self, before: datetime | None, limit: int = 20) -> list[RunSummary]:
+    async def list_runs(
+        self, before: datetime | None, before_id: uuid.UUID | None = None, limit: int = 20
+    ) -> list[RunSummary]:
         return []

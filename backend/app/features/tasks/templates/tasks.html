@@ -23,9 +23,9 @@
     <span>P{{ task.priority }}{% if task.due_date %}, due {{ task.due_date }}{% endif %}, {{ task.status }}</span>
     {% if task.notes %}<p>{{ task.notes }}</p>{% endif %}
     {% if task.status == "open" %}
-    <form method="post" action="/tasks/{{ task.id }}/done"><button type="submit">Done<span class="visually-hidden"> {{ task.title }}</span></button></form>
+    <form method="post" action="/tasks/{{ task.id }}/done"><button type="submit" aria-label="Done: {{ task.title }}">Done</button></form>
     {% endif %}
-    <form method="post" action="/tasks/{{ task.id }}/delete"><button type="submit">Delete<span class="visually-hidden"> {{ task.title }}</span></button></form>
+    <form method="post" action="/tasks/{{ task.id }}/delete"><button type="submit" aria-label="Delete: {{ task.title }}">Delete</button></form>
   </li>
   {% else %}
   <li>No tasks yet.</li>
