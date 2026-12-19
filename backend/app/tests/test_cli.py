@@ -826,3 +826,71 @@ def test_serve_command_import_graph_has_no_model_or_google_client() -> None:
         "backend.app.features.llm.client False",
         "backend.app.features.calendar.google False",
     ]
+
+
+def _delivery_settings() -> Settings:
+    return make_settings().model_copy(
+        update={
+            "delivery_channels": ["slack"],
+            "slack_webhook_url": SecretStr("https://hooks.slack.com/services/T0/B0/not-real"),
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("verdict", "kind"), [("allow", "briefing"), ("escalate", "notice"), ("block", None)]
+)
+def test_cli_delivers_by_verdict_after_persist(
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    verdict: str,
+    kind: str | None,
+) -> None:
+    from backend.app.features.delivery import service as delivery_service
+    from backend.app.features.delivery.service import DeliveryResult
+
+    calls: list[tuple[uuid.UUID, list[str], str]] = []
+
+    async def fake_deliver(maker: Any, run_id: uuid.UUID, channels: Any, *, kind: str) -> Any:
+        calls.append((run_id, [c.name for c in channels], kind))
+        return [DeliveryResult("slack", kind, "sent", attempts=1)]
+
+    monkeypatch.setattr(cli, "load_settings", lambda **_: _delivery_settings())
+    monkeypatch.setattr(delivery_service, "deliver_for_run", fake_deliver)
+    env.result = RunResult(RUN_ID, "succeeded", 3, [], verdict=verdict)
+    assert cli.main(["run", "--date", "2026-12-14"]) == 0
+    out = capsys.readouterr().out
+    if kind is None:
+        assert calls == [] and "delivery:" not in out
+    else:
+        assert calls == [(RUN_ID, ["slack"], kind)]
+        assert f"delivery: slack {kind} sent" in out
+
+
+def test_cli_delivery_failure_never_changes_exit_code(
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from backend.app.features.delivery import service as delivery_service
+
+    async def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("SECRET-MARKER delivery bug")
+
+    monkeypatch.setattr(cli, "load_settings", lambda **_: _delivery_settings())
+    monkeypatch.setattr(delivery_service, "deliver_for_run", broken)
+    env.result = RunResult(RUN_ID, "succeeded", 3, [], verdict="allow")
+    with caplog.at_level(logging.WARNING):
+        assert cli.main(["run", "--date", "2026-12-14"]) == 0
+    out = capsys.readouterr()
+    assert "status: succeeded" in out.out
+    assert "SECRET-MARKER" not in out.out + out.err + caplog.text
+    assert "delivery_error" in caplog.text
+    # A failed run delivers nothing, and delivery off never touches the delivery code.
+    env.result = RunResult(RUN_ID, "failed", 0, [], error_code="x", verdict="allow")
+    assert cli.main(["run", "--date", "2026-12-14"]) == 1
+    monkeypatch.setattr(cli, "load_settings", lambda **_: make_settings())
+    env.result = RunResult(RUN_ID, "succeeded", 3, [], verdict="allow")
+    assert cli.main(["run", "--date", "2026-12-14"]) == 0

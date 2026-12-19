@@ -16,6 +16,7 @@ from sqlalchemy.exc import OperationalError
 
 from backend.app.features.briefing.schema import Source
 from backend.app.features.briefing.store import BriefingItemView, BriefingView, ReviewOutcome
+from backend.app.features.delivery.store import DeliveryView
 from backend.app.features.memory.store import MemoryFile
 from backend.app.features.runs.repo import RunSummary, RunView, StepView
 from backend.app.features.tasks.schemas import TaskOut
@@ -166,6 +167,24 @@ class FakeFeedback:
         return {run_id: (1, 0) for run_id in run_ids}
 
 
+class FakeDeliveries:
+    """A failed and an unknown delivery, so the run page renders Retry and its warning."""
+
+    enabled = True
+
+    async def for_run(self, run_id: uuid.UUID) -> list[DeliveryView]:
+        return [
+            DeliveryView(uuid.uuid4(), run_id, "email", "briefing", status, 1, code, NOW, NOW, NOW)
+            for status, code in (("failed", "smtp_connect"), ("unknown", "smtp_after_handover"))
+        ]
+
+    async def summaries(self, run_ids: Any) -> dict[uuid.UUID, str]:
+        return {run_id: "email briefing sent" for run_id in run_ids}
+
+    async def deliver(self, run_id: uuid.UUID, kind: str) -> list[Any]:
+        return []
+
+
 class FakeRuns:
     async def get_run(self, run_id: uuid.UUID) -> RunView | None:
         return _run_view() if run_id == RUN_ID else None
@@ -220,6 +239,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClie
     app.state.briefing_store = FakeBriefings(_briefing())
     app.state.run_store = FakeRuns()
     app.state.feedback = FakeFeedback()
+    app.state.deliveries = FakeDeliveries()
     memory = MemoryFile(tmp_path)
     memory.append_line("Prefer mornings", "0123456789ab")
     app.state.memory = memory

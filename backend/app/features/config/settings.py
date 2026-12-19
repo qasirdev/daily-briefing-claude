@@ -6,7 +6,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any, Literal, get_args
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from backend.app.features.config.keychain import (
@@ -18,6 +18,8 @@ from backend.app.features.config.keychain import (
 )
 
 MAX_CHAIN_MODELS = 3
+SLACK_WEBHOOK_PREFIX = "https://hooks.slack.com/"
+DeliveryChannel = Literal["email", "slack"]
 
 
 def same_model(a: str, b: str) -> bool:
@@ -26,7 +28,8 @@ def same_model(a: str, b: str) -> bool:
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    # Errors never echo an input value: a misconfigured secret must not reach a log (rule 12).
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
 
     database_url: str = "postgresql+psycopg://briefing:briefing@localhost:54329/briefing"
 
@@ -69,7 +72,17 @@ class Settings(BaseSettings):
     session_secret: SecretStr | None = None
     allowed_hosts: Annotated[list[str], NoDecode] = ["127.0.0.1", "localhost"]
 
-    @field_validator("llm_openrouter_models", "allowed_hosts", mode="before")
+    # Delivery of the published briefing (spec 017). Off unless channels are listed.
+    delivery_channels: Annotated[list[DeliveryChannel], NoDecode] = []
+    smtp_host: str | None = None
+    smtp_port: Literal[465, 587] = 465
+    smtp_username: str | None = None
+    smtp_password: SecretStr | None = None
+    delivery_email_from: str | None = None
+    delivery_email_to: str | None = None
+    slack_webhook_url: SecretStr | None = None
+
+    @field_validator("llm_openrouter_models", "allowed_hosts", "delivery_channels", mode="before")
     @classmethod
     def _split_csv(cls, value: Any) -> Any:
         if isinstance(value, str):
@@ -82,6 +95,47 @@ class Settings(BaseSettings):
         if len(value) > MAX_CHAIN_MODELS:
             raise ValueError(f"at most {MAX_CHAIN_MODELS} models allowed")
         return value
+
+    @field_validator("delivery_channels")
+    @classmethod
+    def _unique_channels(cls, value: list[DeliveryChannel]) -> list[DeliveryChannel]:
+        return list(dict.fromkeys(value))
+
+    @field_validator("delivery_email_from", "delivery_email_to")
+    @classmethod
+    def _single_address(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if (
+            value.count("@") != 1
+            or any(c in value for c in ",;")
+            or any(c.isspace() for c in value)
+        ):
+            raise ValueError("must be exactly one address")
+        return value
+
+    @field_validator("slack_webhook_url")
+    @classmethod
+    def _slack_webhook(cls, value: SecretStr | None) -> SecretStr | None:
+        raw = value.get_secret_value() if value is not None else None
+        if raw is not None and not is_ref(raw) and not raw.startswith(SLACK_WEBHOOK_PREFIX):
+            raise ValueError(f"SLACK_WEBHOOK_URL must start with {SLACK_WEBHOOK_PREFIX}")
+        return value
+
+    @model_validator(mode="after")
+    def _enabled_channels_configured(self) -> "Settings":
+        """Only enabled channels are checked, so settings load with delivery off."""
+        if "email" in self.delivery_channels:
+            fields = ("smtp_host", "delivery_email_from", "delivery_email_to")
+            missing = [name.upper() for name in fields if getattr(self, name) is None]
+            if missing:
+                raise ValueError(f"DELIVERY_CHANNELS has email, so set {', '.join(missing)}")
+        if self.smtp_username is not None and "email" in self.delivery_channels:
+            if self.smtp_password is None:
+                raise ValueError("SMTP_USERNAME is set, so set SMTP_PASSWORD")
+        if "slack" in self.delivery_channels and self.slack_webhook_url is None:
+            raise ValueError("DELIVERY_CHANNELS has slack, so set SLACK_WEBHOOK_URL")
+        return self
 
     def memory_path(self) -> Path:
         return Path(self.memory_dir).expanduser()

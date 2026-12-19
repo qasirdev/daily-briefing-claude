@@ -171,3 +171,98 @@ def test_default_memory_dir_outside_repo() -> None:
     assert path.is_absolute()
     assert path == Path.home() / ".daily-briefing" / "memory"
     assert Path(__file__).resolve().parents[5] not in path.parents
+
+
+HOOK = "https://hooks.slack.com/services/T000/B000/not-a-real-hook"
+EMAIL_OK = {
+    "smtp_host": "smtp.example.com",
+    "delivery_email_from": "briefing@example.com",
+    "delivery_email_to": "me@example.com",
+}
+
+
+def test_delivery_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    from backend.app.features.delivery.channels import delivery_secrets
+
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert s.delivery_channels == []
+    assert s.smtp_port == 465
+    assert (s.smtp_host, s.smtp_password, s.slack_webhook_url, s.delivery_email_to) == (
+        None,
+        None,
+        None,
+        None,
+    )
+    assert delivery_secrets(s) == []
+    monkeypatch.setenv("DELIVERY_CHANNELS", "")
+    assert Settings(_env_file=None).delivery_channels == []  # type: ignore[call-arg]
+    monkeypatch.setenv("DELIVERY_CHANNELS", "slack, email ,slack")
+    monkeypatch.setenv("SLACK_WEBHOOK_URL", "keychain:daily-briefing-slack-webhook")
+    for name, value in EMAIL_OK.items():
+        monkeypatch.setenv(name.upper(), value)
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert s.delivery_channels == ["slack", "email"]  # trimmed, de-duplicated, in order
+    assert delivery_secrets(s) == ["smtp_password", "slack_webhook_url"]
+    monkeypatch.setenv("DELIVERY_CHANNELS", "fax")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)  # type: ignore[call-arg]
+    monkeypatch.setenv("DELIVERY_CHANNELS", "email")
+    monkeypatch.setenv("SMTP_PORT", "25")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)  # type: ignore[call-arg]
+
+
+def test_delivery_email_requires_single_recipient() -> None:
+    ok = Settings(_env_file=None, delivery_channels=["email"], **EMAIL_OK)  # type: ignore[call-arg,arg-type]
+    assert ok.delivery_email_to == "me@example.com"
+    for bad in (
+        "me@example.com,you@example.com",
+        "me@example.com;you@example.com",
+        "me@example.com you@example.com",
+        "me@exa\tmple.com",
+        "me@example.com\nBcc: x@example.com",
+        "not-an-address",
+        "a@b@example.com",
+    ):
+        with pytest.raises(ValidationError, match="exactly one address") as caught:
+            Settings(_env_file=None, **{**EMAIL_OK, "delivery_email_to": bad})  # type: ignore[call-arg,arg-type]
+        assert "example.com" not in str(caught.value)  # the input never appears in errors
+    with pytest.raises(ValidationError, match="SMTP_HOST, DELIVERY_EMAIL_TO"):
+        Settings(  # type: ignore[call-arg]
+            _env_file=None, delivery_channels=["email"], delivery_email_from="b@example.com"
+        )
+    with pytest.raises(ValidationError, match="SMTP_PASSWORD"):
+        Settings(  # type: ignore[call-arg]
+            _env_file=None,
+            delivery_channels=["email"],
+            smtp_username="owner",
+            **EMAIL_OK,  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValidationError, match="SLACK_WEBHOOK_URL"):
+        Settings(_env_file=None, delivery_channels=["slack"])  # type: ignore[call-arg]
+    with pytest.raises(ValidationError, match="https://hooks.slack.com/") as caught:
+        Settings(_env_file=None, slack_webhook_url="https://evil.example/x")  # type: ignore[call-arg,arg-type]
+    assert "evil" not in str(caught.value)
+    for hook in (HOOK, "keychain:daily-briefing-slack-webhook"):
+        s = Settings(_env_file=None, delivery_channels=["slack"], slack_webhook_url=hook)  # type: ignore[call-arg,arg-type]
+        assert s.slack_webhook_url is not None
+    # Settings still load when a channel's fields are missing but the channel is off.
+    assert Settings(_env_file=None, smtp_username="owner").delivery_channels == []  # type: ignore[call-arg]
+
+
+def test_delivery_secrets_are_keychain_refs_in_example() -> None:
+    example = Path(__file__).resolve().parents[5] / ".env.example"
+    values: dict[str, str] = {}
+    for line in example.read_text(encoding="utf-8").splitlines():
+        entry = line.removeprefix("# ").strip()
+        if "=" in entry and entry.split("=", 1)[0].isupper():
+            name, value = entry.split("=", 1)
+            values.setdefault(name, value)
+    assert values["SMTP_PASSWORD"] == "keychain:daily-briefing-smtp"  # noqa: S105 - a reference
+    assert values["SLACK_WEBHOOK_URL"] == "keychain:daily-briefing-slack-webhook"
+    assert values["DELIVERY_CHANNELS"] == ""  # off by default
+    for name in ("SMTP_HOST", "SMTP_PORT", "SMTP_USERNAME", "DELIVERY_EMAIL_FROM"):
+        assert name in values
+    assert "DELIVERY_EMAIL_TO" in values
+    text = example.read_text(encoding="utf-8")
+    assert "hooks.slack.com/services/" not in text  # never a real webhook

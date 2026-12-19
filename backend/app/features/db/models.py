@@ -1,4 +1,5 @@
-"""SQLAlchemy models for tasks, runs, briefings, action proposals and executions (spec 003)."""
+"""SQLAlchemy models for tasks, runs, briefings, proposals, executions, feedback and deliveries
+(spec 003)."""
 
 import uuid
 from datetime import date, datetime
@@ -229,6 +230,37 @@ class ItemFeedback(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class Delivery(Base):
+    """One message to one owner-configured channel for one run (spec 017). The unique key
+    makes delivery idempotent: a `sent` or `unknown` row is never sent again by itself."""
+
+    __tablename__ = "deliveries"
+    __table_args__ = (
+        UniqueConstraint("run_id", "channel", "kind", name="uq_deliveries_run_channel_kind"),
+        CheckConstraint("channel IN ('email', 'slack')", name="ck_deliveries_channel"),
+        CheckConstraint("kind IN ('notice', 'briefing')", name="ck_deliveries_kind"),
+        CheckConstraint(
+            "status IN ('pending', 'sent', 'failed', 'unknown')", name="ck_deliveries_status"
+        ),
+        CheckConstraint("attempts >= 0", name="ck_deliveries_attempts"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("runs.id", ondelete="CASCADE")
+    )
+    channel: Mapped[str] = mapped_column(String(10))
+    kind: Mapped[str] = mapped_column(String(10))
+    status: Mapped[str] = mapped_column(String(10))
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default=sql_text("0"))
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 def include_app_object(

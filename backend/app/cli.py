@@ -38,6 +38,7 @@ from backend.app.features.db.session import (
     make_sessionmaker,
     with_connect_timeout,
 )
+from backend.app.features.delivery.channels import delivery_secrets
 from backend.app.features.feedback.export import DEFAULT_OUT_DIR
 from backend.app.features.memory.store import MemoryFile
 from backend.app.features.runs.limits import RunLimits
@@ -45,11 +46,13 @@ from backend.app.features.runs.repo import RunStore, RunView
 from backend.app.features.runs.tracing import disable_third_party_tracing
 from backend.app.features.schedule.schedule import next_run_at
 from backend.app.features.tasks.repo import list_open_tasks
-from backend.app.features.web.app import create_app
+from backend.app.features.web.app import SERVE_SECRETS as SERVE_SECRETS  # the base serve set
+from backend.app.features.web.app import create_app, serve_secrets
 
 if TYPE_CHECKING:
     from backend.app.features.briefing.graph import GraphDeps
     from backend.app.features.calendar.source import CalendarSource
+    from backend.app.features.delivery.render import Kind
     from backend.app.features.evals.cases import EvalCase
     from backend.app.features.evals.runner import Judge, Recorded, RoleLlms
     from backend.app.features.llm.client import LlmClient
@@ -59,7 +62,6 @@ RUN_LOCK_KEY = 0x6461696C79627269
 # Least privilege (rule 12): these commands resolve only the secrets they use.
 GOOGLE_AUTH_SECRETS = ("google_client_id", "google_client_secret")
 LIVE_EVAL_SECRETS = ("openrouter_api_key",)
-SERVE_SECRETS = ("database_url", "app_access_token", "session_secret")
 FEEDBACK_SECRETS = ("database_url",)
 RUN_GOOGLE_SECRETS = ("google_client_id", "google_client_secret", "google_refresh_token")
 
@@ -67,6 +69,11 @@ RUN_GOOGLE_SECRETS = ("google_client_id", "google_client_secret", "google_refres
 def _run_secrets(settings: Settings) -> list[str]:
     google = list(RUN_GOOGLE_SECRETS) if settings.calendar_source == "google" else []
     return ["database_url", "openrouter_api_key", *google]
+
+
+def run_secrets(settings: Settings) -> list[str]:
+    """The run secret set: the base set plus the enabled delivery channels' secrets."""
+    return [*_run_secrets(settings), *delivery_secrets(settings)]
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -264,6 +271,8 @@ async def _run(
                     tz=settings.briefing_tz,
                     resume_run_id=resume_id,
                 )
+            if result.status == "succeeded":
+                await deliver_run(settings, result.run_id, result.verdict)
             record = await runs.get_run(result.run_id)
     cost = record.cost_usd if record is not None else 0
     print(f"run: {result.run_id}")
@@ -280,6 +289,33 @@ async def _run(
     print(f"cost: ${cost}")
     print(f"next run: {next_run_at(datetime.now(UTC), settings.briefing_tz, settings.briefing_at)}")
     return 0 if result.status == "succeeded" else 1
+
+
+DELIVERY_KINDS: dict[str, Kind] = {"allow": "briefing", "escalate": "notice"}
+
+
+async def deliver_run(settings: Settings, run_id: uuid.UUID, verdict: str | None) -> None:
+    """Deliver after persist: the briefing (allow), a content-free notice (escalate), nothing
+    (block). Never raises: the exit code and the briefing never depend on delivery."""
+    kind = DELIVERY_KINDS.get(verdict or "")
+    if kind is None or not settings.delivery_channels:
+        return
+    from backend.app.features.delivery import service as delivery_service
+    from backend.app.features.delivery.channels import channels_from_settings
+
+    try:
+        channels = channels_from_settings(settings)
+        engine = make_engine(settings.database_url)
+        try:
+            maker = make_sessionmaker(engine)
+            results = await delivery_service.deliver_for_run(maker, run_id, channels, kind=kind)
+        finally:
+            await engine.dispose()
+    except Exception:  # codes only: the message could name a host or an address (rule 2)
+        logging.getLogger(__name__).warning("delivery_error")
+        return
+    for delivered in results:
+        print(f"delivery: {delivered.channel} {delivered.kind} {delivered.status}")
 
 
 def _migrate() -> None:
@@ -446,9 +482,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "google-auth":
         settings = load_settings(resolve=GOOGLE_AUTH_SECRETS)
     elif args.command == "serve":
-        settings = load_settings(resolve=SERVE_SECRETS)
+        settings = load_settings(resolve=serve_secrets)
     else:
-        settings = load_settings(resolve=_run_secrets)
+        settings = load_settings(resolve=run_secrets)
     if args.command == "run":
         try:
             return asyncio.run(_run(settings, args.date, args.resume, args.force))

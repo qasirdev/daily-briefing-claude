@@ -1,0 +1,62 @@
+# Delivery by email and Slack
+
+## What
+Sends the published briefing to one destination the owner configured: an email address over SMTP, a Slack incoming webhook, or both. A held briefing sends only a content-free notice; a blocked run sends nothing. Delivery is off by default. Design: `docs/superpowers/specs/2026-12-19-phase-3-polish-demo-design.md` §3.1-3.3, §10.1, §11.5-11.7, §11.10 (superseded by carry C2), §11.11.
+
+Reading of standing rule 5 (design §3.1): the destination is fixed by the owner in settings and the content is the already-validated briefing, so delivery is output, not an agent send; the model never chooses a recipient or adds content. Configuring the channel is the approval. The one-sentence amendment to rule 5 is in its own owner-only draft PR; nothing is sent until the owner both merges it and sets `DELIVERY_CHANNELS`.
+
+## Constraints
+- **Settings** (spec 002): `DELIVERY_CHANNELS` (comma list of `email`, `slack`; empty means off), `SMTP_HOST`, `SMTP_PORT` (465 implicit TLS or 587 STARTTLS), `SMTP_USERNAME`, `SMTP_PASSWORD` (secret, a `keychain:` reference), `DELIVERY_EMAIL_FROM`, `DELIVERY_EMAIL_TO` (exactly one address: one `@`, no comma, semicolon or whitespace), `SLACK_WEBHOOK_URL` (secret, a `keychain:` reference; a plain value must start with `https://hooks.slack.com/`). Only enabled channels are checked: email needs host, from and to (and a password when a username is set); slack needs the webhook. Settings errors never echo an input value.
+- **Secrets (rule 12):** `delivery_secrets(settings)` returns `smtp_password` only when `email` is enabled and `slack_webhook_url` only when `slack` is enabled. The serve set is `SERVE_SECRETS + delivery_secrets` (`web.app.serve_secrets`), the run set `_run_secrets + delivery_secrets` (`cli.run_secrets`); with delivery off both are unchanged.
+- **Render:** every briefing string (item text, label) goes through `screening.screen_text` (bidi and zero-width controls removed, length capped at 500) before escaping. A `notice` is fixed text: `1 briefing held for review on <date>. Open the app to review it.`, with no item text and no source.
+  - Email: one `text/plain` part (`set_content` only, never HTML), subject `Daily briefing <date>` or `Briefing held for review <date>`, `Message-ID` from `make_msgid(domain="daily-briefing.local")`; the SMTP channel sets `From` and `To` from settings.
+  - Slack: text escapes `&`, `<`, `>` (in that order), so `<!channel>`, `<@U…>` and `<url|text>` can never form; the payload sets `link_names: false`, `parse: "none"`, `unfurl_links: false`, `unfurl_media: false` and `mrkdwn: false` (no markup either).
+- **Channels:** 10 s timeout each; both raise `DeliveryError(code, handed_over, retriable, retry_after)` with a fixed code that never holds server text, an address or the URL, and the original exception is not chained.
+  - SMTP runs in a thread: `SMTP_SSL(host, 465, timeout=10, context=ssl.create_default_context())` or `SMTP(host, 587, timeout=10)` + `starttls`, then `login` when a username is set, then `send_message`. Connection, TLS and auth errors before `send_message` are not handed over (`smtp_connect`, `smtp_tls`, `smtp_error`; `smtp_auth_failed` is terminal). Any error once `send_message` was called is handed over (`smtp_after_handover`), except `smtp_recipient_refused` and `smtp_sender_refused`, which are terminal failures. A failing `QUIT` after an accepted message is ignored.
+  - Slack posts JSON with `httpx.AsyncClient(timeout=10)`. Connect errors and connect or pool timeouts are not handed over (`slack_connect`); any other transport error (read timeout, broken response) is handed over (`slack_after_handover`). 429 and 5xx are retriable (`slack_http_<status>`; 429 honours `Retry-After`, capped at 10 s); other 4xx are terminal; 2xx is sent.
+- **Rows:** table `deliveries` (migration `0007_deliveries`, spec 003), unique `(run_id, channel, kind)`, `kind` in `notice|briefing`, `status` `pending -> sent | failed | unknown`, `attempts >= 0`, `error_code` a fixed code.
+- **`deliver_for_run(maker, run_id, channels, *, kind, now, sleep) -> list[DeliveryResult]`** never raises. It delivers only when the run's briefing is current (the date's briefing row has this `run_id`): otherwise it records `delivery:<channel>:replaced` and sends nothing. A blocked run, or a run with no briefing, records and sends nothing. `briefing` needs status `published` and `notice` needs `needs_review`; otherwise it records `skipped` and sends nothing.
+- **Claim and lock (carry C2):** phase 1 creates the row if missing and locks it with `SELECT … FOR UPDATE SKIP LOCKED`. A row another sender holds is skipped as `in_flight`. An unlocked `pending` row with `attempts == 0` is claimed (`attempts = 1`) and the claim is committed before the send. An unlocked `pending` row with `attempts > 0` means its sender crashed after claiming: it becomes `unknown` (`sender_lost`) whatever its age and is never sent again automatically. `sent`, `failed` and `unknown` rows are not sent again automatically. Phase 2 re-locks the claimed row with `FOR UPDATE SKIP LOCKED` and holds the lock for the whole send; if the row is no longer `pending` it sends nothing.
+- **Retry policy:** at most 3 attempts (the first plus 2 retries), only while the failure is retriable and not handed over, after 1 s then 2 s (or the capped `Retry-After`). After the handover the row is `unknown`. Each try counts in `attempts`.
+- **Step detail:** one `deliver` run step per channel and call, with `code=delivery:<channel>:<status>`, `kind`, `attempts` and `error` (a code) only. Status `ok` (sent, skipped, replaced, in flight), `error` (failed) or `unknown`.
+- **Callers:** the CLI delivers after the graph finishes, for a `succeeded` run only, with `kind` from the verdict (allow: briefing, escalate: notice, block: nothing), and prints `delivery: <channel> <kind> <status>`. Web Publish schedules `kind="briefing"` with FastAPI `BackgroundTasks` after a successful review, only when a channel is enabled. Neither lets a delivery error escape: the CLI exit code and the 303 never change, and a failed delivery never changes the briefing, the run status or the verdict.
+- **Retry route:** `POST /deliveries/{id}/retry` (login and same-origin) re-sends one row. It works only for `failed` or `unknown`: the row goes back to `pending` with `attempts + 1` (committed), then the same phase 2 runs in the background, and the response is 303 to `/runs/<run_id>#deliveries`. Being an explicit human action, an `unknown` row may be sent twice. Another status (409 `Only a failed or unknown delivery can be retried.`), a locked row (409), a replaced or no-longer-eligible briefing (409) and a channel no longer configured (409) change nothing; an unknown or malformed id is 404.
+- **Pages:** `/runs/<id>` lists the deliveries (channel, kind, status, attempts, code, created and finished times) with a `Retry delivery` button for `failed` and `unknown`, and for `unknown` the warning `This message may already have been delivered; retrying can send it twice.` `/runs` has a Delivery column (`<channel> <kind> <status>` per row, one query).
+- Nothing here logs or stores message text: logs hold codes only (`delivery_error`, `delivery_send_error`).
+
+## Acceptance checks
+1. `test_slack_text_escapes_markup_and_mentions`: `<!channel>`, `<!here>`, `<@U123>`, `<https://evil.example|click>` and `<script>` arrive as `&lt;…&gt;`; no raw `<` or `>` remains; `&` is escaped first.
+2. `test_slack_payload_disables_link_names_parse_and_unfurl`: the payload keys are exactly `text`, `link_names`, `parse`, `unfurl_links`, `unfurl_media` and `mrkdwn`, with the values above.
+3. `test_render_screens_item_text`: U+202E, U+200B, U+2066, U+2069, U+FEFF and U+200E are removed from email and Slack output; item text is capped.
+4. `test_email_is_plain_text_only`: `text/plain`, not multipart, the subjects for both kinds and the `Message-ID` domain; HTML in an item stays literal text.
+5. `test_notice_has_no_item_text`: a notice is exactly the fixed sentence and holds no item text or source.
+6. `test_smtp_465_uses_implicit_tls_login_and_send`, `test_smtp_587_uses_starttls_and_skips_login_without_username`, `test_smtp_errors_before_send_are_not_handed_over`, `test_smtp_error_after_send_is_handed_over`, `test_smtp_refusals_are_terminal_failures`, `test_smtp_quit_failure_after_send_is_still_sent`: the SMTP channel against an in-process fake (no socket).
+7. `test_slack_posts_json_with_a_ten_second_timeout`, `test_slack_transport_errors`, `test_slack_http_statuses`, `test_slack_channel_refuses_a_non_slack_url`, `test_channels_from_settings_follows_delivery_channels`: the Slack channel against `httpx.MockTransport`.
+8. `test_published_run_delivers_once_per_channel` (db): one send per channel; a second call sends nothing; the steps record `delivery:<channel>:sent`.
+9. `test_held_run_sends_notice_then_briefing_on_publish` (db): a held run sends the notice; `briefing` is skipped until Publish, then sent; two rows.
+10. `test_blocked_run_sends_nothing` (db): no send, no row, no step, also for a blocked re-run of a published date.
+11. `test_failure_before_handover_retries_then_failed` (db): 3 attempts with sleeps 1 s and 2 s; then `failed` (or `sent` on the third try); a `failed` row is not resent automatically.
+12. `test_timeout_after_handover_is_unknown_not_retried` (db): one attempt, `unknown`, and a second call sends nothing.
+13. `test_deliver_skips_sent_and_unknown_rows` (db): existing `sent` and `unknown` rows are not sent.
+14. `test_delivery_failure_leaves_briefing_and_verdict_unchanged` (db): a raising channel and a terminal failure leave the briefing, the run status and the verdict as they were.
+15. `test_stale_pending_row_becomes_unknown_not_resent` (db): an unlocked `pending` row with `attempts > 0` becomes `unknown` (`sender_lost`) and is not sent; `attempts == 0` is claimable; a re-locked row that is no longer `pending` is not sent.
+16. `test_concurrent_delivery_skips_locked_row` (db): while one sender holds the row lock in its send, a second call returns `in_flight` and sends nothing.
+17. `test_replaced_run_is_not_delivered` (db): a run whose date was taken over records `delivery:<channel>:replaced` and sends nothing.
+18. `test_deliveries_check_constraints` (db): the channel, kind, status and attempts checks (values fit `VARCHAR(10)`), the unique key, the server defaults and the cascade from `runs`.
+19. `test_retry_policy_is_bounded_and_stops_at_handover`, `test_deliver_for_run_never_raises`: the retry loop and the never-raises contract without a database.
+20. `test_retry_route_only_for_failed_or_unknown` (db): `failed` and `unknown` re-send once (303, `attempts + 1`); `sent` and `pending` are 409; a replaced run and an unconfigured channel are 409; an unknown or malformed id is 404.
+21. `test_retry_requires_login_and_same_origin`: anonymous is 303 to `/login`; a missing or foreign Origin is 403.
+22. `test_run_page_lists_deliveries_with_retry_and_warning`, `test_runs_page_shows_delivery_summary`: the run page rows, Retry only for `failed`/`unknown`, the warning only for `unknown`; the `/runs` Delivery column.
+23. `test_publish_schedules_briefing_delivery`, `test_web_publish_delivers_the_briefing` (db): Publish schedules one `briefing` delivery after the 303; discard, a 409 and delivery off schedule nothing.
+24. `test_cli_delivers_by_verdict_after_persist`, `test_cli_delivery_failure_never_changes_exit_code`: the CLI's kind per verdict, and a raising delivery leaves the exit code and output intact and logs a code only.
+25. `test_delivery_off_by_default`, `test_delivery_email_requires_single_recipient`, `test_delivery_secrets_are_keychain_refs_in_example` (spec 002) and `test_delivery_secrets_resolved_only_for_enabled_channels` (serve and run, `backend/app/tests/test_boundaries.py`).
+
+## Out of scope
+- More than one recipient or webhook, HTML email, Slack bot apps or interactive buttons (design §4).
+- Automatic resend of `failed` or `unknown` rows; scheduled re-delivery.
+- Delivery in demo mode (forced off, spec 019).
+
+## Assumptions
+- `ZWJ` and `ZWNJ` (U+200D, U+200C) are kept, as screening keeps them for Persian text and emoji (spec 008); every other zero-width or bidi control is removed.
+- A bare URL already in a cited source may still be auto-linked by the client (design §11.7).
+- A Slack 429 counts as not handed over: the server refused the request.

@@ -31,6 +31,29 @@
   </tbody>
 </table>
 </div>
+<h2 id="deliveries">Deliveries</h2>
+<div class="table-wrap" role="region" aria-labelledby="deliveries" tabindex="0">
+<table>
+  <thead><tr><th scope="col">Channel</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col">Attempts</th><th scope="col">Code</th><th scope="col">Created</th><th scope="col">Finished</th><th scope="col">Action</th></tr></thead>
+  <tbody>
+    {% for d in deliveries %}
+    <tr>
+      <td>{{ d.channel }}</td><td>{{ d.kind }}</td><td>{{ d.status }}</td><td>{{ d.attempts }}</td>
+      <td>{{ d.error_code or "" }}</td><td>{{ d.created_at.isoformat() }}</td>
+      <td>{{ d.finished_at.isoformat() if d.finished_at else "" }}</td>
+      <td>
+        {% if d.status in ("failed", "unknown") %}
+        {% if d.status == "unknown" %}<p class="banner">This message may already have been delivered; retrying can send it twice.</p>{% endif %}
+        <form method="post" action="/deliveries/{{ d.id }}/retry"><button type="submit" aria-label="Retry delivery: {{ d.channel }} {{ d.kind }}">Retry delivery</button></form>
+        {% endif %}
+      </td>
+    </tr>
+    {% else %}
+    <tr><td colspan="8">No deliveries.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
 <h2 id="feedback-heading">Feedback</h2>
 <p><span aria-hidden="true">👍</span> {{ vote_counts[0] }} useful · <span aria-hidden="true">👎</span> {{ vote_counts[1] }} not useful</p>
 {% if votes %}

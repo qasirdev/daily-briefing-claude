@@ -400,6 +400,29 @@ async def test_downgrade_drops_feedback_table(db_sessionmaker: Sessions) -> None
         _alembic("upgrade", "head")
 
 
+@pytest.mark.db
+async def test_downgrade_drops_deliveries_table(db_sessionmaker: Sessions) -> None:
+    async with db_sessionmaker() as session:
+        run = await _run(session)
+        await session.execute(
+            sa.text(
+                "INSERT INTO deliveries (id, run_id, channel, kind, status)"
+                " VALUES (:id, :r, 'slack', 'briefing', 'sent')"
+            ),
+            {"id": uuid.uuid4(), "r": run.id},
+        )
+        await session.commit()
+    try:
+        _alembic("downgrade", "0006")
+        async with db_sessionmaker() as session:
+            exists = await session.scalar(sa.text("SELECT to_regclass('deliveries')"))
+            assert exists is None
+            assert await session.scalar(sa.text("SELECT to_regclass('item_feedback')")) is not None
+            assert await session.scalar(sa.text("SELECT count(*) FROM runs")) == 1
+    finally:
+        _alembic("upgrade", "head")
+
+
 def test_engine_hides_statement_parameters() -> None:
     engine = make_engine("postgresql+psycopg://u:p@h:1/d")
     assert engine.sync_engine.hide_parameters is True
