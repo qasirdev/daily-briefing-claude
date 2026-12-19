@@ -1,7 +1,7 @@
 {% if cards %}
 <h2>Proposals</h2>
 {% for card in cards %}
-<div class="card" id="proposal-{{ card.id }}">
+<div class="card" role="group" aria-label="{{ card.kind }}" id="proposal-{{ card.id }}">
   <p><strong>{{ card.kind }}</strong> <span class="badge">{{ card.status }}</span></p>
   <p>{{ card.args }}</p>
   <p>{{ card.reason }}</p>
@@ -12,14 +12,14 @@
   </p>
   {% if card.message %}<p class="banner">{{ card.message }}</p>{% endif %}
   {% if card.can_decide %}
-  <form method="post" action="/proposals/{{ card.id }}/approve"><button type="submit">Approve</button></form>
-  <form method="post" action="/proposals/{{ card.id }}/reject"><button type="submit">Reject</button></form>
+  <form method="post" action="/proposals/{{ card.id }}/approve"><button type="submit" aria-label="Approve: {{ card.kind }}">Approve</button></form>
+  <form method="post" action="/proposals/{{ card.id }}/reject"><button type="submit" aria-label="Reject: {{ card.kind }}">Reject</button></form>
   {% endif %}
   {% if card.can_retry %}
-  <form method="post" action="/proposals/{{ card.id }}/retry"><button type="submit">Retry</button></form>
+  <form method="post" action="/proposals/{{ card.id }}/retry"><button type="submit" aria-label="Retry: {{ card.kind }}">Retry</button></form>
   {% endif %}
   {% if card.can_undo %}
-  <form method="post" action="/proposals/{{ card.id }}/undo"><button type="submit">Undo</button></form>
+  <form method="post" action="/proposals/{{ card.id }}/undo"><button type="submit" aria-label="Undo: {{ card.kind }}">Undo</button></form>
   {% endif %}
 </div>
 {% endfor %}

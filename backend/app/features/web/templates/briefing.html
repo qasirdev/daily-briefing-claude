@@ -13,12 +13,12 @@
 {% if view.status == "needs_review" %}
 <p class="banner">Held for review</p>
 {% if codes %}
-<ul class="codes">
+<ul class="codes plain">
   {% for code in codes %}<li><code>{{ code }}</code></li>{% endfor %}
 </ul>
 {% endif %}
 {% endif %}
-<ol>
+<ol class="items">
   {% for item in view.items %}
   <li>
     <span class="priority">P{{ item.priority }}</span>

@@ -1,14 +1,14 @@
 """Shared helpers for web tests: same-origin header, token, settings factory, login."""
 
 import uuid
-from datetime import date
+from datetime import date, datetime
 
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from backend.app.features.briefing.store import BriefingView
 from backend.app.features.config.settings import Settings
-from backend.app.features.runs.repo import RunView
+from backend.app.features.runs.repo import RunSummary, RunView
 
 TOKEN = "correct-token-0123456"  # noqa: S105
 SECRET = "s" * 32  # noqa: S105
@@ -48,3 +48,8 @@ class EmptyRunStore:
 
     async def get_run(self, run_id: uuid.UUID) -> RunView | None:
         return None
+
+    async def list_runs(
+        self, before: datetime | None, *, before_id: uuid.UUID | None = None, limit: int = 20
+    ) -> list[RunSummary]:
+        return []

@@ -7,15 +7,20 @@
   <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
-  <nav>
-    <a href="/">Briefing</a>
-    <a href="/tasks">Tasks</a>
-    <a href="/memory">Memory</a>
-    <form method="post" action="/logout">
-      <button type="submit">Log out</button>
-    </form>
-  </nav>
-  <main>
+  <a class="skip-link" href="#main">Skip to main content</a>
+  {% set path = request.url.path %}
+  <header>
+    <nav aria-label="Main">
+      <a href="/"{% if path == "/" %} aria-current="page"{% endif %}>Briefing</a>
+      <a href="/runs"{% if path == "/runs" or path.startswith("/runs/") %} aria-current="page"{% endif %}>Runs</a>
+      <a href="/tasks"{% if path == "/tasks" %} aria-current="page"{% endif %}>Tasks</a>
+      <a href="/memory"{% if path == "/memory" %} aria-current="page"{% endif %}>Memory</a>
+      <form method="post" action="/logout">
+        <button type="submit">Log out</button>
+      </form>
+    </nav>
+  </header>
+  <main id="main">
     {% block content %}{% endblock %}
   </main>
 </body>

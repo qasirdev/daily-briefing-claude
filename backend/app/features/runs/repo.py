@@ -6,7 +6,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal
 
-from sqlalchemy import ARRAY, String, any_, case, false, func, literal, select, update
+from sqlalchemy import ARRAY, String, any_, case, false, func, literal, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.features.db.models import Run, RunStep
@@ -46,6 +46,20 @@ class RunView:
     steps: list[StepView]
     # The latest step recorded `ok`: where a resume picks up after (None: from the start).
     last_confirmed_step: str | None
+
+
+@dataclass(frozen=True)
+class RunSummary:
+    """One row of the run history page: no steps, no model text."""
+
+    id: uuid.UUID
+    run_date: date
+    status: str
+    verdict: str | None
+    cost_usd: Decimal
+    llm_calls: int
+    started_at: datetime
+    finished_at: datetime | None
 
 
 @dataclass(frozen=True)
@@ -289,3 +303,32 @@ class RunStore:
                 .order_by(RunStep.started_at, RunStep.id)
             )
             return _view(run, list(result.scalars()))
+
+    async def list_runs(
+        self, before: datetime | None, *, before_id: uuid.UUID | None = None, limit: int = 20
+    ) -> list[RunSummary]:
+        """Runs newest first (`started_at`, then `id`).
+
+        `before` keeps only earlier starts; with `before_id` the cursor is the composite
+        `(started_at, id) < (before, before_id)`, so runs sharing a start time are not skipped.
+        """
+        query = select(Run).order_by(Run.started_at.desc(), Run.id.desc()).limit(limit)
+        if before is not None and before_id is not None:
+            query = query.where(tuple_(Run.started_at, Run.id) < tuple_(before, before_id))
+        elif before is not None:
+            query = query.where(Run.started_at < before)
+        async with self._sessionmaker() as session:
+            result = await session.execute(query)
+            return [
+                RunSummary(
+                    r.id,
+                    r.run_date,
+                    r.status,
+                    r.verdict,
+                    r.cost_usd,
+                    r.llm_calls,
+                    r.started_at,
+                    r.finished_at,
+                )
+                for r in result.scalars()
+            ]

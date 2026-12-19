@@ -7,10 +7,10 @@ static files. Other features add routes and templates. Spec: `specs/004-web.md`.
 ## Owns
 - `app.py`: `create_app`, `templates`, `add_template_dir`, `get_session`.
 - `auth.py`: `require_user`, `same_origin`, `NotAuthenticated`.
-- `templates/base.html`, `templates/login.html`, `static/app.css`.
-- `pages.py`: `GET /` (briefing, held-for-review form), `POST /briefings/{id}/review`, `GET /runs/{id}` (run page); `testing.py`: shared test helpers.
+- `templates/base.html` (skip link, header nav, `main#main`), `templates/login.html`, `static/app.css` (colour tokens, light and dark; `test_contrast.py` checks WCAG AA).
+- `pages.py`: `GET /` (briefing, held-for-review form), `POST /briefings/{id}/review`, `GET /runs` (history, keyset cursor `?before=<iso>&before_id=<uuid>`, 20 per page, Older link only when another page exists), `GET /runs/{id}` (run page); `testing.py`: shared test helpers.
 - `create_app` also sets `app.state.executor` (approvals) and mounts `approvals.routes`; cards render on `/` for today's published briefing, the run page lists the proposal audit.
-- Routes: `GET/POST /login`, `POST /logout`, `/`, `POST /briefings/{id}/review`, `/runs/{id}`, `/static`. Spec: `specs/011-cli-and-pages.md`.
+- Routes: `GET/POST /login`, `POST /logout`, `/`, `POST /briefings/{id}/review`, `/runs`, `/runs/{id}`, `/static`. Spec: `specs/011-cli-and-pages.md`.
 
 ## Contracts
 - `create_app(settings, sessionmaker | None) -> FastAPI`; raises `RuntimeError` without

@@ -17,7 +17,7 @@ from backend.app.features.briefing.schema import Briefing, BriefingItem, Source
 from backend.app.features.briefing.store import SqlBriefingStore
 from backend.app.features.db.models import Briefing as BriefingRow
 from backend.app.features.llm.client import LlmUsage
-from backend.app.features.runs.repo import RunStore, RunView, StepView
+from backend.app.features.runs.repo import RunStore, RunSummary, RunView, StepView
 from backend.app.features.web.app import create_app
 from backend.app.features.web.testing import SAME_ORIGIN, TOKEN, make_settings
 
@@ -239,6 +239,11 @@ class OneRun:
 
     async def get_run(self, run_id: uuid.UUID) -> RunView | None:
         return self.view
+
+    async def list_runs(
+        self, before: datetime | None, *, before_id: uuid.UUID | None = None, limit: int = 20
+    ) -> list[RunSummary]:
+        return []
 
 
 def test_stopped_at_names_only_a_final_failed_step() -> None:

@@ -18,9 +18,10 @@
   <li>Last confirmed step: {{ run.last_confirmed_step or "none" }}</li>
   {% if stopped_at %}<li>Stopped at: {{ stopped_at }}</li>{% endif %}
 </ul>
-<h2>Steps</h2>
+<h2 id="steps-heading">Steps</h2>
+<div class="table-wrap" role="region" aria-labelledby="steps-heading" tabindex="0">
 <table>
-  <thead><tr><th>Step</th><th>Status</th><th>Duration</th><th>Detail</th></tr></thead>
+  <thead><tr><th scope="col">Step</th><th scope="col">Status</th><th scope="col">Duration</th><th scope="col">Detail</th></tr></thead>
   <tbody>
     {% for step in steps %}
     <tr><td>{{ step.name }}</td><td>{{ step.status }}</td><td>{{ step.ms }} ms</td><td>{{ step.detail }}</td></tr>
@@ -29,9 +30,11 @@
     {% endfor %}
   </tbody>
 </table>
-<h2>Proposals</h2>
+</div>
+<h2 id="proposals-heading">Proposals</h2>
+<div class="table-wrap" role="region" aria-labelledby="proposals-heading" tabindex="0">
 <table>
-  <thead><tr><th>Proposal</th><th>Kind</th><th>Status</th><th>Code</th><th>Created</th><th>Decided</th><th>Executions</th></tr></thead>
+  <thead><tr><th scope="col">Proposal</th><th scope="col">Kind</th><th scope="col">Status</th><th scope="col">Code</th><th scope="col">Created</th><th scope="col">Decided</th><th scope="col">Executions</th></tr></thead>
   <tbody>
     {% for entry in audit %}
     <tr>
@@ -49,5 +52,6 @@
     {% endfor %}
   </tbody>
 </table>
-<p><a href="/">Back to the briefing</a></p>
+</div>
+<p><a href="/runs">All runs</a> | <a href="/">Back to the briefing</a></p>
 {% endblock %}
