@@ -211,6 +211,26 @@ class ActionExecution(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class ItemFeedback(Base):
+    """A thumbs up or down on one item of one run's briefing (spec 018); clearing deletes it."""
+
+    __tablename__ = "item_feedback"
+    __table_args__ = (
+        CheckConstraint("value IN ('up', 'down')", name="ck_item_feedback_value"),
+        CheckConstraint("position BETWEEN 0 AND 14", name="ck_item_feedback_position"),
+    )
+
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    position: Mapped[int] = mapped_column(Integer, primary_key=True)
+    value: Mapped[str] = mapped_column(String(4))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
 def include_app_object(
     obj: Any, name: str | None, type_: str, reflected: bool, compare_to: Any
 ) -> bool:

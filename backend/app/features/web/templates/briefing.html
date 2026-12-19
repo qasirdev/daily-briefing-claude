@@ -20,7 +20,7 @@
 {% endif %}
 <ol class="items">
   {% for item in view.items %}
-  <li>
+  <li id="item-{{ item.position }}">
     <span class="priority">P{{ item.priority }}</span>
     <span class="badge {{ item.label }}">{{ item.label }}</span>
     {{ item.text }}
@@ -29,6 +29,13 @@
       {% if source.kind == "task" %}<a class="chip" href="/tasks#task-{{ source.id }}">task</a>{% else %}<span class="chip">event {{ source.id[:8] }}</span>{% endif %}
       {% endfor %}
     </span>
+    {% if can_vote %}
+    {% set vote = votes.get(item.position) %}
+    <form method="post" action="/runs/{{ view.run_id }}/items/{{ item.position }}/feedback" class="feedback">
+      <button type="submit" name="value" value="{{ 'clear' if vote == 'up' else 'up' }}" class="vote" aria-pressed="{{ 'true' if vote == 'up' else 'false' }}" aria-label="Useful, item {{ item.position + 1 }}">Useful</button>
+      <button type="submit" name="value" value="{{ 'clear' if vote == 'down' else 'down' }}" class="vote" aria-pressed="{{ 'true' if vote == 'down' else 'false' }}" aria-label="Not useful, item {{ item.position + 1 }}">Not useful</button>
+    </form>
+    {% endif %}
   </li>
   {% else %}
   <li>Nothing needs attention.</li>

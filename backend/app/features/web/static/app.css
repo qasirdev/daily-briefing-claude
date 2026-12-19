@@ -243,3 +243,23 @@ dt {
 dd {
   margin: 0 0 0.5rem;
 }
+
+.feedback {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0.25rem 0 0;
+}
+
+button.vote {
+  color: var(--text);
+  background: var(--surface);
+  border-color: var(--accent);
+}
+
+button.vote[aria-pressed="true"] {
+  color: var(--accent-text);
+  background: var(--accent);
+  font-weight: 600;
+  text-decoration: underline;
+}

@@ -115,6 +115,14 @@ def test_runs_page_malformed_before_is_400() -> None:
     assert naive.status_code == 200
 
 
+def test_runs_page_cursor_that_overflows_utc_is_400() -> None:
+    client = _client(FakeRuns(1))
+    for edge in ("0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"):
+        response = client.get("/runs", params={"before": edge})
+        assert response.status_code == 400, edge
+        assert response.headers["content-type"].startswith("text/html")
+
+
 def test_runs_page_requires_login() -> None:
     response = _client(FakeRuns(1), logged_in=False).get("/runs")
     assert response.status_code == 303

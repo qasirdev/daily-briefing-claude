@@ -1,6 +1,7 @@
 """Briefing page (`/`) and run page (`/runs/{id}`). Both require login (rule 1)."""
 
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from typing import Annotated, Protocol
 from zoneinfo import ZoneInfo
@@ -38,6 +39,14 @@ class RunReader(Protocol):
     ) -> list[RunSummary]: ...
 
 
+class FeedbackReader(Protocol):
+    async def votes_for_run(self, run_id: uuid.UUID) -> dict[int, str]: ...
+
+    async def counts_for_runs(
+        self, run_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, tuple[int, int]]: ...
+
+
 def get_briefing_store(request: Request) -> BriefingReader:
     store: BriefingReader | None = request.app.state.briefing_store
     if store is None:
@@ -50,6 +59,11 @@ def get_run_store(request: Request) -> RunReader:
     if store is None:
         raise RuntimeError("App was built without a database sessionmaker")
     return store
+
+
+def _feedback(request: Request) -> FeedbackReader | None:
+    reader: FeedbackReader | None = request.app.state.feedback
+    return reader
 
 
 REVIEW_CONFLICT_MESSAGES = {
@@ -102,8 +116,24 @@ async def briefing_page(
         if view and not older and view.status == "published"
         else []
     )
+    can_vote = view is not None and not older and view.status == "published"
+    feedback = _feedback(request)
+    votes = (
+        await feedback.votes_for_run(view.run_id)
+        if view is not None and can_vote and feedback is not None
+        else {}
+    )
     return templates.TemplateResponse(
-        request, "briefing.html", {"view": view, "older": older, "codes": codes, "cards": cards}
+        request,
+        "briefing.html",
+        {
+            "view": view,
+            "older": older,
+            "codes": codes,
+            "cards": cards,
+            "can_vote": can_vote,
+            "votes": votes,
+        },
     )
 
 
@@ -166,11 +196,12 @@ async def runs_page(
     if before is not None:
         try:
             cursor = datetime.fromisoformat(before)
+            if cursor.tzinfo is None:
+                cursor = cursor.replace(tzinfo=UTC)
+            cursor = cursor.astimezone(UTC)  # can overflow near the datetime limits
             cursor_id = uuid.UUID(before_id) if before_id is not None else None
-        except ValueError:
+        except (ValueError, OverflowError):
             return bad_cursor()
-        if cursor.tzinfo is None:
-            cursor = cursor.replace(tzinfo=UTC)
     elif before_id is not None:
         return bad_cursor()
     fetched = await store.list_runs(cursor, before_id=cursor_id, limit=PAGE_SIZE + 1)
@@ -180,7 +211,12 @@ async def runs_page(
         if len(fetched) > PAGE_SIZE
         else None
     )
-    runs = [{"summary": row, "duration": _duration(row)} for row in rows]
+    feedback = _feedback(request)
+    counts = await feedback.counts_for_runs([row.id for row in rows]) if feedback else {}
+    runs = [
+        {"summary": row, "duration": _duration(row), "votes": counts.get(row.id, (0, 0))}
+        for row in rows
+    ]
     return templates.TemplateResponse(
         request,
         "runs.html",
@@ -217,8 +253,21 @@ async def run_page(
         stopped_at = run.steps[-1].name
     maker: async_sessionmaker[AsyncSession] | None = request.app.state.sessionmaker
     audit = await audit_for_run(maker, run.id) if maker is not None else []
+    feedback = _feedback(request)
+    votes = await feedback.votes_for_run(run.id) if feedback is not None else {}
+    counts = (
+        sum(1 for v in votes.values() if v == "up"),
+        sum(1 for v in votes.values() if v == "down"),
+    )
     return templates.TemplateResponse(
         request,
         "run.html",
-        {"run": run, "steps": steps, "stopped_at": stopped_at, "audit": audit},
+        {
+            "run": run,
+            "steps": steps,
+            "stopped_at": stopped_at,
+            "audit": audit,
+            "votes": sorted(votes.items()),
+            "vote_counts": counts,
+        },
     )
