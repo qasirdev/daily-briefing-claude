@@ -215,7 +215,7 @@ def test_run_page_lists_deliveries_with_retry_and_warning() -> None:
     ]
     deliveries = FakeDeliveries(listed)
     page = page_client(deliveries).get(f"/runs/{RUN_ID}").text
-    assert deliveries.reconciled == 1  # orphans are settled before the listing
+    assert deliveries.reconciled == 0  # the page never reconciles (it would race Retry)
     assert 'id="deliveries"' in page
     assert "slack_http_503" in page and "slack_after_handover" in page
     assert f'action="/deliveries/{listed[0].id}/retry"' not in page  # sent: no Retry
@@ -363,3 +363,19 @@ def test_retry_conflict_has_its_own_heading() -> None:
     assert response.status_code == 409
     assert "<h1>Retry not applied</h1>" in response.text
     assert "Review not applied" not in response.text
+
+
+@pytest.mark.db
+async def test_run_page_leaves_claimed_pending_row_unchanged(
+    db_app: tuple[httpx.AsyncClient, FakeChannel], db_sessionmaker: Sessions
+) -> None:
+    """Retry's 303 lands on the run page before the background send locks the row, so the
+    page must not reconcile: a claimed `pending` row stays `pending` (spec 017)."""
+    client, slack = db_app
+    run_id = await seed(db_sessionmaker, day=date(2026, 12, 24))
+    row_id = await add_row(db_sessionmaker, run_id, "slack", "pending", 1)
+    page = await client.get(f"/runs/{run_id}")
+    assert page.status_code == 200
+    assert f'action="/deliveries/{row_id}/retry"' in page.text
+    assert await rows(db_sessionmaker, run_id) == [("slack", "briefing", "pending", 1, None)]
+    assert slack.delivered == []

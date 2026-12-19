@@ -12,7 +12,7 @@ Sends the published briefing (or a held briefing's content-free notice) to the o
 
 ## Contracts
 - One row per `(run_id, channel, kind)`; `pending -> sent | failed | unknown`. `sent`, `failed` and `unknown` rows are never sent again automatically; only the Retry route resends (`failed`/`unknown`, or a claimed `pending` row whose SKIP LOCKED lock succeeds; a held lock is 409).
-- Carry C2: the claim (`attempts = 1`) is committed before the send; the sender re-locks with `FOR UPDATE SKIP LOCKED` and holds the lock for the whole send. A locked row is `in_flight`. An unlocked `pending` row with `attempts > 0` becomes `unknown` (`sender_lost`) and is not sent; `reconcile_orphans` settles all of them at app start, before CLI delivery and on `/runs/<id>`. Render before the claim, so a render error claims nothing.
+- Carry C2: the claim (`attempts = 1`) is committed before the send; the sender re-locks with `FOR UPDATE SKIP LOCKED` and holds the lock for the whole send. A locked row is `in_flight`. An unlocked `pending` row with `attempts > 0` becomes `unknown` (`sender_lost`) and is not sent; `reconcile_orphans` settles all of them at app start and before CLI delivery, never on `/runs/<id>` (Retry's 303 lands there before its send locks the row). Render before the claim, so a render error claims nothing.
 - At most 3 attempts, only before the handover and only for retriable errors (backoff 1 s, 2 s; Retry-After capped at 10 s). After the handover: `unknown`.
 - `deliver_for_run` never raises; it delivers only the current run's briefing (`replaced` otherwise) and records one `deliver` step per channel with `code=delivery:<channel>:<status>`.
 - `delivery_secrets(settings)` names only the enabled channels' secret fields (rule 12).
