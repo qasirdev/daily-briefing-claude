@@ -115,6 +115,12 @@ def create_app(
                 await executor.reconcile_pending()
             except DB_CONNECTION_ERRORS:
                 logging.getLogger(__name__).warning("reconcile_pending_failed")
+        deliveries = application.state.deliveries
+        if deliveries is not None:
+            try:  # best effort: a crashed sender's `pending` delivery becomes `unknown`
+                await deliveries.reconcile_orphans()
+            except DB_CONNECTION_ERRORS:
+                logging.getLogger(__name__).warning("reconcile_deliveries_failed")
         yield
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)

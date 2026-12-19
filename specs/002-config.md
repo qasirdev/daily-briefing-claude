@@ -29,7 +29,8 @@ never sit in plain text in `.env`, in the repo or in Claude's context.
   `587`), `SMTP_USERNAME`, `SMTP_PASSWORD` (secret), `DELIVERY_EMAIL_FROM` and `DELIVERY_EMAIL_TO`
   (exactly one address each), `SLACK_WEBHOOK_URL` (secret; a plain value must start with
   `https://hooks.slack.com/`). Only enabled channels must be complete. Settings errors hide input
-  values (`hide_input_in_errors`). `.env.example` lists them commented out, with the secrets only
+  values (`model_config` sets `hide_input_in_errors=True` for every field, so a mistyped
+  webhook URL or password never appears in a validation error or a log). `.env.example` lists them commented out, with the secrets only
   as `keychain:daily-briefing-smtp` and `keychain:daily-briefing-slack-webhook`.
 
 ## Acceptance checks

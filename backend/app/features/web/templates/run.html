@@ -42,8 +42,8 @@
       <td>{{ d.error_code or "" }}</td><td>{{ d.created_at.isoformat() }}</td>
       <td>{{ d.finished_at.isoformat() if d.finished_at else "" }}</td>
       <td>
-        {% if d.status in ("failed", "unknown") %}
-        {% if d.status == "unknown" %}<p class="banner">This message may already have been delivered; retrying can send it twice.</p>{% endif %}
+        {% if d.can_retry %}
+        {% if d.may_have_sent %}<p class="banner">This message may already have been delivered; retrying can send it twice.</p>{% endif %}
         <form method="post" action="/deliveries/{{ d.id }}/retry"><button type="submit" aria-label="Retry delivery: {{ d.channel }} {{ d.kind }}">Retry delivery</button></form>
         {% endif %}
       </td>

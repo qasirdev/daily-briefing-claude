@@ -65,7 +65,10 @@ async def vote(
     current: BriefingView | None = await briefings.latest_for(today_in_briefing_tz(request))
     if current is None or current.run_id != target or current.status != "published":
         return templates.TemplateResponse(
-            request, "conflict.html", {"message": CHANGED_MESSAGE}, status_code=409
+            request,
+            "conflict.html",
+            {"message": CHANGED_MESSAGE, "heading": "Review not applied"},
+            status_code=409,
         )
     index = int(position) if position.isascii() and position.isdigit() else -1
     if index not in {item.position for item in current.items}:

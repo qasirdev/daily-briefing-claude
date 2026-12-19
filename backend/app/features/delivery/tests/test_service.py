@@ -26,6 +26,7 @@ from backend.app.features.delivery.service import (
     send_claimed,
     send_with_retries,
 )
+from backend.app.features.delivery.store import reconcile_orphans
 from backend.app.features.runs.repo import RunStore
 
 Sessions = async_sessionmaker[AsyncSession]
@@ -358,6 +359,57 @@ async def test_replaced_run_is_not_delivered(db_sessionmaker: Sessions) -> None:
     assert await step_codes(db_sessionmaker, old) == ["delivery:slack:replaced"]
     current = await deliver_for_run(db_sessionmaker, new, [slack], kind="briefing")
     assert [r.status for r in current] == ["sent"]
+
+
+@pytest.mark.db
+async def test_render_failure_claims_nothing(
+    db_sessionmaker: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Render runs before the claim, so a render error leaves no row to become `unknown`."""
+    from backend.app.features.delivery import service
+
+    run_id = await seed(db_sessionmaker)
+
+    def broken_render(*args: Any) -> Any:
+        raise ValueError("render bug")
+
+    monkeypatch.setattr(service, "render_for", broken_render)
+    slack = FakeChannel("slack")
+    results = await deliver_for_run(db_sessionmaker, run_id, [slack], kind="briefing")
+    assert [(r.status, r.code) for r in results] == [("failed", "render_error")]
+    assert slack.attempts == []
+    assert await rows(db_sessionmaker, run_id) == []
+    assert await step_codes(db_sessionmaker, run_id) == ["delivery:slack:failed"]
+
+
+@pytest.mark.db
+async def test_reconcile_orphans_settles_only_unheld_claimed_rows(
+    db_sessionmaker: Sessions,
+) -> None:
+    run_id = await seed(db_sessionmaker)
+    orphan = await add_row(db_sessionmaker, run_id, "email", "pending", 1)
+    held = await add_row(db_sessionmaker, run_id, "slack", "pending", 1)
+    other = await seed(db_sessionmaker, day=date(2026, 12, 15))
+    await add_row(db_sessionmaker, other, "email", "sent", 1)
+    await add_row(db_sessionmaker, other, "slack", "failed", 3)
+    async with db_sessionmaker() as holder:  # a live sender holds this row's lock
+        await holder.execute(select(Delivery.id).where(Delivery.id == held).with_for_update())
+        settled = await asyncio.wait_for(reconcile_orphans(db_sessionmaker), timeout=10)
+        await holder.rollback()
+    assert settled == 1
+    assert await rows(db_sessionmaker, run_id) == [
+        ("email", "briefing", "unknown", 1, "sender_lost"),
+        ("slack", "briefing", "pending", 1, None),
+    ]
+    assert await rows(db_sessionmaker, other) == [
+        ("email", "briefing", "sent", 1, None),
+        ("slack", "briefing", "failed", 3, None),
+    ]
+    async with db_sessionmaker() as session:
+        finished = await session.scalar(select(Delivery.finished_at).where(Delivery.id == orphan))
+    assert finished is not None
+    assert await reconcile_orphans(db_sessionmaker) == 1  # the held row, now unheld
+    assert await reconcile_orphans(db_sessionmaker) == 0
 
 
 @pytest.mark.db

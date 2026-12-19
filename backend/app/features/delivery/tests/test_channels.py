@@ -4,6 +4,7 @@ Nothing here opens a socket: a real email or Slack message is never sent.
 """
 
 import json
+import logging
 import smtplib
 import ssl
 from email.message import EmailMessage
@@ -18,6 +19,7 @@ from backend.app.features.delivery.channels import (
     SlackChannel,
     SmtpChannel,
     channels_from_settings,
+    quiet_http_loggers,
 )
 from backend.app.features.web.testing import make_settings
 
@@ -122,6 +124,7 @@ async def test_smtp_587_uses_starttls_and_skips_login_without_username(
         ("starttls", ssl.SSLError(), "smtp_tls", True),
         ("login", smtplib.SMTPAuthenticationError(535, b"bad"), "smtp_auth_failed", False),
         ("login", smtplib.SMTPServerDisconnected(), "smtp_error", True),
+        ("login", smtplib.SMTPNotSupportedError(), "smtp_auth_unsupported", False),
     ],
 )
 async def test_smtp_errors_before_send_are_not_handed_over(
@@ -133,6 +136,9 @@ async def test_smtp_errors_before_send_are_not_handed_over(
     assert (caught.value.code, caught.value.handed_over) == (code, False)
     assert caught.value.retriable is retriable
     assert not any(entry[0] == "send" for entry in smtp.log)
+    if step != "connect":  # after an error the socket is closed without a QUIT
+        assert smtp.log[-1] == ("close",)
+        assert ("quit",) not in smtp.log
 
 
 @pytest.mark.parametrize(
@@ -145,6 +151,7 @@ async def test_smtp_error_after_send_is_handed_over(
     with pytest.raises(DeliveryError) as caught:
         await email_channel().send(message())
     assert (caught.value.code, caught.value.handed_over) == ("smtp_after_handover", True)
+    assert smtp.log[-1] == ("close",) and ("quit",) not in smtp.log
 
 
 async def test_smtp_refusals_are_terminal_failures(smtp: type[FakeSmtp]) -> None:
@@ -259,3 +266,31 @@ def test_channels_from_settings_follows_delivery_channels() -> None:
     no_password = settings.model_copy(update={"smtp_username": "owner", "smtp_password": None})
     with pytest.raises(ValueError, match="SMTP_PASSWORD"):
         channels_from_settings(no_password)
+
+
+async def test_slack_send_never_logs_the_webhook_url(caplog: pytest.LogCaptureFixture) -> None:
+    """httpx logs request URLs at INFO; the channel module raises its loggers to WARNING
+    itself, whatever the entry point (no reliance on `cli.configure_logging`)."""
+    httpx_logger = logging.getLogger("httpx")
+    before = httpx_logger.level
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="ok")
+
+    try:
+        httpx_logger.setLevel(logging.NOTSET)  # as a fresh process would have it
+        with caplog.at_level(logging.INFO):
+            await slack(handler).send({"text": "hi"})
+        assert "hooks.slack.com" in caplog.text  # the leak this guards against is real
+        caplog.clear()
+        quiet_http_loggers()  # what importing `channels` does
+        with caplog.at_level(logging.INFO):
+            await slack(handler).send({"text": "hi"})
+        assert "hooks.slack.com" not in caplog.text
+        assert logging.getLogger("httpx").level >= logging.WARNING
+        assert logging.getLogger("httpcore").level >= logging.WARNING
+        httpx_logger.setLevel(logging.ERROR)
+        quiet_http_loggers()  # never lowers a stricter level
+        assert httpx_logger.level == logging.ERROR
+    finally:
+        httpx_logger.setLevel(before)

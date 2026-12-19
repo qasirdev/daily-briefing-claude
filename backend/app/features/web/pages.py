@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from backend.app.features.approvals.cards import build_cards
 from backend.app.features.approvals.repo import audit_for_run
 from backend.app.features.briefing.store import BriefingView, ReviewAction, ReviewOutcome
+from backend.app.features.db.session import DB_CONNECTION_ERRORS
 from backend.app.features.delivery.render import Kind
 from backend.app.features.delivery.store import DeliveryView
 from backend.app.features.runs.repo import RunSummary, RunView
@@ -54,6 +55,8 @@ class DeliveryReader(Protocol):
     def enabled(self) -> bool: ...
 
     async def deliver(self, run_id: uuid.UUID, kind: Kind) -> object: ...
+
+    async def reconcile_orphans(self) -> int: ...
 
     async def for_run(self, run_id: uuid.UUID) -> list[DeliveryView]: ...
 
@@ -194,7 +197,10 @@ async def review_briefing(
         )
     message = REVIEW_CONFLICT_MESSAGES[outcome]
     return templates.TemplateResponse(
-        request, "conflict.html", {"message": message}, status_code=409
+        request,
+        "conflict.html",
+        {"message": message, "heading": "Review not applied"},
+        status_code=409,
     )
 
 
@@ -294,7 +300,13 @@ async def run_page(
         sum(1 for v in votes.values() if v == "down"),
     )
     deliveries = _deliveries(request)
-    sent = await deliveries.for_run(run.id) if deliveries is not None else []
+    sent: list[DeliveryView] = []
+    if deliveries is not None:
+        try:  # like /memory: a crashed sender's row shows `unknown` with Retry, not `pending`
+            await deliveries.reconcile_orphans()
+        except DB_CONNECTION_ERRORS:
+            pass  # the listing below reports the outage if the database is really down
+        sent = await deliveries.for_run(run.id)
     return templates.TemplateResponse(
         request,
         "run.html",

@@ -3,6 +3,7 @@
 db tests need Postgres (CI). Channels are fakes: nothing is ever really sent.
 """
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime
@@ -13,11 +14,14 @@ from zoneinfo import ZoneInfo
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.features.briefing.schema import Source
 from backend.app.features.briefing.store import BriefingItemView, BriefingView, ReviewOutcome
-from backend.app.features.delivery.service import DeliveryService, DeliveryView
+from backend.app.features.db.models import Delivery
+from backend.app.features.delivery.service import DeliveryService, DeliveryView, RetryStart
+from backend.app.features.delivery.store import claim
 from backend.app.features.delivery.tests.test_service import (
     FakeChannel,
     Sleeps,
@@ -58,7 +62,13 @@ async def test_retry_route_only_for_failed_or_unknown(
     db_app: tuple[httpx.AsyncClient, FakeChannel], db_sessionmaker: Sessions
 ) -> None:
     client, slack = db_app
-    cases = (("failed", 3, 303), ("unknown", 1, 303), ("sent", 1, 409), ("pending", 1, 409))
+    cases = (
+        ("failed", 3, 303),
+        ("unknown", 1, 303),
+        ("pending", 1, 303),  # claimed, and no sender holds it: an orphan the owner may retry
+        ("sent", 1, 409),
+        ("pending", 0, 409),  # never claimed: nothing to retry
+    )
     for n, (status, attempts, expected) in enumerate(cases):
         run_id = await seed(db_sessionmaker, day=date(2026, 12, 14 + n))
         row_id = await add_row(db_sessionmaker, run_id, "slack", status, attempts)
@@ -72,11 +82,23 @@ async def test_retry_route_only_for_failed_or_unknown(
                 ("slack", "briefing", "sent", attempts + 1, None)
             ]
         else:
-            assert "Only a failed or unknown delivery can be retried." in response.text
+            assert "Only a failed, unknown or interrupted delivery can be retried." in response.text
+            assert "<h1>Retry not applied</h1>" in response.text
             assert len(slack.delivered) == sent_before
             assert await rows(db_sessionmaker, run_id) == [
                 ("slack", "briefing", status, attempts, None)
             ]
+    # A `pending` row a live sender holds (its row lock) is in flight: 409, nothing changes.
+    live = await seed(db_sessionmaker, day=date(2026, 12, 22))
+    live_row = await add_row(db_sessionmaker, live, "slack", "pending", 1)
+    sent_before = len(slack.delivered)
+    async with db_sessionmaker() as holder:
+        await holder.execute(select(Delivery.id).where(Delivery.id == live_row).with_for_update())
+        response = await asyncio.wait_for(retry(client, live_row), timeout=10)
+        await holder.rollback()
+    assert response.status_code == 409 and "being sent right now" in response.text
+    assert len(slack.delivered) == sent_before
+    assert await rows(db_sessionmaker, live) == [("slack", "briefing", "pending", 1, None)]
     # A replaced run's delivery and a channel that is no longer configured are refused too.
     old = await seed(db_sessionmaker, day=date(2026, 12, 20))
     old_row = await add_row(db_sessionmaker, old, "slack", "failed", 3)
@@ -158,6 +180,11 @@ class FakeDeliveries:
         self.listed = listed
         self.delivered: list[tuple[uuid.UUID, str]] = []
         self.enabled = True
+        self.reconciled = 0
+
+    async def reconcile_orphans(self) -> int:
+        self.reconciled += 1
+        return 0
 
     async def for_run(self, run_id: uuid.UUID) -> list[DeliveryView]:
         return self.listed
@@ -184,14 +211,18 @@ def test_run_page_lists_deliveries_with_retry_and_warning() -> None:
         delivery("sent", "email"),
         delivery("failed", code="slack_http_503"),
         delivery("unknown", code="slack_after_handover"),
+        delivery("pending", "email"),  # claimed (attempts 1): an interrupted send
     ]
-    page = page_client(FakeDeliveries(listed)).get(f"/runs/{RUN_ID}").text
+    deliveries = FakeDeliveries(listed)
+    page = page_client(deliveries).get(f"/runs/{RUN_ID}").text
+    assert deliveries.reconciled == 1  # orphans are settled before the listing
     assert 'id="deliveries"' in page
     assert "slack_http_503" in page and "slack_after_handover" in page
     assert f'action="/deliveries/{listed[0].id}/retry"' not in page  # sent: no Retry
     assert f'action="/deliveries/{listed[1].id}/retry"' in page
     assert f'action="/deliveries/{listed[2].id}/retry"' in page
-    assert page.count(WARNING) == 1  # only the unknown row warns
+    assert f'action="/deliveries/{listed[3].id}/retry"' in page
+    assert page.count(WARNING) == 2  # the unknown and the claimed pending row warn
     empty = page_client(FakeDeliveries([])).get(f"/runs/{RUN_ID}").text
     assert "No deliveries." in empty and WARNING not in empty
 
@@ -246,6 +277,7 @@ def test_publish_schedules_briefing_delivery() -> None:
         target, data={"run_id": str(RUN_ID), "action": "publish"}, headers=SAME_ORIGIN
     )
     assert refused.status_code == 409
+    assert "<h1>Review not applied</h1>" in refused.text  # review 409s keep their heading
     assert deliveries.delivered == [(RUN_ID, "briefing")]  # discard and 409 deliver nothing
     deliveries.enabled = False
     app.state.briefing_store = FakeBriefings("changed")  # type: ignore[attr-defined]
@@ -277,3 +309,57 @@ async def test_web_publish_delivers_the_briefing(db_sessionmaker: Sessions) -> N
 
 def _today() -> date:
     return datetime.now(ZoneInfo("Europe/London")).date()
+
+
+def test_startup_reconciles_orphaned_deliveries() -> None:
+    app = create_app(make_settings(), None)
+    deliveries = FakeDeliveries([])
+    app.state.deliveries = deliveries
+    with TestClient(app):
+        pass
+    assert deliveries.reconciled == 1
+
+
+@pytest.mark.db
+async def test_orphaned_pending_reconciled_on_startup_and_retryable(
+    db_sessionmaker: Sessions,
+) -> None:
+    """A sender that crashed after its claim commit leaves `pending` (attempts 1). The app
+    start-up settles it to `unknown`/`sender_lost`, and Retry then sends it (303)."""
+    run_id = await seed(db_sessionmaker, day=date(2026, 12, 23))
+    claimed = await claim(db_sessionmaker, run_id, "slack", "briefing", NOW)
+    assert claimed.outcome == "claimed" and claimed.delivery_id is not None
+    # The claim's session is closed and nothing was sent: the sender is gone.
+    assert await rows(db_sessionmaker, run_id) == [("slack", "briefing", "pending", 1, None)]
+    app = create_app(make_settings(), db_sessionmaker)
+    slack = FakeChannel("slack")
+    app.state.deliveries = DeliveryService(db_sessionmaker, [slack], sleep=Sleeps())
+    async with app.router.lifespan_context(app):
+        assert await rows(db_sessionmaker, run_id) == [
+            ("slack", "briefing", "unknown", 1, "sender_lost")
+        ]
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as c:
+            await c.post("/login", data={"token": TOKEN}, headers=SAME_ORIGIN)
+            page = (await c.get(f"/runs/{run_id}")).text
+            assert WARNING in page
+            assert f'action="/deliveries/{claimed.delivery_id}/retry"' in page
+            response = await retry(c, claimed.delivery_id)
+    assert response.status_code == 303
+    assert len(slack.delivered) == 1
+    assert await rows(db_sessionmaker, run_id) == [("slack", "briefing", "sent", 2, None)]
+
+
+def test_retry_conflict_has_its_own_heading() -> None:
+    class Refusing:
+        async def start_retry(self, delivery_id: uuid.UUID) -> RetryStart:
+            return RetryStart("not_retryable", RUN_ID)
+
+    app = create_app(make_settings(), None)
+    app.state.deliveries = Refusing()
+    client = TestClient(app, follow_redirects=False)
+    login(client)
+    response = client.post(f"/deliveries/{uuid.uuid4()}/retry", headers=SAME_ORIGIN)
+    assert response.status_code == 409
+    assert "<h1>Retry not applied</h1>" in response.text
+    assert "Review not applied" not in response.text

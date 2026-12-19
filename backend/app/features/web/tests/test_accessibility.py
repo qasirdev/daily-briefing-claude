@@ -172,6 +172,9 @@ class FakeDeliveries:
 
     enabled = True
 
+    async def reconcile_orphans(self) -> int:
+        return 0
+
     async def for_run(self, run_id: uuid.UUID) -> list[DeliveryView]:
         return [
             DeliveryView(uuid.uuid4(), run_id, "email", "briefing", status, 1, code, NOW, NOW, NOW)

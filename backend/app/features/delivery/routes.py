@@ -1,7 +1,8 @@
 """Retry one delivery from the run page (specs 011, 017). Login and same-origin required.
 
-Only a `failed` or `unknown` row may be retried. It is an explicit human action, so an
-`unknown` row may be sent twice; the run page says so. Responses carry fixed copy only.
+Only a `failed` or `unknown` row, or a claimed `pending` row no sender holds, may be retried.
+It is an explicit human action, so such a row may be sent twice; the run page says so.
+Responses carry fixed copy only.
 """
 
 import uuid
@@ -17,7 +18,7 @@ from backend.app.features.web.auth import require_user, same_origin
 router = APIRouter(dependencies=[Depends(require_user), Depends(same_origin)])
 
 RETRY_CONFLICTS = {
-    "not_retryable": "Only a failed or unknown delivery can be retried.",
+    "not_retryable": "Only a failed, unknown or interrupted delivery can be retried.",
     "in_flight": "This delivery is being sent right now; reload the run page.",
     "replaced": "This briefing changed; it can no longer be delivered.",
     "not_configured": "This delivery channel is not configured.",
@@ -49,7 +50,10 @@ async def retry_delivery(
         )
     if start.outcome != "claimed":
         return templates.TemplateResponse(
-            request, "conflict.html", {"message": RETRY_CONFLICTS[start.outcome]}, status_code=409
+            request,
+            "conflict.html",
+            {"message": RETRY_CONFLICTS[start.outcome], "heading": "Retry not applied"},
+            status_code=409,
         )
     background.add_task(deliveries.finish_retry, start)
     return RedirectResponse(f"/runs/{start.run_id}#deliveries", status_code=303)

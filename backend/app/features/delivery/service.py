@@ -23,7 +23,12 @@ from backend.app.features.db.session import DB_CONNECTION_ERRORS
 from backend.app.features.delivery import store
 from backend.app.features.delivery.channels import Channel, DeliveryError
 from backend.app.features.delivery.render import Kind, render_email, render_slack
-from backend.app.features.delivery.store import RETRYABLE, SENDER_LOST, DeliveryView, Sessions
+from backend.app.features.delivery.store import (
+    SENDER_LOST,
+    DeliveryView,
+    Sessions,
+    is_retryable,
+)
 from backend.app.features.runs.repo import RunStore
 from backend.app.features.runs.tracing import StepStatus
 
@@ -172,6 +177,11 @@ async def _deliver_one(
     now: Clock,
     sleep: Sleep,
 ) -> DeliveryResult:
+    try:  # before the claim: a render error must not leave a claimed row nothing was sent for
+        payload = render_for(channel, view, kind)
+    except Exception:
+        log.warning("delivery_render_error")
+        return DeliveryResult(channel.name, kind, "failed", "render_error")
     try:
         claimed = await store.claim(maker, run_id, channel.name, kind, now())
     except DB_CONNECTION_ERRORS:
@@ -192,7 +202,6 @@ async def _deliver_one(
             claimed.delivery_id,
             repeat=True,
         )
-    payload = render_for(channel, view, kind)
     return await send_claimed(maker, claimed.delivery_id, channel, payload, sleep=sleep, now=now)
 
 
@@ -275,6 +284,10 @@ class DeliveryService:
             self._maker, run_id, self._channels, kind=kind, now=self._now, sleep=self._sleep
         )
 
+    async def reconcile_orphans(self) -> int:
+        """Settle `pending` rows whose sender crashed (`unknown`, `sender_lost`)."""
+        return await store.reconcile_orphans(self._maker, self._now())
+
     async def for_run(self, run_id: uuid.UUID) -> list[DeliveryView]:
         return await store.for_run(self._maker, run_id)
 
@@ -282,11 +295,12 @@ class DeliveryService:
         return await store.summaries(self._maker, run_ids)
 
     async def start_retry(self, delivery_id: uuid.UUID) -> RetryStart:
-        """An explicit human resend, so an `unknown` row may be sent again (spec 017)."""
+        """An explicit human resend, so an `unknown` or orphaned `pending` row may be sent
+        again (spec 017). A `pending` row a live sender holds is refused as in flight."""
         row = await store.get(self._maker, delivery_id)
         if row is None:
             return RetryStart("not_found")
-        if row.status not in RETRYABLE:
+        if not is_retryable(row.status, row.attempts):
             return RetryStart("not_retryable", row.run_id)
         channel = next((c for c in self._channels if c.name == row.channel), None)
         if channel is None:

@@ -301,6 +301,7 @@ async def deliver_run(settings: Settings, run_id: uuid.UUID, verdict: str | None
     if kind is None or not settings.delivery_channels:
         return
     from backend.app.features.delivery import service as delivery_service
+    from backend.app.features.delivery import store as delivery_store
     from backend.app.features.delivery.channels import channels_from_settings
 
     try:
@@ -308,6 +309,10 @@ async def deliver_run(settings: Settings, run_id: uuid.UUID, verdict: str | None
         engine = make_engine(settings.database_url)
         try:
             maker = make_sessionmaker(engine)
+            try:  # best effort: settle rows an earlier crashed sender left `pending`
+                await delivery_store.reconcile_orphans(maker)
+            except DB_CONNECTION_ERRORS:
+                logging.getLogger(__name__).warning("delivery_reconcile_failed")
             results = await delivery_service.deliver_for_run(maker, run_id, channels, kind=kind)
         finally:
             await engine.dispose()

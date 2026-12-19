@@ -848,15 +848,21 @@ def test_cli_delivers_by_verdict_after_persist(
     kind: str | None,
 ) -> None:
     from backend.app.features.delivery import service as delivery_service
+    from backend.app.features.delivery import store as delivery_store
     from backend.app.features.delivery.service import DeliveryResult
 
-    calls: list[tuple[uuid.UUID, list[str], str]] = []
+    calls: list[Any] = []
+
+    async def fake_reconcile(maker: Any) -> int:
+        calls.append("reconcile")
+        return 0
 
     async def fake_deliver(maker: Any, run_id: uuid.UUID, channels: Any, *, kind: str) -> Any:
         calls.append((run_id, [c.name for c in channels], kind))
         return [DeliveryResult("slack", kind, "sent", attempts=1)]
 
     monkeypatch.setattr(cli, "load_settings", lambda **_: _delivery_settings())
+    monkeypatch.setattr(delivery_store, "reconcile_orphans", fake_reconcile)
     monkeypatch.setattr(delivery_service, "deliver_for_run", fake_deliver)
     env.result = RunResult(RUN_ID, "succeeded", 3, [], verdict=verdict)
     assert cli.main(["run", "--date", "2026-12-14"]) == 0
@@ -864,7 +870,7 @@ def test_cli_delivers_by_verdict_after_persist(
     if kind is None:
         assert calls == [] and "delivery:" not in out
     else:
-        assert calls == [(RUN_ID, ["slack"], kind)]
+        assert calls == ["reconcile", (RUN_ID, ["slack"], kind)]  # orphans settled first
         assert f"delivery: slack {kind} sent" in out
 
 
@@ -874,12 +880,19 @@ def test_cli_delivery_failure_never_changes_exit_code(
     capsys: pytest.CaptureFixture[str],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    from sqlalchemy.exc import OperationalError
+
     from backend.app.features.delivery import service as delivery_service
+    from backend.app.features.delivery import store as delivery_store
 
     async def broken(*args: Any, **kwargs: Any) -> Any:
         raise RuntimeError("SECRET-MARKER delivery bug")
 
+    async def db_down(maker: Any) -> int:
+        raise OperationalError("SELECT", None, ConnectionError("down"))
+
     monkeypatch.setattr(cli, "load_settings", lambda **_: _delivery_settings())
+    monkeypatch.setattr(delivery_store, "reconcile_orphans", db_down)
     monkeypatch.setattr(delivery_service, "deliver_for_run", broken)
     env.result = RunResult(RUN_ID, "succeeded", 3, [], verdict="allow")
     with caplog.at_level(logging.WARNING):
@@ -888,6 +901,7 @@ def test_cli_delivery_failure_never_changes_exit_code(
     assert "status: succeeded" in out.out
     assert "SECRET-MARKER" not in out.out + out.err + caplog.text
     assert "delivery_error" in caplog.text
+    assert "delivery_reconcile_failed" in caplog.text  # a failed reconcile is logged, then on
     # A failed run delivers nothing, and delivery off never touches the delivery code.
     env.result = RunResult(RUN_ID, "failed", 0, [], error_code="x", verdict="allow")
     assert cli.main(["run", "--date", "2026-12-14"]) == 1
