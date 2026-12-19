@@ -266,8 +266,10 @@ The reliability matrix (spec 016) gains rows for delivery, under I1, I2 and I9.
 9. **The README demo block starts in the repo root.**
    - The README tells the reader to clone first, outside the block. The block starts at `make demo` and contains no clone or `cd` into a fresh checkout.
    - CI runs the block on the PR's own checkout. A test asserts the block's first command is `make demo` and that it contains no `git clone`.
-10. **Stale `pending` delivery rows.** A row left `pending` longer than `DELIVERY_STALE_S = 120` (more than 3 × the 10 s timeout, with margin) is reconciled to `unknown` when claimed, and is never resent automatically. The run page offers Retry with the "may send twice" warning.
-11. **Rule 5 owner sign-off.** T3 amends `specs/000-standing-rules.md` rule 5 with one sentence: "Delivering the validated briefing to a destination the owner configured is output, not a send; the agent never chooses a recipient." The PR text and the final hand-off list flag it for owner sign-off. Until the owner confirms, delivery stays off by default.
+10. **Stale `pending` delivery rows.**
+    - The sender holds the row lock (`FOR UPDATE SKIP LOCKED`) for the whole send, and a concurrent delivery skips a locked row as in flight.
+    - An unlocked row left `pending` longer than `DELIVERY_STALE_S = 120` (more than 3 × the 10 s timeout, with margin) means its sender crashed. It is reconciled to `unknown` when claimed, and is never resent automatically. The run page offers Retry with the "may send twice" warning.
+11. **Rule 5 owner sign-off.** The one-sentence amendment to `specs/000-standing-rules.md` rule 5 reads: "Delivering the validated briefing to a destination the owner configured is output, not a send; the agent never chooses a recipient." It goes in its own draft PR, which only the owner merges; the autonomous merge gate is never run on it. The delivery code ships with delivery off by default, so nothing is sent until the owner both merges the amendment and configures a channel.
 12. **`.dockerignore`.**
     - It excludes `.git`, `.env`, `.env.*`, `.envrc`, `docs/assets/`, `.superpowers/`, `.venv/`, `**/__pycache__/`, `.mypy_cache/`, `.ruff_cache/`, `.pytest_cache/`, `sbom.*.json` and `node_modules/`.
     - A test asserts each pattern is present.
@@ -275,7 +277,7 @@ The reliability matrix (spec 016) gains rows for delivery, under I1, I2 and I9.
     - The held demo run is view-only, shown on `/runs/<id>`. The demo does not claim Publish works for a past date.
     - The demo session secret is generated in `create_app` when `demo_mode` is set.
     - The seed truncates the app tables and the LangGraph checkpoint tables, in FK order.
-    - The demo token is allow-listed by exact value in a committed `.gitleaks.toml`, so the secret scan passes.
+    - The demo token is low-entropy, so gitleaks may not flag it. A `.gitleaks.toml` is added only if it does. That file must begin with `[extend] useDefault = true`, so the built-in rules are not replaced, and allow-list only the exact token value. A static test pins both.
     - The feedback export covers the current run of each date. Votes on a replaced run are listed with `text: null`.
     - `release-check` also requires the GHCR package to be public and the tag's commit to be on `main`.
     - `/fde-harness:setup` never overwrites an existing `core.hooksPath`; it stops and shows the current value.

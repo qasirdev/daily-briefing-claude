@@ -106,7 +106,7 @@
 9. ADR numbering starts at 0001. Every ADR has Status, Context, Decision, Consequences and a Date [T7].
 10. The README demo block is the single source for the `stranger` job. The job extracts and runs it with `bash -euo pipefail` from the PR's own checkout. The block starts at `make demo` and contains no `git clone`; cloning is a README step outside the block [T4 provisional block, T8 final].
 11. Release jobs are split by privilege: `build`, `push-image`, `attest` and `publish` (design §11.8) [T5].
-12. Rule 5 gets a one-sentence amendment in `specs/000` (design §11.11). It is flagged for owner sign-off in the PR text and the hand-off list [T3].
+12. The one-sentence rule 5 amendment (design §11.11) goes in its own draft PR, which only the owner merges. The merge gate is never run on it [T3].
 
 ## Delivery: branches and PRs
 
@@ -296,7 +296,7 @@ Each migration task adds a db test that inserts one allowed and one forbidden va
   - `delivery/routes.py` (the retry route) and `web/app.py` (router registration and the serve secrets callable);
   - `run.html` (deliveries and Retry);
   - spec 016 (delivery rows under I1, I2 and I9);
-  - `specs/000-standing-rules.md` rule 5 (the one-sentence amendment, flagged for owner sign-off).
+  - The rule 5 amendment is **not** in this PR. T3 opens a separate draft PR, `docs/rule-5-delivery`, that changes only `specs/000-standing-rules.md` rule 5. It is left open for the owner to merge; the merge gate is never run on it. Delivery code merges with delivery off by default.
 
 **Interfaces:**
 - Produces:
@@ -309,7 +309,7 @@ Each migration task adds a db test that inserts one allowed and one forbidden va
     - `class Channel(Protocol): name: str; async send(payload) -> None`;
     - `SmtpChannel` and `SlackChannel`, each with a 10 s timeout. Both raise `DeliveryError(code, handed_over: bool)`.
   - `delivery.service.deliver_for_run(maker, run_id, channels, *, kind) -> list[DeliveryResult]`:
-    - creates or claims the `pending` row with `SELECT … FOR UPDATE`;
+    - creates or claims the `pending` row with `SELECT … FOR UPDATE SKIP LOCKED` and holds that row lock for the whole send. A row that another delivery has locked is skipped as in flight (`delivery:<channel>:in_flight`). The `DELIVERY_STALE_S` reconcile applies only to an unlocked `pending` row, which means its sender crashed;
     - retries at most 2 times while `handed_over` is False;
     - writes `sent`, `failed` or `unknown`.
     - It never raises to its caller, and it records step detail codes `delivery:<channel>:<status>`.
@@ -331,6 +331,7 @@ Each migration task adds a db test that inserts one allowed and one forbidden va
     - `test_deliver_skips_sent_and_unknown_rows`;
     - `test_delivery_failure_leaves_briefing_and_verdict_unchanged`;
     - `test_stale_pending_row_becomes_unknown_not_resent`;
+    - `test_concurrent_delivery_skips_locked_row`;
     - `test_replaced_run_is_not_delivered`;
     - `test_deliveries_check_constraints`.
   - `test_routes.py`:
@@ -351,7 +352,7 @@ Each migration task adds a db test that inserts one allowed and one forbidden va
 **Files:**
 - Create:
   - feature `demo`: `guard.py`, `seed.py`, `replay.py`, `recordings/` (per-role JSON, invented data) and tests;
-  - `Dockerfile`, `.dockerignore` (design §11.12), `deploy/demo/compose.yaml`, `.gitleaks.toml` (exact-value allow-list for the demo token);
+  - `Dockerfile`, `.dockerignore` (design §11.12), `deploy/demo/compose.yaml`, and `.gitleaks.toml` **only if** gitleaks flags the demo token. If it is added, it must start with `[extend] useDefault = true`, so the built-in rules stay active, and allow-list only the exact token value;
   - `specs/019-demo.md`.
 - Modify:
   - settings (`demo_mode`);
@@ -367,8 +368,8 @@ Each migration task adds a db test that inserts one allowed and one forbidden va
 - Produces:
   - `demo.guard.check_demo_settings(settings) -> None` raises `DemoRefused(code)`, with codes `keychain_ref`, `real_secret`, `google_calendar`, `delivery_enabled` and `not_demo_database`. It runs first in every demo command and in `create_app` when `demo_mode` is set.
   - `demo.replay.role_llms(path) -> RoleLlms` builds one `FakeLlm` per role from `parse_recording`.
-  - `demo.seed.seed(maker, today) -> None` truncates the demo tables, inserts the invented tasks and preferences file content into `MEMORY_DIR`, and writes yesterday's held run.
-  - `cli demo run` replays today's run through the real graph with `recording_llm_for` roles. Delivery is off.
+  - `demo.seed.seed(maker, today) -> None` truncates the demo tables, inserts the invented tasks and preferences file content into `DEMO_MEMORY_DIR` (injected in tests), and writes yesterday's held run.
+  - `cli demo run` replays today's run through the real graph with the `demo.replay.role_llms` roles. Delivery is off.
   - Compose service `app` runs `migrate`, then `demo seed`, then `demo run`, then `serve --host 0.0.0.0`, and has a healthcheck.
   - `make demo` runs `docker compose -f deploy/demo/compose.yaml up --build --wait`, and `make demo-down` runs `… down -v`.
   - The CI `stranger` job runs on `ubuntu-latest` with no secrets:
@@ -399,7 +400,8 @@ Each migration task adds a db test that inserts one allowed and one forbidden va
     - `test_readme_demo_block_present_and_matches_ci_job`;
     - `test_readme_demo_block_starts_with_make_demo_and_has_no_clone`;
     - `test_dockerignore_excludes_secrets_private_docs_and_caches`;
-    - `test_demo_token_appears_only_in_allowed_files`.
+    - `test_demo_token_appears_only_in_allowed_files`;
+    - `test_gitleaks_config_extends_defaults_and_allows_only_demo_token` (skipped when there is no `.gitleaks.toml`).
   - `test_dependabot_policy.py` covers the `docker` ecosystem.
 - [ ] **Step 2:** Run the tests and confirm they FAIL. Implement until they PASS, then run `make check`. Build the image locally with `docker build .` only if Docker is available; never `compose up`. Push, open a draft PR, and confirm the CI `stranger` job is green. Update spec 019.
 - [ ] **Step 3:** Commit `feat(demo): offline demo mode, container and stranger CI job`.
