@@ -305,7 +305,7 @@ class RunStore:
             return _view(run, list(result.scalars()))
 
     async def list_runs(
-        self, before: datetime | None, before_id: uuid.UUID | None = None, limit: int = 20
+        self, before: datetime | None, *, before_id: uuid.UUID | None = None, limit: int = 20
     ) -> list[RunSummary]:
         """Runs newest first (`started_at`, then `id`).
 

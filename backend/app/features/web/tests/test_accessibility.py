@@ -155,7 +155,7 @@ class FakeRuns:
         return _run_view() if run_id == RUN_ID else None
 
     async def list_runs(
-        self, before: datetime | None, before_id: uuid.UUID | None = None, limit: int = 20
+        self, before: datetime | None, *, before_id: uuid.UUID | None = None, limit: int = 20
     ) -> list[RunSummary]:
         return [RunSummary(RUN_ID, TODAY, "succeeded", "allow", Decimal("0.01"), 1, NOW, NOW)]
 

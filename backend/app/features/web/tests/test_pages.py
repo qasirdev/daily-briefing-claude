@@ -241,7 +241,7 @@ class OneRun:
         return self.view
 
     async def list_runs(
-        self, before: datetime | None, before_id: uuid.UUID | None = None, limit: int = 20
+        self, before: datetime | None, *, before_id: uuid.UUID | None = None, limit: int = 20
     ) -> list[RunSummary]:
         return []
 

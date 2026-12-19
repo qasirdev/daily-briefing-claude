@@ -34,7 +34,7 @@ class RunReader(Protocol):
     async def get_run(self, run_id: uuid.UUID) -> RunView | None: ...
 
     async def list_runs(
-        self, before: datetime | None, before_id: uuid.UUID | None = None, limit: int = 20
+        self, before: datetime | None, *, before_id: uuid.UUID | None = None, limit: int = 20
     ) -> list[RunSummary]: ...
 
 
@@ -173,7 +173,7 @@ async def runs_page(
             cursor = cursor.replace(tzinfo=UTC)
     elif before_id is not None:
         return bad_cursor()
-    fetched = await store.list_runs(cursor, cursor_id, PAGE_SIZE + 1)
+    fetched = await store.list_runs(cursor, before_id=cursor_id, limit=PAGE_SIZE + 1)
     rows = fetched[:PAGE_SIZE]
     older = (
         {"before": rows[-1].started_at.isoformat(), "before_id": str(rows[-1].id)}

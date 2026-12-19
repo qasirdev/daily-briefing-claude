@@ -39,7 +39,7 @@ class FakeRuns:
         self.calls: list[tuple[datetime | None, int]] = []
 
     async def list_runs(
-        self, before: datetime | None, before_id: uuid.UUID | None = None, limit: int = 20
+        self, before: datetime | None, *, before_id: uuid.UUID | None = None, limit: int = 20
     ) -> list[RunSummary]:
         self.calls.append((before, limit))
         rows = [
@@ -145,7 +145,7 @@ async def test_list_runs_orders_and_limits(
     first = await store.list_runs(None, limit=2)
     assert [r.id for r in first] == expected[:2]
     # Composite cursor: the tied run after the boundary is not skipped.
-    rest = await store.list_runs(first[-1].started_at, first[-1].id, limit=20)
+    rest = await store.list_runs(first[-1].started_at, before_id=first[-1].id, limit=20)
     assert [r.id for r in rest] == expected[2:]
     # `before` alone drops every run that shares the boundary start time.
     older = await store.list_runs(same, limit=20)
