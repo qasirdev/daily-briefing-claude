@@ -1,6 +1,6 @@
 # Phase 3 design: polish, delivery, demo, provenance, installable harness
 
-Status: draft for review, amended after the builder check (§10) · Date: 2026-12-19 · Owner: qasirdev
+Status: draft for review, amended after the builder check (§10) and the PR #30 review (§11, binding) · Date: 2026-12-19 · Owner: qasirdev
 Requirements: `docs/assets/requirements` (private), Phase 3: polished UI, email or Slack delivery, item feedback, demo mode, signed artifacts, ADRs, a README that tells the story, `fde-harness` installable. Standing rules: `specs/000-standing-rules.md`.
 Builds on: the Phase 1 and Phase 2 designs (merged; Phase 2 closed with PR #28, reliability matrix `specs/016-reliability.md`).
 
@@ -56,7 +56,7 @@ Phases 1–2 built a briefing agent that reads, proposes, waits for approval and
 **Anti-goals** (these would count as failure even if everything works)
 - The demo touching a real secret, a real calendar or a paid model.
 - Delivery ever sending to an address the model chose, or text the validator did not pass.
-- An email or Slack message that lets untrusted calendar or task text inject markup, links or mentions.
+- An email or Slack message that lets untrusted calendar or task text inject markup, disguised links or mentions (§11.7).
 - A release that cannot be verified.
 - A README claim no test backs.
 - The plugin silently depending on this repo's layout.
@@ -84,11 +84,11 @@ Phases 1–2 built a briefing agent that reads, proposes, waits for approval and
    - `DEMO_MODE=true` switches to:
      - the calendar fixture;
      - seeded invented tasks and preferences;
-     - per-role recorded replies, reusing the evals `RecordingLlm`;
+     - per-role recorded replies, replayed through one `FakeLlm` per role (the evals offline mechanism; see §11.1);
      - delivery forced off;
      - a fixed, documented demo access token (see §10.3).
    - It refuses to start if any real-secret setting is set, `CALENDAR_SOURCE=google`, or the database is not the demo database (`DEMO_DATABASE_NAME`).
-   - It binds to 127.0.0.1 only.
+   - It is reachable from the host on 127.0.0.1 only: the app listens on `0.0.0.0` inside the container, and Compose publishes `127.0.0.1:8000:8000`. Postgres publishes no port.
    - Docker Compose runs `postgres:17` and an app image built from a `Dockerfile`:
      - base images pinned by digest;
      - a non-root user;
@@ -153,7 +153,7 @@ Phases 1–2 built a briefing agent that reads, proposes, waits for approval and
 ```
 run (CLI) ──graph──> persist ──> deliver(briefing)  ──> email / slack   (deliveries table)
 web Publish ───────────────────> deliver(briefing)   (background task; never blocks the redirect)
-web: /, /runs, /runs/<id>, /memory, /tasks  + POST /briefings/<id>/items/<pos>/feedback
+web: /, /runs, /runs/<id>, /memory, /tasks  + POST /runs/<id>/items/<pos>/feedback, POST /deliveries/<id>/retry
 demo: compose {postgres:17, app(DEMO_MODE)} -> migrate -> seed -> replayed run -> serve 127.0.0.1:8000
 release.yml (tag v*): git archive + plugin tar + docker build -> syft SBOMs -> attest provenance + SBOM -> GitHub release / GHCR
 ```
@@ -171,7 +171,7 @@ release.yml (tag v*): git archive + plugin tar + docker build -> syft SBOMs -> a
 | A stranger can install the plugin from the README alone | CI job `plugin`: `claude plugin validate` (strict) on the marketplace and on the plugin. It runs each hook script against sample payloads in a temp repo that has no `backend/`, and checks that the README install commands name the marketplace and plugin exactly as `marketplace.json` does. |
 | Releases are verifiable | Static tests on `release.yml`: triggers, least-privilege permissions per job, SHA-pinned actions, an attest step for each artifact kind, and the SBOM attested. The first real run is the owner's tag (§3.7). |
 | Delivery never breaks a briefing | Tests: a channel that fails, times out after the handover, or is misconfigured leaves the briefing and the verdict unchanged. It records `failed` or `unknown`, and `unknown` is never retried automatically. |
-| No injection through delivery | Tests: hostile titles (Slack `<!channel>`, `<https://x|y>`, an HTML tag, bidi and zero-width characters) arrive escaped or stripped, through the existing screening. |
+| No injection through delivery | Tests: hostile titles (Slack `<!channel>`, `<https://x|y>`, an HTML tag, bidi and zero-width characters) arrive escaped or stripped. Render screens every item text itself (§11.6). The payload sets `link_names: false` and `parse: "none"`. |
 | The UI is accessible | Template tests (§3.6) and contrast-ratio tests on the tokens, in both themes. |
 | The demo cannot touch real resources | Tests: demo mode refuses to start with a real-secret setting, Google calendar, or a non-demo database. It makes no network call: replay only, and delivery is off. |
 
@@ -231,3 +231,53 @@ The reliability matrix (spec 016) gains rows for delivery, under I1, I2 and I9.
      - `<date>.jsonl`, with real text, for the human only;
      - `<date>.shape.jsonl`, with codes only: label, source kinds, time offsets, vote.
    - The skill reads only `*.shape.jsonl`, or what the human types. It writes invented data and refuses any other path under `~/.daily-briefing/`.
+
+## 11. Amendments after the PR #30 review (2026-12-19; binding, mine, correct any)
+
+1. **Demo replay mechanism.**
+   - Replay uses one `FakeLlm` per role, which is the mechanism behind evals `offline_llm_for`. `RecordingLlm` only records.
+   - `evals.runner._parse_recording` becomes the public `parse_recording`.
+   - `demo.replay.role_llms(path) -> RoleLlms` builds the fakes from a committed demo recording.
+   - Demo recordings live in `backend/app/features/demo/recordings/` and contain invented data only.
+2. **The seed shift keeps wall-clock time.**
+   - Every fixture event is moved to the demo's today with the same local wall-clock time in `BRIEFING_TZ`: re-localised, not shifted as a UTC instant. Recording replies quote local `HH:MM`, so validation holds on both sides of DST.
+   - Tests cover a winter date and a summer date.
+3. **The demo guard closes these gaps.**
+   - The demo database name is the constant `briefing_demo`. It is not a setting.
+   - Demo mode refuses to start if any setting value is a `keychain:` reference, for any field.
+   - Demo commands load settings with `resolve=()`, so they resolve nothing.
+   - Demo mode also refuses `CALENDAR_SOURCE=google`, non-empty `DELIVERY_CHANNELS`, and a database name other than `briefing_demo`.
+4. **Demo memory.** Demo mode ignores `MEMORY_DIR` and uses the constant `DEMO_MEMORY_DIR` (`/var/lib/briefing-demo/memory` in the container; tests inject `tmp_path`). The seed therefore can never touch the owner's real preferences file.
+5. **Delivery secrets are resolved only when a channel needs them (rule 12).**
+   - `delivery_secrets(settings)` returns `smtp_password` when `email` is enabled and `slack_webhook_url` when `slack` is enabled.
+   - The serve and run secret sets are `base + delivery_secrets(settings)` (a callable `resolve`). With delivery off, the secret sets are unchanged.
+6. **Item text is screened at render.** `delivery.render` passes every item text, and any other string from the briefing, through `screening.screen_text` before escaping. `BriefingItem.text` itself has no screening validator.
+7. **What "no links" means.**
+   - Escaping makes a disguised link (`<url|text>`), a mention or a broadcast impossible. The Slack payload sets `link_names: false`, `parse: "none"`, `unfurl_links: false` and `unfurl_media: false`.
+   - A bare URL that appears in the briefing may still be auto-linked by the client. Such a URL already exists in a cited source, because the guardrails reject URLs that are not in a source (spec 013).
+   - The anti-goal is "no disguised links, mentions or markup", and the tests pin the payload keys.
+8. **Release permissions.**
+   - Jobs are split by privilege:
+     - `build` (`contents: read`): archives, image tarball, syft SBOMs, uploaded as workflow artifacts;
+     - `push-image` (`packages: write`);
+     - `attest` (`id-token: write`, `attestations: write`, `artifact-metadata: write`, `packages: write` only for push-to-registry);
+     - `publish` (`contents: write`): the GitHub release.
+   - `actions/attest` with push-to-registry needs `artifact-metadata: write` for its default storage record.
+9. **The README demo block starts in the repo root.**
+   - The README tells the reader to clone first, outside the block. The block starts at `make demo` and contains no clone or `cd` into a fresh checkout.
+   - CI runs the block on the PR's own checkout. A test asserts the block's first command is `make demo` and that it contains no `git clone`.
+10. **Stale `pending` delivery rows.** A row left `pending` longer than `DELIVERY_STALE_S = 120` (more than 3 × the 10 s timeout, with margin) is reconciled to `unknown` when claimed, and is never resent automatically. The run page offers Retry with the "may send twice" warning.
+11. **Rule 5 owner sign-off.** T3 amends `specs/000-standing-rules.md` rule 5 with one sentence: "Delivering the validated briefing to a destination the owner configured is output, not a send; the agent never chooses a recipient." The PR text and the final hand-off list flag it for owner sign-off. Until the owner confirms, delivery stays off by default.
+12. **`.dockerignore`.**
+    - It excludes `.git`, `.env`, `.env.*`, `.envrc`, `docs/assets/`, `.superpowers/`, `.venv/`, `**/__pycache__/`, `.mypy_cache/`, `.ruff_cache/`, `.pytest_cache/`, `sbom.*.json` and `node_modules/`.
+    - A test asserts each pattern is present.
+13. **Smaller calls.**
+    - The held demo run is view-only, shown on `/runs/<id>`. The demo does not claim Publish works for a past date.
+    - The demo session secret is generated in `create_app` when `demo_mode` is set.
+    - The seed truncates the app tables and the LangGraph checkpoint tables, in FK order.
+    - The demo token is allow-listed by exact value in a committed `.gitleaks.toml`, so the secret scan passes.
+    - The feedback export covers the current run of each date. Votes on a replaced run are listed with `text: null`.
+    - `release-check` also requires the GHCR package to be public and the tag's commit to be on `main`.
+    - `/fde-harness:setup` never overwrites an existing `core.hooksPath`; it stops and shows the current value.
+    - The F1 syft fix ships with the release workflow, because both use the same pinned install. `eval-writer` ships with feedback because it consumes the export. Each is one capability.
+    - The PR template's "AI-assisted" box stays unticked, by the owner's standing instruction on attribution.

@@ -12,7 +12,7 @@
 - **Two new features:**
   - `feedback`: table, routes, export;
   - `delivery`: channels, a `deliveries` table, retry.
-- **A `demo` feature:** a guard, seeding, and replay of recorded replies, reusing the evals `RecordingLlm`.
+- **A `demo` feature:** a guard, seeding, and replay of recorded replies through one `FakeLlm` per role (the evals offline mechanism, with `parse_recording` made public).
 - **Container files:** a `Dockerfile` and `deploy/demo/compose.yaml`.
 - **Workflows:** a `release.yml` workflow, plus CI jobs `stranger` and `plugin`.
 - **The plugin:** becomes portable and is listed in a root `.claude-plugin/marketplace.json`.
@@ -24,7 +24,7 @@
 - the Claude Code CLI pinned through an npm lockfile under `plugins/fde-harness/ci/`;
 - `actions/attest` pinned by SHA.
 
-**Spec:** `docs/superpowers/specs/2026-12-19-phase-3-polish-demo-design.md`. §10 (the builder-check calls) wins over earlier sections.
+**Spec:** `docs/superpowers/specs/2026-12-19-phase-3-polish-demo-design.md`. §11 (PR #30 review amendments) wins over §10 (builder-check calls), and both win over earlier sections.
 
 ## Global Constraints
 
@@ -38,7 +38,10 @@
     - `SLACK_WEBHOOK_URL` (secret, a `keychain:` reference).
   - Each channel has a 10 s timeout and at most 2 retries, and only before the server accepted the message.
   - After the handover, a failure is `unknown` and is never retried automatically.
-  - Email is `text/plain` only. Slack text escapes `&`, `<` and `>`, sets `"unfurl_links": false` and `"unfurl_media": false`, and never emits `<!…>` or `<@…>` tokens.
+  - Email is `text/plain` only. Every string taken from the briefing goes through `screening.screen_text` first, then escaping.
+  - Slack text escapes `&`, `<` and `>`. The payload sets `"link_names": false`, `"parse": "none"`, `"unfurl_links": false` and `"unfurl_media": false`, and never emits `<!…>` or `<@…>` tokens.
+  - A `pending` row older than `DELIVERY_STALE_S = 120` is reconciled to `unknown` when claimed, and is never resent automatically.
+  - `delivery_secrets(settings)` returns `smtp_password` only when `email` is enabled, and `slack_webhook_url` only when `slack` is enabled. The serve and run secret sets are the base set plus `delivery_secrets(settings)`, so with delivery off they are unchanged.
   - A held briefing sends a content-free `notice`. A blocked one sends nothing. A failed delivery never changes the briefing, the run status or the verdict.
 - **Delivery rows.** The `deliveries` row is keyed (run_id, channel, kind) with kind ∈ {`notice`, `briefing`}. Status is `pending → sent | failed | unknown`. Retry acts on one row id.
 - **Feedback.**
@@ -46,13 +49,17 @@
   - The export writes `<date>.jsonl` (real text, for the human only) and `<date>.shape.jsonl` (codes only) under `~/.daily-briefing/feedback/`.
 - **Demo.**
   - `DEMO_MODE=true` refuses to start when any of these holds:
-    - `OPENROUTER_API_KEY`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN`, `SMTP_PASSWORD` or `SLACK_WEBHOOK_URL` is set;
+    - any setting's value is a `keychain:` reference (every field is checked);
+    - `OPENROUTER_API_KEY`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN`, `SMTP_PASSWORD` or `SLACK_WEBHOOK_URL` is set at all;
     - `CALENDAR_SOURCE=google`;
     - `DELIVERY_CHANNELS` is not empty;
-    - the database name is not `DEMO_DATABASE_NAME` (default `briefing_demo`).
-  - The demo access token is `demo-access-token-not-a-secret`, set in the compose file and nowhere else. The session secret is random per start.
-  - The app listens on `0.0.0.0` inside the container only. Compose publishes `127.0.0.1:8000:8000`.
-  - Today's run is published, with proposals. Yesterday's seeded run is held (`escalate`).
+    - the database name is not the constant `DEMO_DATABASE_NAME = "briefing_demo"`. This is a code constant, not a setting.
+  - Demo commands load settings with `resolve=()`.
+  - Demo mode ignores `MEMORY_DIR` and uses the constant `DEMO_MEMORY_DIR = /var/lib/briefing-demo/memory`. Tests inject `tmp_path`.
+  - The demo access token is `demo-access-token-not-a-secret`. It appears only in `deploy/demo/compose.yaml`, the README demo section and an exact-value allow-list in `.gitleaks.toml`. The session secret is generated in `create_app` per start.
+  - The app listens on `0.0.0.0` inside the container only. Compose publishes `127.0.0.1:8000:8000`, and Postgres publishes no port.
+  - Today's run is published, with proposals. Yesterday's seeded run is held (`escalate`) and is view-only on `/runs/<id>`.
+  - The seed keeps each fixture event's local wall-clock time in `BRIEFING_TZ` on the demo's today. Times are re-localised, not shifted as UTC instants.
 - **UI.**
   - WCAG 2.2 AA.
   - Text contrast is at least 4.5:1, and large text and UI component boundaries at least 3:1, in both `prefers-color-scheme` themes.
@@ -73,7 +80,7 @@
 - **Human-only commands.** Agents never run commands that resolve keychain references or call live services: `make run`, `make serve`, `make migrate` against a keychain URL, `eval --live`, and real SMTP or Slack sends.
   - Agents may build the Docker image, but never start the demo compose project. That is the CI `stranger` job's work.
   - Agents never read `.env`, `.envrc` or anything under `~/.daily-briefing/`.
-- **The web process** never resolves the OpenRouter or Google secrets. `SERVE_SECRETS` gains `smtp_password` and `slack_webhook_url`, because the web Publish delivers. The P22 boundary test still proves that no model or Google client is imported.
+- **The web process** never resolves the OpenRouter or Google secrets. It resolves the delivery secrets only for enabled channels, through `delivery_secrets(settings)`, because the web Publish delivers. The P22 boundary test still proves that no model or Google client is imported.
 - **Logging.** Model text and item text never reach logs, span attributes, step details, delivery error codes or reports. Only codes, ids and counts do.
 - **Migrations** are additive and reversible: `0006_feedback` (T2) and `0007_deliveries` (T3). `test_models_match_migrations` and `test_downgrade_to_0001_and_back` stay green.
 - **New feature folders** are created with `python3 plugins/fde-harness/scripts/scaffold.py feature . <name>`. `AGENTS.md` stays at 60 lines or fewer, and `CLAUDE.md` stays exactly `@AGENTS.md`.
@@ -88,15 +95,18 @@
 4. Delivery is triggered:
    - by the CLI after `persist`;
    - by web Publish through FastAPI `BackgroundTasks`.
-   Both call `deliver_for_run(run_id)`. The function is idempotent per row: an existing `sent` or `unknown` row is not resent [T3].
-5. The demo seed shifts every fixture time and recording date by `(today − 2027-03-01)` in `BRIEFING_TZ`. `demo seed` is idempotent: it truncates the demo tables first [T4].
+   Both call `deliver_for_run(maker, run_id, channels, *, kind)`. The function is idempotent per row: an existing `sent` or `unknown` row is not resent.
+   It delivers only when the run's briefing is still current (`view.run_id == run_id`). A replaced run records `delivery:<channel>:replaced` and sends nothing [T3].
+5. The demo seed moves every fixture event and recording date to the demo's today, keeping the local wall-clock time in `BRIEFING_TZ`. `demo seed` is idempotent: it first truncates the app tables (feedback, deliveries, action_executions, action_proposals, briefing_items, briefings, run_steps, runs, tasks) and the LangGraph checkpoint tables, in FK order [T4].
 6. `serve` gains `--host`, default `127.0.0.1`. Only demo mode may pass a non-loopback host; anything else is refused [T4].
 7. `install_syft.sh` takes no arguments and prints the installed path. A checksum mismatch exits non-zero [T5].
 8. The plugin's Stop gate does this:
    - `test_command` from the config, else `make check` if `make -n check` succeeds, else skip with `fde-harness: no test command configured`;
    - exit 0 on skip [T6].
 9. ADR numbering starts at 0001. Every ADR has Status, Context, Decision, Consequences and a Date [T7].
-10. The README demo block is the single source for the `stranger` job. The job extracts and runs it with `bash -euo pipefail` [T4 provisional block, T8 final].
+10. The README demo block is the single source for the `stranger` job. The job extracts and runs it with `bash -euo pipefail` from the PR's own checkout. The block starts at `make demo` and contains no `git clone`; cloning is a README step outside the block [T4 provisional block, T8 final].
+11. Release jobs are split by privilege: `build`, `push-image`, `attest` and `publish` (design §11.8) [T5].
+12. Rule 5 gets a one-sentence amendment in `specs/000` (design §11.11). It is flagged for owner sign-off in the PR text and the hand-off list [T3].
 
 ## Delivery: branches and PRs
 
@@ -217,7 +227,8 @@ Each migration task adds a db test that inserts one allowed and one forbidden va
     - `test_no_positive_tabindex_and_skip_link_present`.
   - `test_contrast.py`:
     - `test_token_pairs_meet_wcag_aa_in_both_themes`, with pairs `(--text,--bg)`, `(--text,--surface)`, `(--text-muted,--bg)`, `(--accent-text,--accent)`, `(--danger,--bg)`, `(--ok,--bg)` and `(--warn,--bg)` at 4.5 or more, and `(--border,--bg)` and `(--focus,--bg)` at 3.0 or more;
-    - `test_focus_visible_outline_and_target_size_rules_present`.
+    - `test_focus_visible_outline_and_target_size_rules_present`;
+    - `test_layout_has_viewport_meta_and_no_fixed_width_over_360px`.
   - `test_runs_page.py`:
     - `test_runs_page_lists_newest_first_and_pages` (fake store);
     - `test_runs_page_requires_login`;
@@ -262,7 +273,8 @@ Each migration task adds a db test that inserts one allowed and one forbidden va
   - `test_routes.py`:
     - `test_vote_route_redirects_and_marks_pressed`;
     - `test_vote_on_replaced_run_is_409`;
-    - `test_vote_requires_login_and_same_origin`.
+    - `test_vote_requires_login_and_same_origin`;
+    - `test_run_pages_show_feedback_counts`.
   - `test_export.py`:
     - `test_export_writes_text_and_shape_files`;
     - `test_shape_file_has_no_text`, which plants a marker in the item text and checks it is absent from the shape file.
@@ -279,10 +291,12 @@ Each migration task adds a db test that inserts one allowed and one forbidden va
   - `specs/017-delivery.md`.
 - Modify:
   - settings, `.env.example` (references only) and `SERVE_SECRETS`;
-  - `cli.py` (deliver after persist);
+  - `cli.py` (deliver after persist; run secrets plus `delivery_secrets`);
   - `web/pages.py` (Publish schedules delivery);
+  - `delivery/routes.py` (the retry route) and `web/app.py` (router registration and the serve secrets callable);
   - `run.html` (deliveries and Retry);
-  - spec 016 (delivery rows under I1, I2 and I9).
+  - spec 016 (delivery rows under I1, I2 and I9);
+  - `specs/000-standing-rules.md` rule 5 (the one-sentence amendment, flagged for owner sign-off).
 
 **Interfaces:**
 - Produces:
@@ -304,6 +318,8 @@ Each migration task adds a db test that inserts one allowed and one forbidden va
 - [ ] **Step 1: Write the failing tests.**
   - `test_render.py`:
     - `test_slack_text_escapes_markup_and_mentions`;
+    - `test_slack_payload_disables_link_names_parse_and_unfurl`;
+    - `test_render_screens_item_text` (bidi and zero-width characters removed);
     - `test_email_is_plain_text_only`;
     - `test_notice_has_no_item_text`.
   - `test_service.py` (db, fake channels):
@@ -314,6 +330,8 @@ Each migration task adds a db test that inserts one allowed and one forbidden va
     - `test_timeout_after_handover_is_unknown_not_retried`;
     - `test_deliver_skips_sent_and_unknown_rows`;
     - `test_delivery_failure_leaves_briefing_and_verdict_unchanged`;
+    - `test_stale_pending_row_becomes_unknown_not_resent`;
+    - `test_replaced_run_is_not_delivered`;
     - `test_deliveries_check_constraints`.
   - `test_routes.py`:
     - `test_retry_route_only_for_failed_or_unknown`;
@@ -321,8 +339,9 @@ Each migration task adds a db test that inserts one allowed and one forbidden va
   - Settings tests:
     - `test_delivery_off_by_default`;
     - `test_delivery_email_requires_single_recipient`;
-    - `test_delivery_secrets_are_keychain_refs_in_example`.
-  - Boundary tests stay green with the new `SERVE_SECRETS`.
+    - `test_delivery_secrets_are_keychain_refs_in_example`;
+    - `test_delivery_secrets_resolved_only_for_enabled_channels` (serve and run).
+  - Boundary tests stay green.
   - `test_reliability_matrix_tests_exist` stays green with the new I-row refs.
 - [ ] **Step 2:** Run the tests and confirm they FAIL. Implement until they PASS, then run `make check`. Update spec 017 and append to specs 002, 003, 011 and 016.
 - [ ] **Step 3:** Commit `feat(delivery): owner-configured email and Slack delivery with retry`.
@@ -331,11 +350,13 @@ Each migration task adds a db test that inserts one allowed and one forbidden va
 
 **Files:**
 - Create:
-  - feature `demo`: `guard.py`, `seed.py`, `recordings/` (per-role JSON, invented data) and tests;
-  - `Dockerfile`, `.dockerignore`, `deploy/demo/compose.yaml`;
+  - feature `demo`: `guard.py`, `seed.py`, `replay.py`, `recordings/` (per-role JSON, invented data) and tests;
+  - `Dockerfile`, `.dockerignore` (design §11.12), `deploy/demo/compose.yaml`, `.gitleaks.toml` (exact-value allow-list for the demo token);
   - `specs/019-demo.md`.
 - Modify:
-  - settings (`demo_mode`, `demo_database_name`);
+  - settings (`demo_mode`);
+  - `evals/runner.py` (`_parse_recording` becomes public `parse_recording`);
+  - `web/app.py` (demo guard; demo session secret), `web/AGENTS.md`, specs 004 and 011 (the loopback rule now allows `--host 0.0.0.0` in demo mode only);
   - `cli.py` (`demo seed`, `demo run`, `serve --host`);
   - `Makefile` (`demo`, `demo-down`);
   - `.github/workflows/ci.yml` (job `stranger`);
@@ -344,7 +365,8 @@ Each migration task adds a db test that inserts one allowed and one forbidden va
 
 **Interfaces:**
 - Produces:
-  - `demo.guard.check_demo_settings(settings) -> None` raises `DemoRefused(code)`, with codes `real_secret`, `google_calendar`, `delivery_enabled` and `not_demo_database`. It runs first in every demo command and in `create_app` when `demo_mode` is set.
+  - `demo.guard.check_demo_settings(settings) -> None` raises `DemoRefused(code)`, with codes `keychain_ref`, `real_secret`, `google_calendar`, `delivery_enabled` and `not_demo_database`. It runs first in every demo command and in `create_app` when `demo_mode` is set.
+  - `demo.replay.role_llms(path) -> RoleLlms` builds one `FakeLlm` per role from `parse_recording`.
   - `demo.seed.seed(maker, today) -> None` truncates the demo tables, inserts the invented tasks and preferences file content into `MEMORY_DIR`, and writes yesterday's held run.
   - `cli demo run` replays today's run through the real graph with `recording_llm_for` roles. Delivery is off.
   - Compose service `app` runs `migrate`, then `demo seed`, then `demo run`, then `serve --host 0.0.0.0`, and has a healthcheck.
@@ -359,9 +381,12 @@ Each migration task adds a db test that inserts one allowed and one forbidden va
 - [ ] **Step 1: Write the failing tests.**
   - `test_guard.py`:
     - `test_demo_refuses_real_secrets_google_delivery_or_non_demo_db` (parametrised over every code);
-    - `test_demo_guard_runs_in_create_app`.
+    - `test_demo_guard_runs_in_create_app`;
+    - `test_demo_ignores_memory_dir_setting`;
+    - `test_demo_commands_resolve_no_secrets`.
   - `test_seed.py` (db):
     - `test_seed_is_idempotent_and_shifts_dates_to_today`;
+    - `test_seed_keeps_local_wall_clock_across_dst` (a winter and a summer today);
     - `test_seed_writes_held_run_for_yesterday`.
   - `test_demo_run.py` (db):
     - `test_demo_run_publishes_with_proposals_offline` (no network: the httpx transport is patched to raise).
@@ -371,7 +396,10 @@ Each migration task adds a db test that inserts one allowed and one forbidden va
     - `test_dockerfile_pins_digests_and_runs_non_root`;
     - `test_compose_publishes_loopback_only_and_has_healthcheck`;
     - `test_compose_token_is_the_documented_demo_token`;
-    - `test_readme_demo_block_present_and_matches_ci_job`.
+    - `test_readme_demo_block_present_and_matches_ci_job`;
+    - `test_readme_demo_block_starts_with_make_demo_and_has_no_clone`;
+    - `test_dockerignore_excludes_secrets_private_docs_and_caches`;
+    - `test_demo_token_appears_only_in_allowed_files`.
   - `test_dependabot_policy.py` covers the `docker` ecosystem.
 - [ ] **Step 2:** Run the tests and confirm they FAIL. Implement until they PASS, then run `make check`. Build the image locally with `docker build .` only if Docker is available; never `compose up`. Push, open a draft PR, and confirm the CI `stranger` job is green. Update spec 019.
 - [ ] **Step 3:** Commit `feat(demo): offline demo mode, container and stranger CI job`.
@@ -394,12 +422,16 @@ Each migration task adds a db test that inserts one allowed and one forbidden va
     - runs `on: push: tags: ['v*']`;
     - top-level `permissions: {}`;
     - job `build` (`contents: read`) builds the source and plugin archives and the image;
-    - job `attest` (`id-token: write`, `attestations: write`, `contents: write`, `packages: write`) pushes the image to `ghcr.io/qasirdev/daily-briefing-demo`, generates the SBOMs, runs `actions/attest` (provenance) for every artifact and `actions/attest` with `sbom-path` for each SBOM, then creates the GitHub release with the archives and SBOMs.
+    - job `build` also generates the SBOMs with `install_syft.sh` and uploads every artifact as a workflow artifact;
+    - job `push-image` (`packages: write`) pushes the image to `ghcr.io/qasirdev/daily-briefing-demo`;
+    - job `attest` (`id-token: write`, `attestations: write`, `artifact-metadata: write`, and `packages: write` only for push-to-registry) runs `actions/attest` (provenance) for every artifact and `actions/attest` with `sbom-path` for each SBOM;
+    - job `publish` (`contents: write`) creates the GitHub release with the archives and SBOMs.
   - The `release-check` skill is a checklist the human runs before tagging:
     - main is green;
     - the CHANGELOG entry exists;
     - the plugin version matches the tag's plugin line;
-    - the repo is public (a requirement for attestations);
+    - the repo is public (a requirement for attestations), and so is the GHCR package;
+    - the tag's commit is on `main`;
     - the verification commands to run after the release.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -407,7 +439,8 @@ Each migration task adds a db test that inserts one allowed and one forbidden va
     - `test_release_triggers_only_on_version_tags`;
     - `test_release_permissions_least_privilege_per_job`;
     - `test_every_artifact_kind_is_attested_with_provenance_and_sbom`;
-    - `test_release_actions_pinned_by_sha` (via the existing pinned check).
+    - `test_release_actions_pinned_by_sha` (via the existing pinned check);
+    - `test_release_uses_install_syft_script`.
   - `test_install_syft.py`:
     - `test_install_syft_pins_version_and_sha256_and_retries`, parsing the script;
     - `test_ci_supply_chain_uses_install_script`.
@@ -428,7 +461,6 @@ Each migration task adds a db test that inserts one allowed and one forbidden va
   - `specs/021-plugin.md`.
 - Modify:
   - `plugins/fde-harness/.claude-plugin/plugin.json` (0.2.0, plus `license`, `repository`, `homepage`, `keywords`);
-  - `hooks/hooks.json` (`${CLAUDE_PLUGIN_ROOT}` paths);
   - `scripts/hook_test_gate.py` (planning call 8);
   - `scripts/scaffold.py` and both agents (read `features_dir` and `rules_file`);
   - `plugins/fde-harness/README.md` (an install section for strangers);
@@ -441,7 +473,7 @@ Each migration task adds a db test that inserts one allowed and one forbidden va
     `{"name": "qasirdev-tools", "owner": {"name": "qasirdev"}, "description": …, "plugins": [{"name": "fde-harness", "source": "./plugins/fde-harness", "description": …}]}`.
   - The `/fde-harness:setup` skill:
     - asks for confirmation;
-    - copies `githooks/pre-commit` into the repo's `.githooks/` and sets `core.hooksPath`;
+    - copies `githooks/pre-commit` into the repo's `.githooks/` and sets `core.hooksPath`. If `core.hooksPath` is already set, it stops and shows the current value; it never overwrites it;
     - creates `rules_file` from `templates/standing-rules.md` when it is missing;
     - writes `.claude/fde-harness.json` only if it is absent.
   - The CI `plugin` job:
@@ -521,5 +553,5 @@ The README is plain and factual, with no marketing words. It covers, in order:
   - `test_readme_mermaid_block_present`;
   - `test_readme_has_no_unbacked_reliability_claims` (the existing matrix test);
   - `test_setup_guide_covers_delivery_and_first_tag`.
-- [ ] **Step 2:** Run the tests and confirm they FAIL. Write the docs until the tests PASS, then run `make check`. Push, and confirm the `stranger` and `plugin` CI jobs are green on the final README. The PR text lists the owner's remaining steps (demo video, making the repo public, the first tag, real delivery setup), unticked.
+- [ ] **Step 2:** Run the tests and confirm they FAIL. Write the docs until the tests PASS, then run `make check`. Push, and confirm the `stranger` and `plugin` CI jobs are green on the final README. The PR text lists the owner's remaining steps, unticked: rule 5 amendment sign-off, demo video, making the repo and GHCR package public, the first tag, real delivery setup.
 - [ ] **Step 3:** Commit `docs: README story, setup additions and Phase 3 evidence`.
