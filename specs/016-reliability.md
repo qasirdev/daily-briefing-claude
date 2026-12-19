@@ -30,8 +30,7 @@ Maps each IBM reliability acceptance criterion (I1-I10, design section 6) to the
 4. `test_e2e_escalated_run_published_from_web` and `test_e2e_proposal_approved_executed_and_undone` (`backend/app/tests/test_e2e.py`, db): a held briefing is published from the web page; a `create_task` proposal is approved, executed and undone, and the run page audit shows each step.
 5. `test_readme_reliability_claims_are_in_matrix` (`backend/app/tests/test_docs.py`): each line between the README reliability markers names exactly one id that exists in this table.
 6. `test_setup_guide_switches_to_production_before_real_auth` (`backend/app/tests/test_docs.py`): in step 9 of `docs/final-setup.md`, `In production` comes before the real-account `google-auth`.
-
-7. `test_uv_lock_cooldown_matches_policy` (`backend/app/tests/test_dependabot_policy.py`): once `[tool.uv] exclude-newer` is set in `pyproject.toml` it must be at least 14 days. It passes without checking while the key is absent: the key is not set yet because `fastapi>=0.168.0` was younger than 14 days on 2026-12-18 and `uv lock` failed; enable it once every lower bound is older.
+7. `test_uv_lock_cooldown_matches_policy` (`backend/app/tests/test_dependabot_policy.py`): once `[tool.uv] exclude-newer` is set in `pyproject.toml` it must be at least 14 days. It passes without checking while the key is absent. The key is not set yet because on 2026-12-18 `uv lock` failed: lower bounds and locked releases were younger than 14 days (the youngest locked release, `openai` 3.68.0, was uploaded 2026-12-12). Enable it once every locked release is at least 14 days old, so that `uv lock` changes no pinned version (the `version =` lines of `uv.lock` stay identical).
 
 ## Out of scope
 - Live-service chaos tests; the evals gate (spec 012).
