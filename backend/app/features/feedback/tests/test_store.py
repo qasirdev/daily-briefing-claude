@@ -74,17 +74,21 @@ async def test_feedback_check_constraints(db_sessionmaker: Sessions) -> None:
         async with db_sessionmaker() as session:
             session.add(ItemFeedback(run_id=run_id, position=position, value=value))
             await session.commit()
+    # Each forbidden insert has its own session, so later cases still run. Values fit
+    # VARCHAR(4): the check constraint, not a length error, must be what rejects them.
     for position, value, constraint in (
-        (1, "sideways", "ck_item_feedback_value"),
-        (1, "clear", "ck_item_feedback_value"),
+        (1, "meh", "ck_item_feedback_value"),
+        (1, "", "ck_item_feedback_value"),
         (-1, "up", "ck_item_feedback_position"),
         (15, "up", "ck_item_feedback_position"),
     ):
         async with db_sessionmaker() as session:
             session.add(ItemFeedback(run_id=run_id, position=position, value=value))
-            with pytest.raises(IntegrityError, match=constraint):
+            with pytest.raises(IntegrityError, match=constraint) as caught:
                 await session.commit()
+            assert caught.value.orig.__class__.__name__ == "CheckViolation"
     async with db_sessionmaker() as session:  # (run_id, position) is the key
         session.add(ItemFeedback(run_id=run_id, position=0, value="down"))
-        with pytest.raises(IntegrityError, match="item_feedback_pkey"):
+        with pytest.raises(IntegrityError, match="item_feedback_pkey") as caught:
             await session.commit()
+        assert caught.value.orig.__class__.__name__ == "UniqueViolation"

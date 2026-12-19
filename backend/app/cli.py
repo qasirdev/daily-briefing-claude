@@ -38,6 +38,7 @@ from backend.app.features.db.session import (
     make_sessionmaker,
     with_connect_timeout,
 )
+from backend.app.features.feedback.export import DEFAULT_OUT_DIR
 from backend.app.features.memory.store import MemoryFile
 from backend.app.features.runs.limits import RunLimits
 from backend.app.features.runs.repo import RunStore, RunView
@@ -402,7 +403,7 @@ def _parser() -> argparse.ArgumentParser:
     export.add_argument(
         "--out",
         type=Path,
-        default=Path("~/.daily-briefing/feedback").expanduser(),
+        default=DEFAULT_OUT_DIR,
         help="output directory, default ~/.daily-briefing/feedback",
     )
     sub.add_parser("migrate", help="alembic upgrade head")

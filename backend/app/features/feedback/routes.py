@@ -46,7 +46,7 @@ def _not_found(request: Request, what: str) -> Response:
 async def vote(
     request: Request,
     run_id: str,
-    position: int,
+    position: str,
     briefings: Annotated[BriefingReader, Depends(get_briefing_store)],
     runs: Annotated[RunReader, Depends(get_run_store)],
     feedback: Annotated[VoteWriter, Depends(get_feedback)],
@@ -67,8 +67,9 @@ async def vote(
         return templates.TemplateResponse(
             request, "conflict.html", {"message": CHANGED_MESSAGE}, status_code=409
         )
-    if position not in {item.position for item in current.items}:
+    index = int(position) if position.isascii() and position.isdigit() else -1
+    if index not in {item.position for item in current.items}:
         return _not_found(request, "Item")
     vote_value: Vote = "up" if value == "up" else "down" if value == "down" else "clear"
-    await feedback.set_vote(target, position, vote_value)
-    return RedirectResponse(f"/#item-{position}", status_code=303)
+    await feedback.set_vote(target, index, vote_value)
+    return RedirectResponse(f"/#item-{index}", status_code=303)

@@ -62,6 +62,8 @@ def get_run_store(request: Request) -> RunReader:
 
 
 def _feedback(request: Request) -> FeedbackReader | None:
+    # Pages degrade to zero counts without a database (tests build the app without one);
+    # the vote route is a write and raises instead (feedback.routes.get_feedback).
     reader: FeedbackReader | None = request.app.state.feedback
     return reader
 

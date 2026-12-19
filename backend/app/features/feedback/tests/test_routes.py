@@ -154,6 +154,10 @@ def test_vote_validation_order_and_unchanged_state() -> None:
     assert _post(client, "nope", 0).status_code == 404
     assert _post(client, RUN_ID, 7).status_code == 404
     assert _post(client, RUN_ID, -1).status_code == 404
+    for bad in ("abc", "1.5", "99999999999999999999", "%C2%B2"):  # never a 422
+        response = _post(client, RUN_ID, bad)
+        assert response.status_code == 404, bad
+        assert response.headers["content-type"].startswith("text/html")
     assert feedback.votes == {}
     other, _ = _client(known={RUN_ID})
     other.app.state.briefing_store = FakeBriefings(_view(uuid.uuid4()))  # type: ignore[attr-defined]
@@ -175,7 +179,7 @@ def test_vote_requires_login_and_same_origin() -> None:
 
 def test_controls_hidden_unless_current_published_briefing() -> None:
     held, _ = _client(_view(status="needs_review"))
-    assert "feedback" not in held.get("/").text
+    assert 'class="feedback"' not in held.get("/").text
     published, _ = _client()
     assert published.get("/").text.count('class="feedback"') == 2
 

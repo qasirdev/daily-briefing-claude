@@ -35,7 +35,7 @@ def start_offset_min(
 
 def _write_jsonl(path: Path, records: list[dict[str, Any]]) -> None:
     body = "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in records)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         handle.write(body)
     path.chmod(0o600)
@@ -58,8 +58,8 @@ async def export(
     day: date,
     out_dir: Path,
     *,
+    tz: str,
     event_starts: Mapping[str, datetime] | None = None,
-    tz: str = "Europe/London",
 ) -> tuple[Path, Path]:
     """Write the day's votes; votes on a replaced run get null content fields."""
     starts = event_starts or {}
@@ -103,10 +103,11 @@ async def export(
                     "vote": vote,
                 }
             )
-    created = not out_dir.exists()
+    # Directories that do not exist yet are all made 0700; existing ones keep their mode.
+    missing = [d for d in (out_dir, *out_dir.parents) if not d.exists()]
     out_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if created:  # an existing directory keeps the mode its owner gave it
-        out_dir.chmod(0o700)
+    for created in missing:
+        created.chmod(0o700)
     text_path = out_dir / f"{day.isoformat()}.jsonl"
     shape_path = out_dir / f"{day.isoformat()}.shape.jsonl"
     _write_jsonl(text_path, text_records)

@@ -65,7 +65,7 @@ async def test_export_writes_text_and_shape_files(
     db_sessionmaker: Sessions, tmp_path: Path
 ) -> None:
     await _briefing_with_votes(db_sessionmaker, f"Prepare {MARKER}")
-    out = tmp_path / "feedback"
+    out = tmp_path / "deep" / "feedback"
     text_path, shape_path = await export(
         db_sessionmaker, DAY, out, event_starts={"evt-1": EVENT_START}, tz="Europe/London"
     )
@@ -94,6 +94,7 @@ async def test_export_writes_text_and_shape_files(
         {"label": "observed", "source_kinds": ["task"], "start_offset_min": None, "vote": "down"},
     ]
     assert stat.S_IMODE(out.stat().st_mode) == 0o700
+    assert stat.S_IMODE(out.parent.stat().st_mode) == 0o700  # created parents too
     assert stat.S_IMODE(text_path.stat().st_mode) == 0o600
     assert stat.S_IMODE(shape_path.stat().st_mode) == 0o600
 
@@ -108,7 +109,7 @@ async def test_votes_on_a_replaced_run_export_with_null_content(
         row = (await session.execute(select(Briefing))).scalar_one()
         row.run_id = new
         await session.commit()
-    text_path, shape_path = await export(db_sessionmaker, DAY, tmp_path)
+    text_path, shape_path = await export(db_sessionmaker, DAY, tmp_path, tz="Europe/London")
     assert _read(text_path)[0] == {"label": None, "text": None, "sources": None, "vote": "up"}
     assert _read(shape_path)[0] == {
         "label": None,
@@ -122,10 +123,23 @@ async def test_votes_on_a_replaced_run_export_with_null_content(
 @pytest.mark.db
 async def test_shape_file_has_no_text(db_sessionmaker: Sessions, tmp_path: Path) -> None:
     await _briefing_with_votes(db_sessionmaker, MARKER)
-    text_path, shape_path = await export(db_sessionmaker, DAY, tmp_path)
+    text_path, shape_path = await export(db_sessionmaker, DAY, tmp_path, tz="Europe/London")
     assert MARKER in text_path.read_text()
     assert MARKER not in shape_path.read_text()
     assert set(_read(shape_path)[0]) == {"label", "source_kinds", "start_offset_min", "vote"}
+
+
+@pytest.mark.db
+async def test_export_refuses_a_symlink_at_the_target(
+    db_sessionmaker: Sessions, tmp_path: Path
+) -> None:
+    await _briefing_with_votes(db_sessionmaker, MARKER)
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep")
+    (tmp_path / "2026-12-14.jsonl").symlink_to(victim)
+    with pytest.raises(OSError):
+        await export(db_sessionmaker, DAY, tmp_path, tz="Europe/London")
+    assert victim.read_text() == "keep"
 
 
 def test_cli_export_uses_the_date_and_out_options(
