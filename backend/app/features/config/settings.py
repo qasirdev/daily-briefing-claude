@@ -20,6 +20,8 @@ from backend.app.features.config.keychain import (
 MAX_CHAIN_MODELS = 3
 SLACK_WEBHOOK_PREFIX = "https://hooks.slack.com/"
 DeliveryChannel = Literal["email", "slack"]
+# Demo mode's preferences directory: a constant, never `MEMORY_DIR` (spec 019).
+DEMO_MEMORY_DIR = "/var/lib/briefing-demo/memory"
 
 
 def same_model(a: str, b: str) -> bool:
@@ -82,6 +84,9 @@ class Settings(BaseSettings):
     delivery_email_to: str | None = None
     slack_webhook_url: SecretStr | None = None
 
+    # Offline demo with invented data (spec 019); `demo.guard` refuses real resources.
+    demo_mode: bool = False
+
     @field_validator("llm_openrouter_models", "allowed_hosts", "delivery_channels", mode="before")
     @classmethod
     def _split_csv(cls, value: Any) -> Any:
@@ -138,6 +143,9 @@ class Settings(BaseSettings):
         return self
 
     def memory_path(self) -> Path:
+        """`MEMORY_DIR`, or `DEMO_MEMORY_DIR` in demo mode, so a demo never touches real files."""
+        if self.demo_mode:
+            return Path(DEMO_MEMORY_DIR)
         return Path(self.memory_dir).expanduser()
 
     def models_chain(self) -> list[str]:

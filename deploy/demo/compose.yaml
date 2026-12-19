@@ -1,0 +1,59 @@
+# Offline demo (spec 019): `make demo` starts it, `make demo-down` removes it and its data.
+# Invented data only. Reachable from this machine alone (127.0.0.1); Postgres publishes no
+# port. The access token below is public and documented in README.md: it opens only this
+# demo. Nothing here is a secret, and no env_file is read.
+name: daily-briefing-demo
+
+services:
+  db:
+    # postgres 17.11 (pushed 2026-11-06), pinned by multi-arch index digest (rule 9)
+    image: postgres:17@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
+    environment:
+      POSTGRES_USER: briefing
+      POSTGRES_PASSWORD: briefing-demo  # demo-only credential, never published
+      POSTGRES_DB: briefing_demo
+    healthcheck:
+      # Over TCP: the image's first-start init server listens on the socket only.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U briefing -d briefing_demo"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    volumes:
+      - demo-pgdata:/var/lib/postgresql/data
+
+  app:
+    build:
+      context: ../..
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DEMO_MODE: "true"
+      DATABASE_URL: postgresql+psycopg://briefing:briefing-demo@db:5432/briefing_demo
+      APP_ACCESS_TOKEN: demo-access-token-not-a-secret
+      ALLOWED_HOSTS: 127.0.0.1,localhost
+    command:
+      - sh
+      - -c
+      - >-
+        python -m backend.app.cli migrate
+        && python -m backend.app.cli demo seed
+        && python -m backend.app.cli demo run
+        && exec python -m backend.app.cli serve --host 0.0.0.0 --port 8000
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import sys, urllib.request;
+          sys.exit(urllib.request.urlopen('http://127.0.0.1:8000/login', timeout=3).status != 200)
+      interval: 3s
+      timeout: 5s
+      retries: 20
+      start_period: 120s
+
+volumes:
+  demo-pgdata:

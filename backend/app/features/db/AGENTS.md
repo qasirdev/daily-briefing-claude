@@ -22,7 +22,7 @@ database. Spec: `specs/003-db.md`.
 
 ## Never
 - Change the schema without a new Alembic revision.
-- Truncate or drop tables not in `Base.metadata` (LangGraph checkpoint tables live alongside).
+- Truncate or drop tables not in `Base.metadata` (LangGraph checkpoint tables live alongside); the demo seed (spec 019; it checks `current_database()` is `briefing_demo` first) is the one exception.
 - Run Alembic or db tests without `TEST_DATABASE_URL` set in agent sessions (it would resolve
   keychain references).
 - Log or trace task text, titles or notes; log ids and counts only.

@@ -17,7 +17,7 @@ Spec: `specs/006-calendar.md`.
 - Retries (≤ 2) only 429, 5xx, timeouts and transport errors; any other 4xx (token or events) raises
   `CalendarAuthError(status)` at once (message `HTTP <status>` only). The briefing degrades on plain
   `CalendarError` but fails on scope and auth errors.
-- `load_fixture(path) -> FixtureCalendarSource`.
+- `load_fixture(path) -> FixtureCalendarSource`; `FixtureCalendarSource.events` lists every event (the demo seed re-dates them).
 
 ## Never
 - Request any scope other than `READONLY_SCOPE`, or accept a token response with a different scope set.

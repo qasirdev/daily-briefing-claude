@@ -434,6 +434,7 @@ def test_serve_binds_localhost(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_migrate_upgrades_to_head(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[str] = []
+    monkeypatch.setattr(cli, "load_settings", lambda **_: make_settings())
     monkeypatch.setattr(command, "upgrade", lambda config, revision: seen.append(revision))
     assert cli.main(["migrate"]) == 0
     assert seen == ["head"]
@@ -607,9 +608,40 @@ def _logging_load(
 
 def test_serve_resolves_only_web_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
     calls, _ = _logging_load(monkeypatch, "google")
-    monkeypatch.setattr(cli, "_serve", lambda settings, port: None)
+    monkeypatch.setattr(cli, "_serve", lambda settings, port, host: None)
     assert cli.main(["serve"]) == 0
     assert sorted(calls) == ["svc-app", "svc-db", "svc-sess"]
+
+
+def test_serve_refuses_non_loopback_host_outside_demo(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls, _ = _logging_load(monkeypatch, "fixture")
+    served: list[str] = []
+    monkeypatch.setattr(cli, "_serve", lambda settings, port, host: served.append(host))
+    assert cli.main(["serve", "--host", "0.0.0.0"]) == 2  # noqa: S104
+    assert "serve refused: non_loopback_host" in capsys.readouterr().err
+    assert served == [] and calls == []  # refused before any secret is resolved
+    # A loader that ignores `resolve` is still refused after loading.
+    monkeypatch.setattr(cli, "load_settings", lambda **_: make_settings())
+    assert cli.main(["serve", "--host", "localhost"]) == 2
+    assert served == []
+
+
+def test_serve_binds_any_host_in_demo_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    from backend.app.features.demo.guard import DEMO_ACCESS_TOKEN
+
+    seen: dict[str, Any] = {}
+    demo = Settings(  # type: ignore[call-arg]
+        _env_file=None,
+        demo_mode=True,
+        database_url="postgresql+psycopg://briefing:briefing@db:5432/briefing_demo",
+        app_access_token=SecretStr(DEMO_ACCESS_TOKEN),
+    )
+    monkeypatch.setattr(cli, "load_settings", lambda **_: demo)
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: seen.update(kw))
+    assert cli.main(["serve", "--host", "0.0.0.0", "--port", "8000"]) == 0  # noqa: S104
+    assert seen["host"] == "0.0.0.0"  # noqa: S104
 
 
 def test_run_with_fixture_source_resolves_no_google_secret(

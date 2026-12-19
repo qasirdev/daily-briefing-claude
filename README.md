@@ -37,6 +37,24 @@ Database tests run only when `TEST_DATABASE_URL` is set (`make db-up`, then `mak
 
 Running it for real (keychain, Google, launchd) is a human job: see `docs/final-setup.md`.
 
+## Try the demo (invented data, no accounts, no keys)
+You need Docker with Compose v2. Clone the repository and change into it:
+`git clone https://github.com/qasirdev/daily-briefing-claude.git && cd daily-briefing-claude`.
+Then, from the repository root:
+
+<!-- demo:start -->
+```bash
+make demo
+```
+Open http://127.0.0.1:8000 and sign in with the demo access token `demo-access-token-not-a-secret`.
+<!-- demo:end -->
+
+The demo replays a recorded run offline: today's briefing is published with confirm cards you can
+Approve and Undo, and yesterday's held run is on the Runs page. Everything in it is invented, it
+listens on 127.0.0.1 only, and the token opens nothing else. `make demo-down` stops it and deletes
+its data.
+The demo is seeded for today; run `make demo-down && make demo` to refresh it on another day.
+
 ## Phase 2: guardrails, approvals and memory
 - **Tiered review.** Every draft item and proposal passes rule checks, then a classifier model; a second model (the judge) is asked only about entries the classifier is unsure of. Each draft ends as `allow`, `repair`, `escalate` or `block`. If the classifier or judge is unavailable the draft is held, never allowed.
 - **Held briefings.** An escalated run is stored as `needs_review`. The page shows why (codes only) and offers Publish or Discard. Cards of a held briefing are not shown.

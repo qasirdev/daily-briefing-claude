@@ -1,6 +1,6 @@
 """Command line: `uv run python -m backend.app.cli <command>` (spec 011).
 
-Commands: run, serve, migrate, google-auth, eval, feedback export.
+Commands: run, serve, migrate, google-auth, eval, feedback export, demo seed, demo run.
 
 Output carries only ids, status, counts, cost and times, never task or event text (rule 2).
 """
@@ -12,7 +12,7 @@ import asyncio
 import logging
 import sys
 import uuid
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -39,6 +39,13 @@ from backend.app.features.db.session import (
     with_connect_timeout,
 )
 from backend.app.features.delivery.channels import delivery_secrets
+from backend.app.features.demo.guard import (
+    DEMO_DATABASE_NAME,
+    DemoRefused,
+    check_current_database,
+    check_demo_settings,
+    uses_demo_token,
+)
 from backend.app.features.feedback.export import DEFAULT_OUT_DIR
 from backend.app.features.memory.store import MemoryFile
 from backend.app.features.runs.limits import RunLimits
@@ -64,6 +71,9 @@ GOOGLE_AUTH_SECRETS = ("google_client_id", "google_client_secret")
 LIVE_EVAL_SECRETS = ("openrouter_api_key",)
 FEEDBACK_SECRETS = ("database_url",)
 RUN_GOOGLE_SECRETS = ("google_client_id", "google_client_secret", "google_refresh_token")
+# `serve` binds here; only demo mode (meant for its container) may pass another host.
+LOOPBACK = "127.0.0.1"
+Resolve = Callable[[Settings], Collection[str]]
 
 
 def _run_secrets(settings: Settings) -> list[str]:
@@ -74,6 +84,28 @@ def _run_secrets(settings: Settings) -> list[str]:
 def run_secrets(settings: Settings) -> list[str]:
     """The run secret set: the base set plus the enabled delivery channels' secrets."""
     return [*_run_secrets(settings), *delivery_secrets(settings)]
+
+
+def demo_resolve(settings: Settings) -> tuple[str, ...]:
+    """Demo commands: the guard sees the raw (unresolved) settings, then nothing is resolved."""
+    check_demo_settings(settings)
+    return ()
+
+
+def demo_guarded(base: Collection[str] | Resolve) -> Resolve:
+    """`base` normally; with `DEMO_MODE=true`, the guard and an empty secret set instead."""
+
+    def resolve(settings: Settings) -> Collection[str]:
+        if settings.demo_mode:
+            return demo_resolve(settings)
+        return base(settings) if callable(base) else base
+
+    return resolve
+
+
+def serve_resolve(host: str) -> Resolve:
+    """A non-loopback host outside demo mode resolves nothing: the command is refused next."""
+    return demo_guarded(serve_secrets if host == LOOPBACK else ())
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -183,8 +215,17 @@ def _review_clients(settings: Settings) -> tuple[LlmClient, LlmClient]:
 
 
 @asynccontextmanager
-async def build_deps(settings: Settings) -> AsyncIterator[CliContext]:
-    """Real dependencies; tests replace this. Closes the calendar source and the engine."""
+async def build_deps(
+    settings: Settings,
+    *,
+    roles: RoleLlms | None = None,
+    calendar: CalendarSource | None = None,
+) -> AsyncIterator[CliContext]:
+    """Real dependencies; tests replace this. Closes the calendar source and the engine.
+
+    `roles` and `calendar` replace the model clients and the calendar (the demo's replay and
+    re-dated fixture); with `roles` no OpenRouter client is built.
+    """
     from backend.app.features.briefing.graph import GraphDeps, task_input
     from backend.app.features.briefing.service import postgres_checkpointer
     from backend.app.features.llm.client import client_from_settings
@@ -199,13 +240,19 @@ async def build_deps(settings: Settings) -> AsyncIterator[CliContext]:
 
     try:
         async with AsyncExitStack() as stack:
-            calendar = await _open_calendar(settings, stack)
+            if calendar is None:
+                calendar = await _open_calendar(settings, stack)
             saver = await stack.enter_async_context(postgres_checkpointer(settings))
-            classifier, judge = _review_clients(settings)
+            llm: LlmClient
+            if roles is None:
+                llm = client_from_settings(settings)
+                classifier, judge = _review_clients(settings)
+            else:
+                llm, classifier, judge = roles.briefing, roles.classifier, roles.judge
             deps = GraphDeps(
                 load_tasks=load_tasks,
                 calendar=calendar,
-                llm=client_from_settings(settings),
+                llm=llm,
                 classifier=classifier,
                 judge=judge,
                 store=SqlBriefingStore(maker, tz=settings.briefing_tz),
@@ -329,12 +376,60 @@ def _migrate() -> None:
     command.upgrade(config, "head")
 
 
-def _serve(settings: Settings, port: int) -> None:
+def _serve(settings: Settings, port: int, host: str = LOOPBACK) -> None:
     engine = make_engine(settings.database_url)
     try:
-        uvicorn.run(create_app(settings, make_sessionmaker(engine)), host="127.0.0.1", port=port)
+        uvicorn.run(create_app(settings, make_sessionmaker(engine)), host=host, port=port)
     finally:
         asyncio.run(engine.dispose())
+
+
+async def _demo_seed(settings: Settings) -> int:
+    """Replace the demo data with the invented seed (spec 019)."""
+    from backend.app.features.demo.seed import seed
+
+    today = datetime.now(ZoneInfo(settings.briefing_tz)).date()
+    engine = make_engine(settings.database_url)
+    try:
+        await seed(
+            make_sessionmaker(engine),
+            today,
+            memory_dir=settings.memory_path(),  # DEMO_MEMORY_DIR in demo mode
+            tz=settings.briefing_tz,
+        )
+    finally:
+        await engine.dispose()
+    print(f"seeded: {today.isoformat()}")
+    return 0
+
+
+async def _demo_run(
+    settings: Settings, today: date, *, expected_db: str = DEMO_DATABASE_NAME
+) -> int:
+    """Today's run through the real graph and stores, with the recorded replies and the
+    re-dated fixture: no model, no Google client, and delivery is never called. Before any
+    write the server must confirm the connection reached `expected_db`."""
+    from backend.app.features.briefing.service import run_briefing
+    from backend.app.features.demo.replay import DEMO_RECORDING, role_llms
+    from backend.app.features.demo.seed import demo_calendar
+
+    engine = make_engine(settings.database_url)
+    try:
+        async with make_sessionmaker(engine)() as session:
+            await check_current_database(session, expected_db)
+    finally:
+        await engine.dispose()
+    tz = settings.briefing_tz
+    roles = role_llms(DEMO_RECORDING, today=today)
+    async with build_deps(settings, roles=roles, calendar=demo_calendar(today, tz)) as ctx:
+        result = await run_briefing(ctx.graph_deps, ctx.checkpointer, run_date=today, tz=tz)
+    print(f"run: {result.run_id}")
+    print(f"status: {result.status}")
+    print(f"verdict: {result.verdict or 'none'}")
+    print(f"items: {result.items}")
+    if result.error_code:
+        print(f"error: {result.error_code}")
+    return 0 if result.status == "succeeded" and result.verdict == "allow" else 1
 
 
 async def _eval(settings: Settings | None, live: bool, record: bool, report_path: Path) -> int:
@@ -431,6 +526,9 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--force", action="store_true", help="start a new run even if one succeeded")
     serve = sub.add_parser("serve", help="serve the web app on 127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
+    serve.add_argument(
+        "--host", default=LOOPBACK, help="default 127.0.0.1; any other host only in demo mode"
+    )
     ev = sub.add_parser("eval", help="score the golden set (offline by default)")
     mode = ev.add_mutually_exclusive_group()
     mode.add_argument("--live", action="store_true", help="call the model (human-only)")
@@ -449,6 +547,10 @@ def _parser() -> argparse.ArgumentParser:
     )
     sub.add_parser("migrate", help="alembic upgrade head")
     sub.add_parser("google-auth", help="one-off Google consent flow")
+    demo = sub.add_parser("demo", help="offline demo with invented data (DEMO_MODE=true)")
+    demo_sub = demo.add_subparsers(dest="demo_command", required=True)
+    demo_sub.add_parser("seed", help="replace the demo data with the invented seed")
+    demo_sub.add_parser("run", help="replay today's run from the recording, offline")
     return parser
 
 
@@ -457,6 +559,31 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
     configure_logging()
+    try:
+        return _dispatch(parser, args)
+    except DemoRefused as exc:  # a fixed code, never a value
+        print(f"demo refused: {exc.code}", file=sys.stderr)
+        return 2
+
+
+def _demo(args: argparse.Namespace) -> int:
+    settings = load_settings(resolve=demo_resolve)
+    if not settings.demo_mode:
+        print("demo refused: demo_mode_off", file=sys.stderr)
+        return 2
+    try:
+        if args.demo_command == "seed":
+            return asyncio.run(_demo_seed(settings))
+        today = datetime.now(ZoneInfo(settings.briefing_tz)).date()
+        return asyncio.run(_demo_run(settings, today))
+    except DB_CONNECTION_ERRORS:
+        print("error: database_unavailable", file=sys.stderr)
+        return 1
+
+
+def _dispatch(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    if args.command == "demo":
+        return _demo(args)
     if args.command == "eval":
         if args.record and not args.live:
             parser.error("--record needs --live")
@@ -474,6 +601,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"eval refused: {exc}", file=sys.stderr)
             return 1
     if args.command == "migrate":
+        load_settings(resolve=demo_guarded(()))  # only to run the demo guard; nothing resolved
         _migrate()
         return 0
     if args.command == "feedback":
@@ -487,7 +615,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "google-auth":
         settings = load_settings(resolve=GOOGLE_AUTH_SECRETS)
     elif args.command == "serve":
-        settings = load_settings(resolve=serve_secrets)
+        settings = load_settings(resolve=serve_resolve(args.host))
     else:
         settings = load_settings(resolve=run_secrets)
     if args.command == "run":
@@ -498,7 +626,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             print("error: database_unavailable", file=sys.stderr)
             return 1
     if args.command == "serve":
-        _serve(settings, args.port)
+        if args.host != LOOPBACK and not settings.demo_mode:
+            print("serve refused: non_loopback_host", file=sys.stderr)
+            return 2
+        if not settings.demo_mode and uses_demo_token(settings):
+            print("serve refused: demo_token_outside_demo", file=sys.stderr)
+            return 2
+        _serve(settings, args.port, args.host)
         return 0
     if settings.google_client_id is None or settings.google_client_secret is None:
         print("GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are required")

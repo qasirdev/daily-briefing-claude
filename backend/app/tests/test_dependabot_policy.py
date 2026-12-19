@@ -9,7 +9,14 @@ import yaml
 
 DEPENDABOT = Path(__file__).parents[3] / ".github" / "dependabot.yml"
 MIN_COOLDOWN_DAYS = 14
-ECOSYSTEMS = {"github-actions", "uv"}
+ECOSYSTEMS = {"github-actions", "uv", "docker", "docker-compose"}
+# Where each ecosystem's manifests live (the demo image and its compose project, spec 019).
+DIRECTORIES = {
+    "github-actions": "/",
+    "uv": "/",
+    "docker": "/",
+    "docker-compose": "/deploy/demo",
+}
 
 
 def _updates() -> list[dict[str, Any]]:
@@ -21,6 +28,20 @@ def _updates() -> list[dict[str, Any]]:
 
 def test_every_ecosystem_is_covered() -> None:
     assert {u["package-ecosystem"] for u in _updates()} == ECOSYSTEMS
+
+
+def test_every_ecosystem_watches_its_manifest_directory() -> None:
+    updates = _updates()
+    assert len(updates) == len(ECOSYSTEMS)  # one entry per ecosystem
+    for update in updates:
+        assert update["directory"] == DIRECTORIES[update["package-ecosystem"]]
+        assert update.get("open-pull-requests-limit") == 5, update["package-ecosystem"]
+
+
+def test_docker_manifests_exist_where_dependabot_looks() -> None:
+    root = DEPENDABOT.parents[1]
+    assert (root / "Dockerfile").is_file()
+    assert (root / "deploy" / "demo" / "compose.yaml").is_file()
 
 
 def test_updates_run_weekly() -> None:

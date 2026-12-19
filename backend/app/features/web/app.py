@@ -2,6 +2,7 @@
 
 import hmac
 import logging
+import secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -23,6 +24,11 @@ from backend.app.features.config.settings import Settings
 from backend.app.features.db.session import DB_CONNECTION_ERRORS
 from backend.app.features.delivery.channels import channels_from_settings, delivery_secrets
 from backend.app.features.delivery.service import DeliveryService
+from backend.app.features.demo.guard import (
+    OUTSIDE_DEMO_REFUSAL,
+    check_demo_settings,
+    uses_demo_token,
+)
 from backend.app.features.feedback.store import SqlFeedback
 from backend.app.features.memory.store import MemoryFile
 from backend.app.features.runs.repo import RunStore
@@ -99,8 +105,14 @@ def create_app(
     settings: Settings, sessionmaker: async_sessionmaker[AsyncSession] | None
 ) -> FastAPI:
     disable_third_party_tracing()
+    if settings.demo_mode:
+        check_demo_settings(settings)  # raises DemoRefused before anything is built
+    elif uses_demo_token(settings):
+        raise RuntimeError(OUTSIDE_DEMO_REFUSAL)  # the public token opens only the demo
     token = settings.app_access_token.get_secret_value() if settings.app_access_token else ""
     secret = settings.session_secret.get_secret_value() if settings.session_secret else ""
+    if settings.demo_mode:
+        secret = secrets.token_urlsafe(32)  # per start; the guard refused a configured one
     if len(token) < MIN_TOKEN_LEN:
         raise RuntimeError(f"{REQUIRED_MSG}: APP_ACCESS_TOKEN needs {MIN_TOKEN_LEN}+ characters")
     if len(secret) < MIN_SECRET_LEN:
