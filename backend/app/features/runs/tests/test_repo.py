@@ -242,3 +242,22 @@ async def test_reopen_run_only_reopens_resumable_failure(
     assert await store.run_state(budget) == RunState("failed", "budget_calls")
     assert await store.run_state(done) == RunState("succeeded", None)
     assert await store.reopen_run(uuid.uuid4()) is False
+
+
+def test_deliver_steps_never_become_last_confirmed_step() -> None:
+    """A post-run `deliver` step (spec 017) is listed, but I3's "last confirmed step" still
+    names the last confirmed graph step. No database: `_view` is pure."""
+    from backend.app.features.db.models import Run, RunStep
+    from backend.app.features.runs.repo import _view
+
+    t0 = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
+    run = Run(id=uuid.uuid4(), run_date=date(2026, 12, 14), status="succeeded", started_at=t0)
+    steps = [
+        RunStep(id=1, name="persist", status="ok", started_at=t0, finished_at=t0, detail={}),
+        RunStep(id=2, name="deliver", status="ok", started_at=t0, finished_at=t0, detail={}),
+    ]
+    view = _view(run, steps)
+    assert view.last_confirmed_step == "persist"
+    assert [s.name for s in view.steps] == ["persist", "deliver"]
+    only_delivery = _view(run, steps[1:])
+    assert only_delivery.last_confirmed_step is None

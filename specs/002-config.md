@@ -24,6 +24,14 @@ never sit in plain text in `.env`, in the repo or in Claude's context.
 - Per-run limits (spec 009): `RUN_MAX_LLM_CALLS` (default 10, ≥ 1), `RUN_MAX_COST_USD` (default
   `0.05`, > 0), `RUN_TIMEOUT_S` (default 300, > 0); `LLM_MAX_OUTPUT_TOKENS` (default 1500, ≥ 1)
   caps each model reply.
+- Delivery (spec 017): `DELIVERY_CHANNELS` (comma list of `email`, `slack`, trimmed and
+  de-duplicated; default empty, so delivery is off), `SMTP_HOST`, `SMTP_PORT` (`465` default or
+  `587`), `SMTP_USERNAME`, `SMTP_PASSWORD` (secret), `DELIVERY_EMAIL_FROM` and `DELIVERY_EMAIL_TO`
+  (exactly one address each), `SLACK_WEBHOOK_URL` (secret; a plain value must start with
+  `https://hooks.slack.com/`). Only enabled channels must be complete. Settings errors hide input
+  values (`model_config` sets `hide_input_in_errors=True` for every field, so a mistyped
+  webhook URL or password never appears in a validation error or a log). `.env.example` lists them commented out, with the secrets only
+  as `keychain:daily-briefing-smtp` and `keychain:daily-briefing-slack-webhook`.
 
 ## Acceptance checks
 1. `test_resolve_calls_security_with_list_argv`: `KeychainResolver` runs
@@ -60,6 +68,13 @@ never sit in plain text in `.env`, in the repo or in Claude's context.
     `google/gemini-2.5-flash-lite`; `in_briefing_chain` and `same_model` ignore a `:free` suffix on
     both sides.
 22. `test_default_memory_dir_outside_repo`: `memory_dir` defaults to `~/.daily-briefing/memory`; `memory_path()` expands `~` and lies outside the repo (spec 015).
+23. `test_delivery_off_by_default`: no channels, port 465, no delivery secrets; the channel list is
+    parsed, trimmed and de-duplicated; an unknown channel or port is a `ValidationError`.
+24. `test_delivery_email_requires_single_recipient`: a comma, semicolon, whitespace, newline, a
+    missing or second `@` is rejected without echoing the value; an enabled channel names its
+    missing settings; a non-Slack webhook is rejected; settings load with delivery off.
+25. `test_delivery_secrets_are_keychain_refs_in_example`: `.env.example` has the delivery settings,
+    `DELIVERY_CHANNELS` empty, and the two secrets only as `keychain:` references.
 
 ## Out of scope
 - Writing to the keychain (the human does that), token refresh, startup checks that require

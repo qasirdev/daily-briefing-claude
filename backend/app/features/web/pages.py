@@ -6,13 +6,15 @@ from datetime import UTC, date, datetime
 from typing import Annotated, Protocol
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Form, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.features.approvals.cards import build_cards
 from backend.app.features.approvals.repo import audit_for_run
 from backend.app.features.briefing.store import BriefingView, ReviewAction, ReviewOutcome
+from backend.app.features.delivery.render import Kind
+from backend.app.features.delivery.store import DeliveryView
 from backend.app.features.runs.repo import RunSummary, RunView
 from backend.app.features.web.app import templates
 from backend.app.features.web.auth import require_user, same_origin
@@ -47,6 +49,17 @@ class FeedbackReader(Protocol):
     ) -> dict[uuid.UUID, tuple[int, int]]: ...
 
 
+class DeliveryReader(Protocol):
+    @property
+    def enabled(self) -> bool: ...
+
+    async def deliver(self, run_id: uuid.UUID, kind: Kind) -> object: ...
+
+    async def for_run(self, run_id: uuid.UUID) -> list[DeliveryView]: ...
+
+    async def summaries(self, run_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, str]: ...
+
+
 def get_briefing_store(request: Request) -> BriefingReader:
     store: BriefingReader | None = request.app.state.briefing_store
     if store is None:
@@ -65,6 +78,12 @@ def _feedback(request: Request) -> FeedbackReader | None:
     # Pages degrade to zero counts without a database (tests build the app without one);
     # the vote route is a write and raises instead (feedback.routes.get_feedback).
     reader: FeedbackReader | None = request.app.state.feedback
+    return reader
+
+
+def _deliveries(request: Request) -> DeliveryReader | None:
+    # Like feedback: pages show no deliveries without a database.
+    reader: DeliveryReader | None = request.app.state.deliveries
     return reader
 
 
@@ -146,6 +165,7 @@ async def review_briefing(
     run_id: Annotated[str, Form()],
     action: Annotated[str, Form()],
     store: Annotated[BriefingReader, Depends(get_briefing_store)],
+    background: BackgroundTasks,
 ) -> Response:
     try:
         target = uuid.UUID(briefing_id)
@@ -162,6 +182,11 @@ async def review_briefing(
     review_action: ReviewAction = "publish" if action == "publish" else "discard"
     outcome = await store.review(target, run_uuid, review_action, today_in_briefing_tz(request))
     if outcome == "changed":
+        deliveries = _deliveries(request)
+        if review_action == "publish" and deliveries is not None and deliveries.enabled:
+            # After the response: delivery never blocks or changes the redirect (it never
+            # raises), and a failed delivery never changes the briefing.
+            background.add_task(deliveries.deliver, run_uuid, "briefing")
         return RedirectResponse("/", status_code=303)
     if outcome == "not_found":
         return templates.TemplateResponse(
@@ -169,7 +194,10 @@ async def review_briefing(
         )
     message = REVIEW_CONFLICT_MESSAGES[outcome]
     return templates.TemplateResponse(
-        request, "conflict.html", {"message": message}, status_code=409
+        request,
+        "conflict.html",
+        {"message": message, "heading": "Review not applied"},
+        status_code=409,
     )
 
 
@@ -215,8 +243,15 @@ async def runs_page(
     )
     feedback = _feedback(request)
     counts = await feedback.counts_for_runs([row.id for row in rows]) if feedback else {}
+    deliveries = _deliveries(request)
+    delivered = await deliveries.summaries([row.id for row in rows]) if deliveries else {}
     runs = [
-        {"summary": row, "duration": _duration(row), "votes": counts.get(row.id, (0, 0))}
+        {
+            "summary": row,
+            "duration": _duration(row),
+            "votes": counts.get(row.id, (0, 0)),
+            "delivery": delivered.get(row.id, "none"),
+        }
         for row in rows
     ]
     return templates.TemplateResponse(
@@ -261,6 +296,10 @@ async def run_page(
         sum(1 for v in votes.values() if v == "up"),
         sum(1 for v in votes.values() if v == "down"),
     )
+    deliveries = _deliveries(request)
+    # No orphan reconcile here: Retry's 303 lands on this page, and settling the row before
+    # the background send locks it would turn the owner's Retry into a silent no-op.
+    sent = await deliveries.for_run(run.id) if deliveries is not None else []
     return templates.TemplateResponse(
         request,
         "run.html",
@@ -271,5 +310,6 @@ async def run_page(
             "audit": audit,
             "votes": sorted(votes.items()),
             "vote_counts": counts,
+            "deliveries": sent,
         },
     )

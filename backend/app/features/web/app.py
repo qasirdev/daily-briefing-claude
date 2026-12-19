@@ -21,6 +21,8 @@ from backend.app.features.approvals.executor import Executor
 from backend.app.features.briefing.store import SqlBriefingStore
 from backend.app.features.config.settings import Settings
 from backend.app.features.db.session import DB_CONNECTION_ERRORS
+from backend.app.features.delivery.channels import channels_from_settings, delivery_secrets
+from backend.app.features.delivery.service import DeliveryService
 from backend.app.features.feedback.store import SqlFeedback
 from backend.app.features.memory.store import MemoryFile
 from backend.app.features.runs.repo import RunStore
@@ -34,6 +36,9 @@ from backend.app.features.web.auth import (
 )
 
 WEB_DIR = Path(__file__).parent
+# Least privilege (rule 12): the web process resolves only these, plus the secrets of the
+# enabled delivery channels, because Publish delivers.
+SERVE_SECRETS = ("database_url", "app_access_token", "session_secret")
 REQUIRED_MSG = "APP_ACCESS_TOKEN and SESSION_SECRET are required"
 MIN_TOKEN_LEN = 16
 MIN_SECRET_LEN = 32
@@ -77,6 +82,11 @@ def add_template_dir(path: Path) -> None:
         _loaders.append(FileSystemLoader(path))
 
 
+def serve_secrets(settings: Settings) -> list[str]:
+    """The serve secret set: the base set plus `delivery_secrets` (unchanged when off)."""
+    return [*SERVE_SECRETS, *delivery_secrets(settings)]
+
+
 async def get_session(request: Request) -> AsyncIterator[AsyncSession]:
     maker: async_sessionmaker[AsyncSession] | None = request.app.state.sessionmaker
     if maker is None:
@@ -105,6 +115,12 @@ def create_app(
                 await executor.reconcile_pending()
             except DB_CONNECTION_ERRORS:
                 logging.getLogger(__name__).warning("reconcile_pending_failed")
+        deliveries = application.state.deliveries
+        if deliveries is not None:
+            try:  # best effort: a crashed sender's `pending` delivery becomes `unknown`
+                await deliveries.reconcile_orphans()
+            except DB_CONNECTION_ERRORS:
+                logging.getLogger(__name__).warning("reconcile_deliveries_failed")
         yield
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
@@ -116,6 +132,8 @@ def create_app(
     app.state.feedback = SqlFeedback(sessionmaker) if sessionmaker else None
     app.state.memory = MemoryFile(settings.memory_path())
     app.state.executor = Executor(sessionmaker, memory=app.state.memory) if sessionmaker else None
+    channels = channels_from_settings(settings)  # [] when delivery is off
+    app.state.deliveries = DeliveryService(sessionmaker, channels) if sessionmaker else None
     app.state.allowed_hosts = list(settings.allowed_hosts)
     app.state.briefing_tz = settings.briefing_tz
     app.add_middleware(
@@ -129,6 +147,7 @@ def create_app(
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
     app.add_middleware(SecurityHeadersMiddleware)  # outermost: covers every response
     from backend.app.features.approvals.routes import router as approvals_router  # circular
+    from backend.app.features.delivery.routes import router as delivery_router  # circular
     from backend.app.features.feedback.routes import router as feedback_router  # circular
     from backend.app.features.memory.routes import router as memory_router  # circular
     from backend.app.features.tasks.routes import router as tasks_router  # circular otherwise
@@ -141,6 +160,7 @@ def create_app(
     app.router.routes.extend(tasks_router.routes)
     app.router.routes.extend(approvals_router.routes)
     app.router.routes.extend(feedback_router.routes)
+    app.router.routes.extend(delivery_router.routes)
     app.router.routes.extend(memory_router.routes)
     app.router.routes.extend(pages_router.routes)
     app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")

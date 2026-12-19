@@ -76,7 +76,10 @@ async def _respond(
         return _not_found(request)
     message = REFUSAL_MESSAGES.get(result.code or "", "This action was refused.")
     return templates.TemplateResponse(
-        request, "conflict.html", {"message": message}, status_code=409
+        request,
+        "conflict.html",
+        {"message": message, "heading": "Review not applied"},
+        status_code=409,
     )
 
 

@@ -68,8 +68,13 @@ class RunState:
     error_code: str | None
 
 
+# Steps recorded after the graph finished (spec 017 delivery). They are listed with the run
+# but never count as its last confirmed step, which names where a resume picks up (I3).
+POST_RUN_STEPS = frozenset({"deliver"})
+
+
 def _view(run: Run, steps: list[RunStep]) -> RunView:
-    confirmed = [s.name for s in steps if s.status == "ok"]
+    confirmed = [s.name for s in steps if s.status == "ok" and s.name not in POST_RUN_STEPS]
     return RunView(
         id=run.id,
         run_date=run.run_date,

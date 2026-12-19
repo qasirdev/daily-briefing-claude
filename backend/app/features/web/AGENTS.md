@@ -11,7 +11,8 @@ static files. Other features add routes and templates. Spec: `specs/004-web.md`.
 - `pages.py`: `GET /` (briefing, held-for-review form), `POST /briefings/{id}/review`, `GET /runs` (history, keyset cursor `?before=<iso>&before_id=<uuid>`, 20 per page, Older link only when another page exists), `GET /runs/{id}` (run page); `testing.py`: shared test helpers.
 - `create_app` also sets `app.state.executor` (approvals) and mounts `approvals.routes`; cards render on `/` for today's published briefing, the run page lists the proposal audit.
 - `create_app` also sets `app.state.feedback` (`feedback.store.SqlFeedback`) and mounts `feedback.routes`; `/` shows vote buttons for today's published briefing, `/runs` and `/runs/{id}` show counts.
-- Routes: `GET/POST /login`, `POST /logout`, `/`, `POST /briefings/{id}/review`, `POST /runs/{id}/items/{position}/feedback`, `/runs`, `/runs/{id}`, `/static`. Spec: `specs/011-cli-and-pages.md`.
+- `create_app` also sets `app.state.deliveries` (`delivery.service.DeliveryService`, channels from settings, empty when off) and mounts `delivery.routes`; Publish schedules the briefing delivery as a background task; the run page lists deliveries with Retry, `/runs` a Delivery column. `serve_secrets(settings)` is `SERVE_SECRETS` plus the enabled channels' secrets.
+- Routes: `GET/POST /login`, `POST /logout`, `/`, `POST /briefings/{id}/review`, `POST /runs/{id}/items/{position}/feedback`, `POST /deliveries/{id}/retry`, `/runs`, `/runs/{id}`, `/static`. Spec: `specs/011-cli-and-pages.md`.
 
 ## Contracts
 - `create_app(settings, sessionmaker | None) -> FastAPI`; raises `RuntimeError` without
