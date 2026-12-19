@@ -8,16 +8,18 @@ Personal daily-briefing app, built with the `fde-harness` Claude Code plugin
 - `backend/app/features/{guardrails,approvals,memory}/`: Phase 2 review tiers, confirm cards with undo, preferences file
 - `backend/app/features/feedback/`: item thumbs up/down, run counts, local export
 - `backend/app/features/delivery/`: owner-configured email/Slack delivery (off by default), Retry
+- `backend/app/features/demo/`, `Dockerfile`, `deploy/demo/`: offline demo with invented data (`make demo`, CI `stranger` job)
 - `plugins/fde-harness/`: the harness (hooks, git pre-commit hook, agents, skills)
 - `specs/`: one spec per feature; `specs/000-standing-rules.md` applies to all
 - `.claude/rules/`: path-scoped rules (Python, GitHub Actions)
-- `.github/workflows/ci.yml`: check, secrets, supply-chain jobs; `evals.yml`: eval gate
+- `.github/workflows/ci.yml`: check, secrets, supply-chain, stranger jobs; `evals.yml`: eval gate
 - `deploy/launchd/`, `scripts/install_launchd.sh`: weekday 09:00 jobs (human-run); `docs/final-setup.md`: human setup guide
 - `.github/workflows/claude-review.yml`: fresh-context Claude review on every PR
 
 ## Commands
 - `make check` is the only test command (lint, typecheck, test, context, pinned)
 - `make eval`: offline eval replay; `make migrate`, `make run`, `make serve`: human-run (resolve keychain refs)
+- `make demo` / `make demo-down`: the Docker demo; agents may `docker build .` but never start it (CI `stranger` runs it)
 - `make claude`: start Claude Code with the harness plugin
 - `make setup`: run once; enables the git pre-commit secret scan (needs `brew install gitleaks`)
 

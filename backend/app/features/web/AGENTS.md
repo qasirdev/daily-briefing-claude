@@ -18,6 +18,7 @@ static files. Other features add routes and templates. Spec: `specs/004-web.md`.
 - `create_app(settings, sessionmaker | None) -> FastAPI`; raises `RuntimeError` without
   `APP_ACCESS_TOKEN` and `SESSION_SECRET`. Sessionmaker is on `app.state.sessionmaker`.
 - Secrets: token >= 16 chars, session secret >= 32; `ALLOWED_HOSTS` gates Host and Origin.
+- `demo_mode`: `create_app` runs `demo.guard.check_demo_settings` first (`DemoRefused`) and generates the session secret per start (`secrets.token_urlsafe(32)`); `app.state.memory` uses `DEMO_MEMORY_DIR`.
 - `require_user`: `/api/*` gets 401, other paths a 303 to `/login`.
 - `same_origin`: put it on every non-GET route; Origin, else Referer: http(s),
   hostname in `ALLOWED_HOSTS`, netloc equals `Host`; malformed or missing gives 403.
@@ -31,7 +32,7 @@ static files. Other features add routes and templates. Spec: `specs/004-web.md`.
 - Add a route without `require_user` (only login and static are public).
 - Enable `/docs`, `/redoc` or `/openapi.json`.
 - Log tokens, form bodies or session contents.
-- Bind uvicorn to anything but 127.0.0.1.
+- Bind uvicorn to anything but 127.0.0.1, except demo mode inside its container (`serve --host 0.0.0.0`, spec 019).
 
 ## Test command
 `uv run pytest backend/app/features/web`

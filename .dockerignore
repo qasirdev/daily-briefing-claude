@@ -1,0 +1,14 @@
+# Never in the demo image (design §11.12; pinned by demo/tests/test_container.py).
+.git
+.env
+.env.*
+.envrc
+docs/assets/
+.superpowers/
+.venv/
+**/__pycache__/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+sbom.*.json
+node_modules/

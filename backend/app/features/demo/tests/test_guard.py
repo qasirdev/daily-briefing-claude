@@ -1,0 +1,182 @@
+"""Spec 019: the demo guard refuses anything that could reach a real resource."""
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import SecretStr
+from starlette.middleware.sessions import SessionMiddleware
+
+from backend.app import cli
+from backend.app.features.config import settings as settings_module
+from backend.app.features.config.keychain import DictResolver
+from backend.app.features.config.settings import Settings
+from backend.app.features.config.settings import load_settings as real_load
+from backend.app.features.demo.guard import (
+    DEMO_ACCESS_TOKEN,
+    DEMO_DATABASE_NAME,
+    DemoRefused,
+    check_demo_settings,
+)
+from backend.app.features.web.app import create_app
+
+DEMO_URL = f"postgresql+psycopg://briefing:briefing@db:5432/{DEMO_DATABASE_NAME}"
+
+
+def demo_settings(**overrides: Any) -> Settings:
+    values: dict[str, Any] = {
+        "demo_mode": True,
+        "database_url": DEMO_URL,
+        "app_access_token": SecretStr(DEMO_ACCESS_TOKEN),
+        "allowed_hosts": ["testserver"],
+    }
+    values.update(overrides)
+    return Settings(_env_file=None, **values)  # type: ignore[call-arg]
+
+
+CASES: list[tuple[dict[str, Any], str]] = [
+    ({"database_url": "keychain:svc-db"}, "keychain_ref"),
+    ({"calendar_id": "keychain:svc-cal"}, "keychain_ref"),
+    ({"allowed_hosts": ["keychain:svc-host"]}, "keychain_ref"),
+    ({"openrouter_api_key": SecretStr("keychain:svc-or")}, "keychain_ref"),
+    ({"openrouter_api_key": SecretStr("or-plain-value")}, "real_secret"),
+    ({"google_client_id": "cid"}, "real_secret"),
+    ({"google_client_secret": SecretStr("gs")}, "real_secret"),
+    ({"google_refresh_token": SecretStr("gr")}, "real_secret"),
+    ({"smtp_password": SecretStr("pw")}, "real_secret"),
+    (
+        {"slack_webhook_url": SecretStr("https://hooks.slack.com/services/T0/B0/not-real")},
+        "real_secret",
+    ),
+    ({"session_secret": SecretStr("s" * 32)}, "real_secret"),
+    ({"app_access_token": SecretStr("another-token-0123456789")}, "real_secret"),
+    ({"calendar_source": "google"}, "google_calendar"),
+    (
+        {
+            "delivery_channels": ["email"],
+            "smtp_host": "smtp.example.com",
+            "delivery_email_from": "from@example.com",
+            "delivery_email_to": "to@example.com",
+        },
+        "delivery_enabled",
+    ),
+    (
+        {"database_url": "postgresql+psycopg://briefing:briefing@db:5432/briefing"},
+        "not_demo_database",
+    ),
+    ({"database_url": "postgresql+psycopg://briefing:briefing@db:5432/"}, "not_demo_database"),
+]
+
+
+@pytest.mark.parametrize(("overrides", "code"), CASES)
+def test_demo_refuses_real_secrets_google_delivery_or_non_demo_db(
+    overrides: dict[str, Any], code: str
+) -> None:
+    check_demo_settings(demo_settings())  # the clean demo settings pass
+    with pytest.raises(DemoRefused) as caught:
+        check_demo_settings(demo_settings(**overrides))
+    assert caught.value.code == code
+    assert str(caught.value) == code  # a fixed code: the message never echoes a value
+
+
+def test_demo_guard_checks_keychain_refs_before_anything_else() -> None:
+    settings = demo_settings(
+        openrouter_api_key=SecretStr("keychain:svc-or"), calendar_source="google"
+    )
+    with pytest.raises(DemoRefused) as caught:
+        check_demo_settings(settings)
+    assert caught.value.code == "keychain_ref"
+
+
+def test_demo_guard_runs_in_create_app() -> None:
+    with pytest.raises(DemoRefused) as caught:
+        create_app(demo_settings(session_secret=SecretStr("s" * 32)), None)
+    assert caught.value.code == "real_secret"
+    with pytest.raises(DemoRefused) as caught:
+        create_app(demo_settings(database_url=DEMO_URL.replace("briefing_demo", "x")), None)
+    assert caught.value.code == "not_demo_database"
+
+
+def test_demo_app_generates_its_own_session_secret() -> None:
+    first = create_app(demo_settings(), None)
+    second = create_app(demo_settings(), None)
+    keys: list[str] = []
+    for app in (first, second):
+        session = next(m for m in app.user_middleware if m.cls == SessionMiddleware)  # type: ignore[comparison-overlap]
+        keys.append(str(session.kwargs["secret_key"]))
+    assert all(len(key) >= 32 for key in keys)
+    assert keys[0] != keys[1]
+
+
+def test_demo_ignores_memory_dir_setting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    configured = tmp_path / "owner-memory"
+    assert demo_settings(memory_dir=str(configured)).memory_path() == Path(
+        settings_module.DEMO_MEMORY_DIR
+    )
+    demo_dir = tmp_path / "demo-memory"
+    monkeypatch.setattr(settings_module, "DEMO_MEMORY_DIR", str(demo_dir))
+    app = create_app(demo_settings(memory_dir=str(configured)), None)
+    assert app.state.memory.directory == demo_dir
+    normal = demo_settings(demo_mode=False, memory_dir=str(configured))
+    assert normal.memory_path() == configured
+
+
+def _logging_loader(monkeypatch: pytest.MonkeyPatch, **refs: Any) -> list[str]:
+    """Patch the CLI loader with the real one and a resolver that records every lookup."""
+    calls: list[str] = []
+
+    class Logging(DictResolver):
+        def resolve(self, service: str) -> str:
+            calls.append(service)
+            return super().resolve(service)
+
+    def fake_load(**kw: Any) -> Settings:
+        values: dict[str, Any] = {
+            "demo_mode": True,
+            "database_url": DEMO_URL,
+            "app_access_token": DEMO_ACCESS_TOKEN,
+            **refs,
+        }
+        return real_load(Logging({"svc-any": "v"}), _env_file=None, **values, **kw)
+
+    monkeypatch.setattr(cli, "load_settings", fake_load)
+    return calls
+
+
+@pytest.mark.parametrize("argv", [["demo", "seed"], ["demo", "run"], ["serve"], ["migrate"]])
+def test_demo_commands_resolve_no_secrets(
+    argv: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ran: list[str] = []
+
+    async def fake_seed(settings: Settings) -> int:
+        ran.append("seed")
+        return 0
+
+    async def fake_demo_run(settings: Settings, today: Any) -> int:
+        ran.append("run")
+        return 0
+
+    monkeypatch.setattr(cli, "_demo_seed", fake_seed)
+    monkeypatch.setattr(cli, "_demo_run", fake_demo_run)
+    monkeypatch.setattr(cli, "_serve", lambda settings, port, host: ran.append("serve"))
+    monkeypatch.setattr(cli, "_migrate", lambda: ran.append("migrate"))
+    calls = _logging_loader(monkeypatch)
+    assert cli.main(argv) == 0
+    assert calls == []
+    assert len(ran) == 1
+    # A keychain reference anywhere refuses the command before any lookup or work.
+    ran.clear()
+    calls = _logging_loader(monkeypatch, session_secret="keychain:svc-any")  # noqa: S106
+    assert cli.main(argv) == 2
+    assert calls == [] and ran == []
+    assert "demo refused: keychain_ref" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("argv", [["demo", "seed"], ["demo", "run"]])
+def test_demo_commands_refuse_without_demo_mode(
+    argv: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _logging_loader(monkeypatch, demo_mode=False)
+    assert cli.main(argv) == 2
+    assert "demo refused: demo_mode_off" in capsys.readouterr().err
