@@ -87,7 +87,8 @@ async def test_seed_is_idempotent_and_shifts_dates_to_today(
         config: RunnableConfig = {"configurable": {"thread_id": "left-over", "checkpoint_ns": ""}}
         await saver.aput(config, empty_checkpoint(), {}, {})
     async with db_sessionmaker() as session:
-        assert await session.scalar(text("SELECT count(*) FROM checkpoints")) == 1
+        # At least ours: earlier tests may leave checkpoints (conftest truncates app tables only).
+        assert (await session.scalar(text("SELECT count(*) FROM checkpoints")) or 0) >= 1
     async with db_sessionmaker() as session, session.begin():
         session.add(Task(title="left over", priority=2, status="open"))
     for _ in range(2):
