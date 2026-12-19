@@ -12,11 +12,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from backend.app.features.approvals.cards import build_cards
 from backend.app.features.approvals.repo import audit_for_run
 from backend.app.features.briefing.store import BriefingView, ReviewAction, ReviewOutcome
-from backend.app.features.runs.repo import RunView
+from backend.app.features.runs.repo import RunSummary, RunView
 from backend.app.features.web.app import templates
 from backend.app.features.web.auth import require_user, same_origin
 
 router = APIRouter(dependencies=[Depends(require_user)])
+PAGE_SIZE = 20
 
 
 class BriefingReader(Protocol):
@@ -31,6 +32,8 @@ class BriefingReader(Protocol):
 
 class RunReader(Protocol):
     async def get_run(self, run_id: uuid.UUID) -> RunView | None: ...
+
+    async def list_runs(self, before: datetime | None, limit: int = 20) -> list[RunSummary]: ...
 
 
 def get_briefing_store(request: Request) -> BriefingReader:
@@ -134,6 +137,36 @@ async def review_briefing(
     return templates.TemplateResponse(
         request, "conflict.html", {"message": message}, status_code=409
     )
+
+
+def _duration(run: RunSummary) -> str:
+    if run.finished_at is None:
+        return "running" if run.status == "in_progress" else "unknown"
+    seconds = max(0, int((run.finished_at - run.started_at).total_seconds()))
+    minutes, seconds = divmod(seconds, 60)
+    return f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
+
+
+@router.get("/runs", response_class=HTMLResponse)
+async def runs_page(
+    request: Request,
+    store: Annotated[RunReader, Depends(get_run_store)],
+    before: str | None = None,
+) -> Response:
+    cursor: datetime | None = None
+    if before is not None:
+        try:
+            cursor = datetime.fromisoformat(before)
+        except ValueError:
+            return templates.TemplateResponse(
+                request, "bad_request.html", {"message": "Invalid page cursor."}, status_code=400
+            )
+        if cursor.tzinfo is None:
+            cursor = cursor.replace(tzinfo=UTC)
+    rows = await store.list_runs(cursor, PAGE_SIZE)
+    older = rows[-1].started_at.isoformat() if len(rows) == PAGE_SIZE else None
+    runs = [{"summary": row, "duration": _duration(row)} for row in rows]
+    return templates.TemplateResponse(request, "runs.html", {"runs": runs, "older": older})
 
 
 @router.get("/runs/{run_id}", response_class=HTMLResponse)

@@ -81,6 +81,10 @@ The scheduled `run` command that produces the day's briefing exactly once, the l
 55. `test_run_page_shows_steps_codes_and_audit` (db): the run page's proposal audit trail and step `attempts`; no proposal text.
 56. `test_web_import_graph_has_no_model_or_google_client` and `test_create_app_resolves_no_model_or_google_secret`: the web process imports and resolves no model or Google client or secret.
 57. `test_serve_command_import_graph_has_no_model_or_google_client`: a subprocess that imports `backend.app.cli` and builds the serve app finds `openai`, `llm.client` and `calendar.google` absent from `sys.modules`; `cli.py` imports them only inside the `run`, `google-auth` and `eval` code paths.
+58. `test_runs_page_lists_newest_first_and_pages`, `test_runs_page_without_older_link_when_under_a_page`: `GET /runs` lists runs newest first (date, status, verdict, cost, LLM calls, duration), 20 per page, each row linking to `/runs/<id>`; with 20 rows it shows an "Older" link carrying `?before=<last started_at, ISO, URL-encoded>`.
+59. `test_runs_page_malformed_before_is_400`: a malformed `before` returns 400 with an HTML error page; a naive datetime is read as UTC.
+60. `test_runs_page_requires_login`: anonymous gets 303 to `/login`.
+61. `test_list_runs_orders_and_limits` (db): `RunStore.list_runs(before, limit)` orders by `started_at DESC, id DESC` and filters `started_at < before`.
 
 ## Out of scope
 - The eval command (Task 13), scheduling the job (launchd), HTTPS, multi-user.

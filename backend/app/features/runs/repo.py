@@ -49,6 +49,20 @@ class RunView:
 
 
 @dataclass(frozen=True)
+class RunSummary:
+    """One row of the run history page: no steps, no model text."""
+
+    id: uuid.UUID
+    run_date: date
+    status: str
+    verdict: str | None
+    cost_usd: Decimal
+    llm_calls: int
+    started_at: datetime
+    finished_at: datetime | None
+
+
+@dataclass(frozen=True)
 class RunState:
     status: str
     error_code: str | None
@@ -289,3 +303,24 @@ class RunStore:
                 .order_by(RunStep.started_at, RunStep.id)
             )
             return _view(run, list(result.scalars()))
+
+    async def list_runs(self, before: datetime | None, limit: int = 20) -> list[RunSummary]:
+        """Runs newest first (`started_at`, then `id`); `before` keeps only earlier starts."""
+        query = select(Run).order_by(Run.started_at.desc(), Run.id.desc()).limit(limit)
+        if before is not None:
+            query = query.where(Run.started_at < before)
+        async with self._sessionmaker() as session:
+            result = await session.execute(query)
+            return [
+                RunSummary(
+                    r.id,
+                    r.run_date,
+                    r.status,
+                    r.verdict,
+                    r.cost_usd,
+                    r.llm_calls,
+                    r.started_at,
+                    r.finished_at,
+                )
+                for r in result.scalars()
+            ]

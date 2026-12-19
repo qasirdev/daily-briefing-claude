@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Runs{% endblock %}
+{% block content %}
+<h1>Runs</h1>
+{% if runs %}
+<div class="table-wrap" role="region" aria-label="Run history" tabindex="0">
+<table>
+  <caption class="visually-hidden">Briefing runs, newest first</caption>
+  <thead><tr><th scope="col">Date</th><th scope="col">Status</th><th scope="col">Verdict</th><th scope="col">Cost</th><th scope="col">LLM calls</th><th scope="col">Duration</th></tr></thead>
+  <tbody>
+    {% for row in runs %}
+    <tr>
+      <th scope="row"><a href="/runs/{{ row.summary.id }}">{{ row.summary.run_date.isoformat() }}</a></th>
+      <td>{{ row.summary.status }}</td>
+      <td>{{ row.summary.verdict or "none" }}</td>
+      <td>${{ "%.4f"|format(row.summary.cost_usd) }}</td>
+      <td>{{ row.summary.llm_calls }}</td>
+      <td>{{ row.duration }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+{% if older %}
+<p><a href="/runs?before={{ older | urlencode }}">Older</a></p>
+{% endif %}
+{% else %}
+<p>No runs yet.</p>
+{% endif %}
+{% endblock %}
