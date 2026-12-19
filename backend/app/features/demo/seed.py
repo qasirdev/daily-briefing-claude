@@ -21,6 +21,7 @@ from backend.app.features.calendar.fixture import FixtureCalendarSource, load_fi
 from backend.app.features.calendar.source import CalendarEvent
 from backend.app.features.config import settings as settings_module
 from backend.app.features.db.models import Briefing, BriefingItem, Run, RunStep, Task
+from backend.app.features.demo.guard import DEMO_DATABASE_NAME, check_current_database
 from backend.app.features.memory.store import PREFERENCES_FILE
 
 FIXTURE_PATH = Path(__file__).parents[1] / "calendar" / "fixtures" / "demo.yaml"
@@ -184,9 +185,13 @@ async def seed(
     *,
     memory_dir: Path | None = None,
     tz: str = DEFAULT_TZ,
+    expected_db: str = DEMO_DATABASE_NAME,
 ) -> None:
     """Replace the demo data: truncate, insert the tasks and yesterday's held run, write the
-    preferences file. Idempotent. `memory_dir` defaults to `DEMO_MEMORY_DIR`."""
+    preferences file. Idempotent. `memory_dir` defaults to `DEMO_MEMORY_DIR`.
+
+    Before anything is truncated the server must confirm the connection reached
+    `expected_db` (`DemoRefused("not_demo_database")` otherwise), whoever the caller is."""
     zone = ZoneInfo(tz)
     tasks = [
         Task(
@@ -201,6 +206,7 @@ async def seed(
     ]
     run, steps, briefing = _held_run(today - timedelta(days=1), zone)
     async with maker() as session, session.begin():
+        await check_current_database(session, expected_db)
         await _truncate(session)
         session.add_all(tasks)
         session.add(run)

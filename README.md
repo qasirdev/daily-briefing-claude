@@ -53,6 +53,7 @@ The demo replays a recorded run offline: today's briefing is published with conf
 Approve and Undo, and yesterday's held run is on the Runs page. Everything in it is invented, it
 listens on 127.0.0.1 only, and the token opens nothing else. `make demo-down` stops it and deletes
 its data.
+The demo is seeded for today; run `make demo-down && make demo` to refresh it on another day.
 
 ## Phase 2: guardrails, approvals and memory
 - **Tiered review.** Every draft item and proposal passes rule checks, then a classifier model; a second model (the judge) is asked only about entries the classifier is unsure of. Each draft ends as `allow`, `repair`, `escalate` or `block`. If the classifier or judge is unavailable the draft is held, never allowed.

@@ -39,7 +39,13 @@ from backend.app.features.db.session import (
     with_connect_timeout,
 )
 from backend.app.features.delivery.channels import delivery_secrets
-from backend.app.features.demo.guard import DemoRefused, check_demo_settings
+from backend.app.features.demo.guard import (
+    DEMO_DATABASE_NAME,
+    DemoRefused,
+    check_current_database,
+    check_demo_settings,
+    uses_demo_token,
+)
 from backend.app.features.feedback.export import DEFAULT_OUT_DIR
 from backend.app.features.memory.store import MemoryFile
 from backend.app.features.runs.limits import RunLimits
@@ -65,7 +71,7 @@ GOOGLE_AUTH_SECRETS = ("google_client_id", "google_client_secret")
 LIVE_EVAL_SECRETS = ("openrouter_api_key",)
 FEEDBACK_SECRETS = ("database_url",)
 RUN_GOOGLE_SECRETS = ("google_client_id", "google_client_secret", "google_refresh_token")
-# `serve` binds here; only demo mode (inside its container) may pass another host.
+# `serve` binds here; only demo mode (meant for its container) may pass another host.
 LOOPBACK = "127.0.0.1"
 Resolve = Callable[[Settings], Collection[str]]
 
@@ -397,13 +403,22 @@ async def _demo_seed(settings: Settings) -> int:
     return 0
 
 
-async def _demo_run(settings: Settings, today: date) -> int:
+async def _demo_run(
+    settings: Settings, today: date, *, expected_db: str = DEMO_DATABASE_NAME
+) -> int:
     """Today's run through the real graph and stores, with the recorded replies and the
-    re-dated fixture: no model, no Google client, and delivery is never called."""
+    re-dated fixture: no model, no Google client, and delivery is never called. Before any
+    write the server must confirm the connection reached `expected_db`."""
     from backend.app.features.briefing.service import run_briefing
     from backend.app.features.demo.replay import DEMO_RECORDING, role_llms
     from backend.app.features.demo.seed import demo_calendar
 
+    engine = make_engine(settings.database_url)
+    try:
+        async with make_sessionmaker(engine)() as session:
+            await check_current_database(session, expected_db)
+    finally:
+        await engine.dispose()
     tz = settings.briefing_tz
     roles = role_llms(DEMO_RECORDING, today=today)
     async with build_deps(settings, roles=roles, calendar=demo_calendar(today, tz)) as ctx:
@@ -613,6 +628,9 @@ def _dispatch(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     if args.command == "serve":
         if args.host != LOOPBACK and not settings.demo_mode:
             print("serve refused: non_loopback_host", file=sys.stderr)
+            return 2
+        if not settings.demo_mode and uses_demo_token(settings):
+            print("serve refused: demo_token_outside_demo", file=sys.stderr)
             return 2
         _serve(settings, args.port, args.host)
         return 0

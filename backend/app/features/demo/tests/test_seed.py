@@ -7,12 +7,16 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
+from langchain_core.runnables import RunnableConfig
+from langgraph.checkpoint.base import empty_checkpoint
 from sqlalchemy import func, select, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.features.briefing.service import postgres_checkpointer
 from backend.app.features.config.settings import Settings
 from backend.app.features.db.models import Base, Briefing, BriefingItem, Run, RunStep, Task
+from backend.app.features.demo.guard import DEMO_DATABASE_NAME, DemoRefused
 from backend.app.features.demo.seed import (
     APP_TABLES,
     DEMO_TASKS,
@@ -60,6 +64,13 @@ def _url() -> str:
     return os.environ["TEST_DATABASE_URL"]
 
 
+def _test_db() -> str:
+    """The test database's name: the seed's server-side check must match it."""
+    name = make_url(_url()).database
+    assert name
+    return name
+
+
 async def _count(maker: Sessions, model: type[Base]) -> int:
     async with maker() as session:
         return int(await session.scalar(select(func.count()).select_from(model)) or 0)
@@ -70,13 +81,19 @@ async def test_seed_is_idempotent_and_shifts_dates_to_today(
     db_sessionmaker: Sessions, tmp_path: Path
 ) -> None:
     today = date(2027, 7, 12)
-    # The checkpoint tables exist after a first run; the seed empties them too.
-    async with postgres_checkpointer(Settings(_env_file=None, database_url=_url())):  # type: ignore[call-arg]
-        pass
+    # A real checkpoint row, as a first run leaves; the seed must empty the table.
+    settings = Settings(_env_file=None, database_url=_url())  # type: ignore[call-arg]
+    async with postgres_checkpointer(settings) as saver:
+        config: RunnableConfig = {"configurable": {"thread_id": "left-over", "checkpoint_ns": ""}}
+        await saver.aput(config, empty_checkpoint(), {}, {})
+    async with db_sessionmaker() as session:
+        assert await session.scalar(text("SELECT count(*) FROM checkpoints")) == 1
     async with db_sessionmaker() as session, session.begin():
         session.add(Task(title="left over", priority=2, status="open"))
     for _ in range(2):
-        await seed(db_sessionmaker, today, memory_dir=tmp_path / "memory", tz=TZ)
+        await seed(
+            db_sessionmaker, today, memory_dir=tmp_path / "memory", tz=TZ, expected_db=_test_db()
+        )
     async with db_sessionmaker() as session:
         tasks = {t.id: t for t in (await session.scalars(select(Task))).all()}
         checkpoints = await session.scalar(text("SELECT count(*) FROM checkpoints"))
@@ -99,7 +116,7 @@ async def test_seed_writes_held_run_for_yesterday(
     db_sessionmaker: Sessions, tmp_path: Path
 ) -> None:
     today = date(2027, 1, 11)
-    await seed(db_sessionmaker, today, memory_dir=tmp_path, tz=TZ)
+    await seed(db_sessionmaker, today, memory_dir=tmp_path, tz=TZ, expected_db=_test_db())
     async with db_sessionmaker() as session:
         run = (await session.scalars(select(Run))).one()
         briefing = (await session.scalars(select(Briefing))).one()
@@ -114,3 +131,19 @@ async def test_seed_writes_held_run_for_yesterday(
     assert all(s.startswith("task:") for i in items for s in i.sources)
     decide = [s for s in steps if s.name == "decide"]
     assert decide and decide[0].detail["outcome"] == "escalate"
+
+
+@pytest.mark.db
+async def test_seed_refuses_a_database_other_than_expected_and_truncates_nothing(
+    db_sessionmaker: Sessions, tmp_path: Path
+) -> None:
+    assert _test_db() != DEMO_DATABASE_NAME
+    async with db_sessionmaker() as session, session.begin():
+        session.add(Task(title="owner task", priority=2, status="open"))
+    with pytest.raises(DemoRefused) as caught:
+        await seed(db_sessionmaker, date(2027, 1, 11), memory_dir=tmp_path / "memory", tz=TZ)
+    assert caught.value.code == "not_demo_database"
+    async with db_sessionmaker() as session:
+        titles = (await session.scalars(select(Task.title))).all()
+    assert titles == ["owner task"]  # nothing truncated, nothing inserted
+    assert not (tmp_path / "memory").exists()  # the preferences file is never written

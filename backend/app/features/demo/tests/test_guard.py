@@ -15,6 +15,7 @@ from backend.app.features.config.settings import load_settings as real_load
 from backend.app.features.demo.guard import (
     DEMO_ACCESS_TOKEN,
     DEMO_DATABASE_NAME,
+    OUTSIDE_DEMO_REFUSAL,
     DemoRefused,
     check_demo_settings,
 )
@@ -77,6 +78,45 @@ def test_demo_refuses_real_secrets_google_delivery_or_non_demo_db(
         check_demo_settings(demo_settings(**overrides))
     assert caught.value.code == code
     assert str(caught.value) == code  # a fixed code: the message never echoes a value
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "dbname=briefing",
+        "DBNAME=briefing",
+        "service=owner",
+        "Service=owner",
+        "servicefile=/tmp/pg_service.conf",
+        "options=-csearch_path%3Dother",
+        "connect_timeout=5&dbname=briefing",
+    ],
+)
+def test_demo_guard_refuses_database_overrides_in_the_url_query(query: str) -> None:
+    with pytest.raises(DemoRefused) as caught:
+        check_demo_settings(demo_settings(database_url=f"{DEMO_URL}?{query}"))
+    assert caught.value.code == "not_demo_database"
+    assert str(caught.value) == "not_demo_database"
+
+
+def test_demo_guard_accepts_a_plain_connect_timeout_query() -> None:
+    check_demo_settings(demo_settings(database_url=f"{DEMO_URL}?connect_timeout=5"))
+
+
+def test_demo_token_refused_outside_demo_mode(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    normal = demo_settings(demo_mode=False, session_secret=SecretStr("s" * 32))
+    with pytest.raises(RuntimeError) as caught:
+        create_app(normal, None)
+    assert str(caught.value) == OUTSIDE_DEMO_REFUSAL
+    assert DEMO_ACCESS_TOKEN not in str(caught.value)
+    served: list[str] = []
+    monkeypatch.setattr(cli, "load_settings", lambda **_: normal)
+    monkeypatch.setattr(cli, "_serve", lambda settings, port, host: served.append(host))
+    assert cli.main(["serve"]) == 2
+    assert "serve refused: demo_token_outside_demo" in capsys.readouterr().err
+    assert served == []
 
 
 def test_demo_guard_checks_keychain_refs_before_anything_else() -> None:
