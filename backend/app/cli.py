@@ -1,4 +1,6 @@
-"""Command line: `uv run python -m backend.app.cli <run|serve|migrate|google-auth|eval>` (spec 011).
+"""Command line: `uv run python -m backend.app.cli <command>` (spec 011).
+
+Commands: run, serve, migrate, google-auth, eval, feedback export.
 
 Output carries only ids, status, counts, cost and times, never task or event text (rule 2).
 """
@@ -36,6 +38,7 @@ from backend.app.features.db.session import (
     make_sessionmaker,
     with_connect_timeout,
 )
+from backend.app.features.feedback.export import DEFAULT_OUT_DIR
 from backend.app.features.memory.store import MemoryFile
 from backend.app.features.runs.limits import RunLimits
 from backend.app.features.runs.repo import RunStore, RunView
@@ -57,6 +60,7 @@ RUN_LOCK_KEY = 0x6461696C79627269
 GOOGLE_AUTH_SECRETS = ("google_client_id", "google_client_secret")
 LIVE_EVAL_SECRETS = ("openrouter_api_key",)
 SERVE_SECRETS = ("database_url", "app_access_token", "session_secret")
+FEEDBACK_SECRETS = ("database_url",)
 RUN_GOOGLE_SECRETS = ("google_client_id", "google_client_secret", "google_refresh_token")
 
 
@@ -352,6 +356,31 @@ async def _eval(settings: Settings | None, live: bool, record: bool, report_path
     return 1 if report.gate_active and not report.passed else 0
 
 
+async def _feedback_export(settings: Settings, day: date, out_dir: Path) -> int:
+    """Write the day's votes to `out_dir`; prints counts and paths only (rule 2)."""
+    from backend.app.features.feedback.export import export
+
+    event_starts: dict[str, datetime] = {}
+    if settings.calendar_source != "google":  # the fixture needs no secret; Google would
+        calendar = load_fixture(settings.calendar_fixture_path)
+        events = await calendar.events_for_day(day, ZoneInfo(settings.briefing_tz))
+        event_starts = {event.id: event.start for event in events}
+    engine = make_engine(settings.database_url)
+    try:
+        text_path, shape_path = await export(
+            make_sessionmaker(engine),
+            day,
+            out_dir,
+            event_starts=event_starts,
+            tz=settings.briefing_tz,
+        )
+    finally:
+        await engine.dispose()
+    print(f"text: {text_path}")
+    print(f"shape: {shape_path}")
+    return 0
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="backend.app.cli")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -367,6 +396,16 @@ def _parser() -> argparse.ArgumentParser:
     mode.add_argument("--offline", action="store_true", help="replay recordings (default)")
     ev.add_argument("--record", action="store_true", help="with --live: save raw replies")
     ev.add_argument("--report", type=Path, default=Path("eval-report.json"))
+    feedback = sub.add_parser("feedback", help="item feedback tools")
+    feedback_sub = feedback.add_subparsers(dest="feedback_command", required=True)
+    export = feedback_sub.add_parser("export", help="write a day's votes to local JSONL files")
+    export.add_argument("--date", type=date.fromisoformat, help="YYYY-MM-DD, default today")
+    export.add_argument(
+        "--out",
+        type=Path,
+        default=DEFAULT_OUT_DIR,
+        help="output directory, default ~/.daily-briefing/feedback",
+    )
     sub.add_parser("migrate", help="alembic upgrade head")
     sub.add_parser("google-auth", help="one-off Google consent flow")
     return parser
@@ -396,6 +435,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "migrate":
         _migrate()
         return 0
+    if args.command == "feedback":
+        feedback_settings = load_settings(resolve=FEEDBACK_SECRETS)
+        day = args.date or datetime.now(ZoneInfo(feedback_settings.briefing_tz)).date()
+        try:
+            return asyncio.run(_feedback_export(feedback_settings, day, args.out))
+        except DB_CONNECTION_ERRORS:
+            print("error: database_unavailable", file=sys.stderr)
+            return 1
     if args.command == "google-auth":
         settings = load_settings(resolve=GOOGLE_AUTH_SECRETS)
     elif args.command == "serve":

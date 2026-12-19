@@ -5,10 +5,10 @@ SQLAlchemy models, async session helpers and Alembic migrations for the daily-br
 database. Spec: `specs/003-db.md`.
 
 ## Owns
-- `models.py`: `Base`, `Task`, `Run`, `RunStep`, `Briefing`, `BriefingItem`, `ActionProposal`, `ActionExecution`, `include_app_object`.
+- `models.py`: `Base`, `Task`, `Run`, `RunStep`, `Briefing`, `BriefingItem`, `ActionProposal`, `ActionExecution`, `ItemFeedback`, `include_app_object`.
 - `session.py`: `make_engine`, `make_sessionmaker`, `libpq_url`, `CONNECT_TIMEOUT_S` (5), `with_connect_timeout`, `DB_CONNECTION_ERRORS`.
 - `migrations/` (Alembic, config in `/alembic.ini`), `/docker-compose.yml`, `/scripts/dev_db.sh`.
-- Tables: `tasks`, `runs`, `run_steps`, `briefings`, `briefing_items`, `action_proposals`, `action_executions` (spec 014). No endpoints.
+- Tables: `tasks`, `runs`, `run_steps`, `briefings`, `briefing_items`, `action_proposals`, `action_executions` (spec 014), `item_feedback` (migration `0006`, spec 018). No endpoints.
 
 ## Contracts
 - `make_engine(url) -> AsyncEngine`; `make_sessionmaker(engine) -> async_sessionmaker`.

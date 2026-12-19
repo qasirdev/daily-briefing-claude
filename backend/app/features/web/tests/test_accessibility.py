@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import OperationalError
 
 from backend.app.features.briefing.schema import Source
 from backend.app.features.briefing.store import BriefingItemView, BriefingView, ReviewOutcome
@@ -150,6 +151,21 @@ class FakeBriefings:
         return self.outcome
 
 
+class DownBriefings(FakeBriefings):
+    """A briefing reader whose database is unreachable."""
+
+    async def latest_for(self, day: date) -> BriefingView | None:
+        raise OperationalError("SELECT", None, ConnectionError("down"))
+
+
+class FakeFeedback:
+    async def votes_for_run(self, run_id: uuid.UUID) -> dict[int, str]:
+        return {0: "up"}
+
+    async def counts_for_runs(self, run_ids: Any) -> dict[uuid.UUID, tuple[int, int]]:
+        return {run_id: (1, 0) for run_id in run_ids}
+
+
 class FakeRuns:
     async def get_run(self, run_id: uuid.UUID) -> RunView | None:
         return _run_view() if run_id == RUN_ID else None
@@ -203,6 +219,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClie
     app.state.sessionmaker = lambda: NoSession()
     app.state.briefing_store = FakeBriefings(_briefing())
     app.state.run_store = FakeRuns()
+    app.state.feedback = FakeFeedback()
     memory = MemoryFile(tmp_path)
     memory.append_line("Prefer mornings", "0123456789ab")
     app.state.memory = memory
@@ -240,6 +257,20 @@ def all_pages(client: TestClient) -> dict[str, str]:
     html["conflict"] = review.text
     html["runs"] = client.get("/runs").text
     html["run"] = client.get(f"/runs/{RUN_ID}").text
+    bad_cursor = client.get("/runs", params={"before": "nope"})
+    assert bad_cursor.status_code == 400
+    html["bad_request"] = bad_cursor.text
+    app.state.briefing_store = DownBriefings(None)
+    down = client.get("/")
+    assert down.status_code == 503
+    html["unavailable"] = down.text
+    app.state.briefing_store = FakeBriefings(_briefing())
+    wrong_token = anon.post("/login", data={"token": "wrong"}, headers=SAME_ORIGIN)
+    assert wrong_token.status_code == 401
+    html["login_error"] = wrong_token.text
+    task_error = client.post("/tasks", data={"title": ""}, headers=SAME_ORIGIN)
+    assert task_error.status_code == 422
+    html["tasks_error"] = task_error.text
     html["run_not_found"] = client.get(f"/runs/{uuid.uuid4()}").text
     html["tasks"] = client.get("/tasks").text
     html["memory"] = client.get("/memory").text
@@ -254,7 +285,7 @@ def test_pages_have_lang_landmarks_and_one_h1(client: TestClient) -> None:
         assert page.count("h1") == 1, name
         assert page.count("main") == 1, name
         assert any(v.get("id") == "main" for t, v in page.tags if t == "main"), name
-        if name != "login":
+        if not name.startswith("login"):
             assert page.count("header") == 1, name
             assert page.count("nav") == 1, name
 
@@ -307,7 +338,7 @@ def test_no_positive_tabindex_and_skip_link_present(client: TestClient) -> None:
         for _, values in page.tags:
             tabindex = values.get("tabindex")
             assert tabindex is None or int(tabindex) <= 0, name
-        if name != "login":
+        if not name.startswith("login"):
             first_link = next(v for t, v in page.tags if t == "a")
             assert first_link.get("href") == "#main", name
             assert "skip-link" in (first_link.get("class") or ""), name

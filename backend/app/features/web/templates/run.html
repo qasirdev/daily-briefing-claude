@@ -31,6 +31,15 @@
   </tbody>
 </table>
 </div>
+<h2 id="feedback-heading">Feedback</h2>
+<p><span aria-hidden="true">👍</span> {{ vote_counts[0] }} useful · <span aria-hidden="true">👎</span> {{ vote_counts[1] }} not useful</p>
+{% if votes %}
+<ul class="plain" aria-labelledby="feedback-heading">
+  {% for position, value in votes %}
+  <li>Item {{ position + 1 }}: {{ "useful" if value == "up" else "not useful" }}</li>
+  {% endfor %}
+</ul>
+{% endif %}
 <h2 id="proposals-heading">Proposals</h2>
 <div class="table-wrap" role="region" aria-labelledby="proposals-heading" tabindex="0">
 <table>

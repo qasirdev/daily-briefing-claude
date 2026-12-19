@@ -21,6 +21,7 @@ from backend.app.features.approvals.executor import Executor
 from backend.app.features.briefing.store import SqlBriefingStore
 from backend.app.features.config.settings import Settings
 from backend.app.features.db.session import DB_CONNECTION_ERRORS
+from backend.app.features.feedback.store import SqlFeedback
 from backend.app.features.memory.store import MemoryFile
 from backend.app.features.runs.repo import RunStore
 from backend.app.features.runs.tracing import disable_third_party_tracing
@@ -112,6 +113,7 @@ def create_app(
         SqlBriefingStore(sessionmaker, tz=settings.briefing_tz) if sessionmaker else None
     )
     app.state.run_store = RunStore(sessionmaker) if sessionmaker else None
+    app.state.feedback = SqlFeedback(sessionmaker) if sessionmaker else None
     app.state.memory = MemoryFile(settings.memory_path())
     app.state.executor = Executor(sessionmaker, memory=app.state.memory) if sessionmaker else None
     app.state.allowed_hosts = list(settings.allowed_hosts)
@@ -127,6 +129,7 @@ def create_app(
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
     app.add_middleware(SecurityHeadersMiddleware)  # outermost: covers every response
     from backend.app.features.approvals.routes import router as approvals_router  # circular
+    from backend.app.features.feedback.routes import router as feedback_router  # circular
     from backend.app.features.memory.routes import router as memory_router  # circular
     from backend.app.features.tasks.routes import router as tasks_router  # circular otherwise
     from backend.app.features.web.pages import router as pages_router  # circular otherwise
@@ -137,6 +140,7 @@ def create_app(
     # Not include_router: the route-walk test needs plain APIRoute entries on the app.
     app.router.routes.extend(tasks_router.routes)
     app.router.routes.extend(approvals_router.routes)
+    app.router.routes.extend(feedback_router.routes)
     app.router.routes.extend(memory_router.routes)
     app.router.routes.extend(pages_router.routes)
     app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")

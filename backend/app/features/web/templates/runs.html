@@ -6,7 +6,7 @@
 <div class="table-wrap" role="region" aria-label="Run history" tabindex="0">
 <table>
   <caption class="visually-hidden">Briefing runs, newest first</caption>
-  <thead><tr><th scope="col">Date</th><th scope="col">Status</th><th scope="col">Verdict</th><th scope="col">Cost</th><th scope="col">LLM calls</th><th scope="col">Duration</th></tr></thead>
+  <thead><tr><th scope="col">Date</th><th scope="col">Status</th><th scope="col">Verdict</th><th scope="col">Cost</th><th scope="col">LLM calls</th><th scope="col">Duration</th><th scope="col">Feedback</th></tr></thead>
   <tbody>
     {% for row in runs %}
     <tr>
@@ -16,6 +16,7 @@
       <td>${{ "%.4f"|format(row.summary.cost_usd) }}</td>
       <td>{{ row.summary.llm_calls }}</td>
       <td>{{ row.duration }}</td>
+      <td><span aria-hidden="true">👍</span> {{ row.votes[0] }} useful · <span aria-hidden="true">👎</span> {{ row.votes[1] }} not useful</td>
     </tr>
     {% endfor %}
   </tbody>

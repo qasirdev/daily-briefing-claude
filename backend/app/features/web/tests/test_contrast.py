@@ -24,6 +24,7 @@ TOKEN_PAIRS: list[tuple[str, str, float]] = [
     ("--border", "--bg", 3.0),
     ("--border", "--surface", 3.0),
     ("--focus", "--bg", 3.0),
+    ("--focus", "--surface", 3.0),
 ]
 TOKENS = [
     "--bg",
