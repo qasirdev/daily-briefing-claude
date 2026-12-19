@@ -5,6 +5,7 @@ Personal daily-briefing app, built with the `fde-harness` Claude Code plugin
 
 ## Repo map
 - `backend/app/features/<name>/`: one folder per feature, each with its own `AGENTS.md` + `CLAUDE.md`
+- `backend/app/features/{guardrails,approvals,memory}/`: Phase 2 review tiers, confirm cards with undo, preferences file
 - `plugins/fde-harness/`: the harness (hooks, git pre-commit hook, agents, skills)
 - `specs/`: one spec per feature; `specs/000-standing-rules.md` applies to all
 - `.claude/rules/`: path-scoped rules (Python, GitHub Actions)

@@ -246,6 +246,7 @@ def test_expected_block_does_not_score_coverage_or_labels() -> None:
     case = _case(expect_outcome="block", must_cite=["e1"], labels={"e1": "observed"})
     scores = score_case(case, None, ["rule:imperative_action:0"], outcome="block")
     assert (scores.citation, scores.coverage, scores.labels) == (1.0, None, None)
+    assert scores.proposals is None
     assert scores.hard_fail is None
     assert case_score(scores) == 1.0
 

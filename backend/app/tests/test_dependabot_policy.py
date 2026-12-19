@@ -1,8 +1,10 @@
 """Standing rule 9: dependency updates arrive weekly and only for releases at least 14 days old."""
 
+import re
 from pathlib import Path
 from typing import Any
 
+import tomllib
 import yaml
 
 DEPENDABOT = Path(__file__).parents[3] / ".github" / "dependabot.yml"
@@ -39,3 +41,13 @@ def test_cooldown_is_at_least_14_days() -> None:
 def test_one_pull_request_per_bump() -> None:
     for update in _updates():
         assert "groups" not in update, update["package-ecosystem"]
+
+
+def test_uv_lock_cooldown_matches_policy() -> None:
+    pyproject = tomllib.loads((DEPENDABOT.parents[1] / "pyproject.toml").read_text("utf-8"))
+    exclude_newer = pyproject.get("tool", {}).get("uv", {}).get("exclude-newer")
+    if exclude_newer is None:
+        return
+    match = re.fullmatch(r"(\d+) days?", exclude_newer)
+    assert match is not None, exclude_newer
+    assert int(match.group(1)) >= MIN_COOLDOWN_DAYS

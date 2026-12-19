@@ -64,8 +64,9 @@ A golden set of invented briefing cases, scorers for citations, coverage, labels
 42. `test_live_eval_refused_when_classifier_in_chain_or_equals_judge`: exit 1 with a fixed message before any secret lookup or client is built.
 43. `test_live_eval_builds_one_client_per_role`: a live run gives the briefing, classifier and judge their own clients.
 44. `test_malformed_recording_shape_scores_error`: a non-list file, an unknown role or a non-string reply scores `error:ValueError`.
-45. `test_expected_block_does_not_score_coverage_or_labels`: a correct expected block has coverage and labels `None`.
+45. `test_expected_block_does_not_score_coverage_or_labels`: a correct expected block has coverage and labels `None`, and `proposals` is `None` for an expected block that is achieved.
 46. `test_dropped_proposals_lower_valid`: one of two proposals dropped by review gives `valid` 0.5.
+47. `test_expected_block_with_dropped_proposals_scores_the_scored_parts_only`: an expected block whose proposals were all dropped by review scores coverage, labels and proposals `None`, and the case score is 1.0.
 
 ## Out of scope
 - Recording real replies (human or CI secret, `--live --record`); until the secret exists the gate is not active.

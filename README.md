@@ -3,7 +3,7 @@
 A personal agent that, every weekday at 09:00, reads my tasks and my Google Calendar and writes a short
 briefing in which every item cites its source (a task id or a calendar event id) and is labelled
 **observed** (stated in a source) or **suggested** (the model's inference). The briefing is read on a plain,
-login-protected web page. Phase 1 is read-only towards Google.
+login-protected web page. Google access is read-only. Phase 2 adds guardrails, held briefings, confirm cards and a small memory file.
 
 The app is the vehicle; the way it is built is the exhibit. It is built with the `fde-harness` Claude Code
 plugin (hooks, reviewer agents, skills: see `plugins/fde-harness/README.md`).
@@ -36,6 +36,29 @@ make eval      # offline eval replay of recorded model replies
 Database tests run only when `TEST_DATABASE_URL` is set (`make db-up`, then `make test-db`).
 
 Running it for real (keychain, Google, launchd) is a human job: see `docs/final-setup.md`.
+
+## Phase 2: guardrails, approvals and memory
+- **Tiered review.** Every draft item and proposal passes rule checks, then a classifier model; a second model (the judge) is asked only about entries the classifier is unsure of. Each draft ends as `allow`, `repair`, `escalate` or `block`. If the classifier or judge is unavailable the draft is held, never allowed.
+- **Held briefings.** An escalated run is stored as `needs_review`. The page shows why (codes only) and offers Publish or Discard. Cards of a held briefing are not shown.
+- **Confirm cards.** The agent may propose to create a task, update a task, complete a task or remember a line. Nothing runs until you press Approve. A card also offers Reject, Retry after a failure, and Undo for 24 hours. Undo is refused if the row changed since. There are no calendar writes and no sends.
+- **Memory.** `preferences.md` (in `MEMORY_DIR`, default `~/.daily-briefing/memory`, outside the repo, 4 KB cap) holds preferences the briefing reads in its own block. An approved `remember` card appends one line; the `/memory` page lists them; you can edit the file by hand.
+- **Limits per run.** `RUN_MAX_LLM_CALLS=10`, `RUN_MAX_COST_USD=0.05`, `RUN_TIMEOUT_S=300` and `LLM_MAX_OUTPUT_TOKENS=1500`. A run over a call or cost budget fails and is not resumed; a timed-out run can be resumed with its counters kept.
+
+## Reliability evidence
+Each claim names an acceptance criterion (`I1` to `I10`) in `specs/016-reliability.md`, which lists the tests that prove it.
+
+<!-- reliability:start -->
+- A failed model or calendar call is retried a bounded number of times, then falls back or degrades the briefing (I1).
+- A write whose commit response was lost is checked and not applied a second time (I2).
+- An interrupted run records an `unknown` step and the run page names its last confirmed step (I3).
+- A resumed run skips finished steps and repeats no model call (I4).
+- Undo restores a task or memory line, and refuses when the data changed since (I5).
+- Call, cost and time limits stop a runaway run while the web app keeps serving (I6).
+- Every model call is a step with its attempts, fallback and outcome, and the run page shows the audit (I7).
+- Unsure items and proposals are held for review, and approval is end to end tested (I8).
+- A calendar, memory, classifier or database failure does not take the whole app down (I9).
+- CI runs these tests, with Postgres, on every pull request (I10).
+<!-- reliability:end -->
 
 ## Eval gate
 A golden set of at least 20 invented cases is scored on citation validity, coverage, labels and injection
