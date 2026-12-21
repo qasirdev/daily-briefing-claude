@@ -298,6 +298,25 @@ def test_commit_guard_matches_the_normalised_hooks_dir(foreign: Path) -> None:
             assert (allowed.returncode, allowed.stderr) == (0, ""), (spelling, ordinary)
 
 
+def test_commit_guard_matches_the_repo_relative_name_of_an_absolute_hooks_dir(
+    foreign: Path,
+) -> None:
+    copy = install_copy(foreign)
+    script = SCRIPTS / "hook_secret_scan.py"
+    git(foreign, "config", "core.hooksPath", str(copy.parent))  # absolute <repo>/.githooks
+    for swap in (
+        "cp ../evil .githooks/pre-commit && git commit -m x",
+        "cp ../evil .GITHOOKS/pre-commit && git commit -m x",  # still case-insensitive
+        "chmod -x ./.githooks/pre-commit && git commit -m x",
+    ):
+        blocked = run_hook(script, foreign, bash(swap))
+        assert blocked.returncode == 2, swap
+        assert "must not mention the hooks directory" in blocked.stderr
+    for ordinary in ("git add -A && git commit -m x", "git commit -am 'fix: y'"):
+        allowed = run_hook(script, foreign, bash(ordinary))
+        assert (allowed.returncode, allowed.stderr) == (0, ""), ordinary
+
+
 def test_scaffold_uses_configured_features_dir(tmp_path: Path) -> None:
     script = [sys.executable, str(SCRIPTS / "scaffold.py"), "feature", str(tmp_path)]
     (tmp_path / ".claude").mkdir()

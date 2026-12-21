@@ -466,16 +466,21 @@ def _hooks_configured(repo: Path, runner: Runner) -> tuple[str | None, tuple[str
     if cfg.returncode != 0 or not value:
         return f"core.hooksPath is not configured in {repo}.", ()
     path = Path(value).expanduser()
+    top = runner(["git", "-C", str(repo), "rev-parse", "--show-toplevel"], repo, GIT_TIMEOUT_S)
+    root = Path(top.stdout.strip()) if top.returncode == 0 and top.stdout.strip() else None
     relative: tuple[str, ...] = ()
     if not path.is_absolute():
-        top = runner(["git", "-C", str(repo), "rev-parse", "--show-toplevel"], repo, GIT_TIMEOUT_S)
-        if top.returncode != 0 or not top.stdout.strip():
+        if root is None:
             return f"cannot determine repository root of {repo}.", ()
-        root = Path(top.stdout.strip())
         path = root / path
-        # The repo-relative, normalised spellings too: `./.githooks` must still catch a
-        # command that names `.githooks/pre-commit`.
-        relative = (os.path.normpath(value), os.path.relpath(path.resolve(), root.resolve()))
+        relative = (os.path.normpath(value),)
+    if root is not None:
+        # The repo-relative, normalised spelling too, whether the value is relative or
+        # absolute: `./.githooks` or `<repo>/.githooks` must still catch a command that names
+        # `.githooks/pre-commit`. Only for a hooks dir inside the repo, never the root itself.
+        resolved, top_dir = path.resolve(), root.resolve()
+        if resolved != top_dir and resolved.is_relative_to(top_dir):
+            relative = (*relative, os.path.relpath(resolved, top_dir))
     names = tuple(
         name
         for name in dict.fromkeys((value, str(path), str(path.resolve()), *relative))
