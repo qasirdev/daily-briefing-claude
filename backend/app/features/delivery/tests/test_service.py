@@ -383,6 +383,28 @@ async def test_render_failure_claims_nothing(
 
 
 @pytest.mark.db
+async def test_retry_render_failure_claims_nothing(
+    db_sessionmaker: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Retry renders before its reclaim, so a render error leaves the row as it was."""
+    from backend.app.features.delivery import service
+
+    run_id = await seed(db_sessionmaker)
+    row_id = await add_row(db_sessionmaker, run_id, "slack", "failed", 3)
+
+    def broken_render(*args: Any) -> Any:
+        raise ValueError("render bug")
+
+    monkeypatch.setattr(service, "render_for", broken_render)
+    slack = FakeChannel("slack")
+    deliveries = service.DeliveryService(db_sessionmaker, [slack], sleep=Sleeps())
+    with pytest.raises(ValueError):
+        await deliveries.start_retry(row_id)
+    assert slack.attempts == []
+    assert await rows(db_sessionmaker, run_id) == [("slack", "briefing", "failed", 3, None)]
+
+
+@pytest.mark.db
 async def test_reconcile_orphans_settles_only_unheld_claimed_rows(
     db_sessionmaker: Sessions,
 ) -> None:

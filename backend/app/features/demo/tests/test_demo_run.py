@@ -18,6 +18,8 @@ from backend.app.features.config.settings import Settings
 from backend.app.features.db.models import ActionProposal, Briefing, Delivery, Run, RunStep
 from backend.app.features.demo.guard import DEMO_DATABASE_NAME, DemoRefused
 from backend.app.features.demo.seed import seed
+from backend.app.features.demo.tests.test_guard import demo_settings
+from backend.app.features.web.app import create_app
 
 TZ = "Europe/London"
 
@@ -87,3 +89,31 @@ async def test_demo_run_refuses_a_database_other_than_expected_before_writing(
     assert caught.value.code == "not_demo_database"
     async with db_sessionmaker() as session:
         assert await session.scalar(select(func.count()).select_from(Run)) == 0
+
+
+@pytest.mark.db
+async def test_demo_migrate_check_asks_the_server_for_its_database(
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    assert _test_db() != DEMO_DATABASE_NAME
+    with pytest.raises(DemoRefused) as caught:
+        await cli._check_demo_database(_settings())  # expects briefing_demo
+    assert caught.value.code == "not_demo_database"
+    await cli._check_demo_database(_settings(), _test_db())  # the real name passes
+
+
+@pytest.mark.db
+async def test_demo_serve_refuses_to_start_on_a_database_other_than_expected(
+    db_sessionmaker: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings_module, "DEMO_MEMORY_DIR", str(tmp_path))
+    app = create_app(demo_settings(), db_sessionmaker)  # expects briefing_demo
+    with pytest.raises(DemoRefused) as caught:
+        async with app.router.lifespan_context(app):
+            raise AssertionError("the app started")
+    assert caught.value.code == "not_demo_database"
+    started = create_app(demo_settings(), db_sessionmaker, expected_db=_test_db())
+    async with started.router.lifespan_context(started):
+        pass  # the server confirmed the expected database

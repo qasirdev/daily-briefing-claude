@@ -19,6 +19,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from backend.app.features.db.models import Briefing, BriefingItem, ItemFeedback, Run
 
 DEFAULT_OUT_DIR = Path("~/.daily-briefing/feedback").expanduser()
+SOURCE_KINDS = frozenset({"task", "event"})
+UNKNOWN_KIND = "other"
 
 
 def start_offset_min(
@@ -33,12 +35,22 @@ def start_offset_min(
     return int((min(starts) - midnight).total_seconds() // 60)
 
 
+def shape_kinds(kinds: list[str]) -> list[str]:
+    """Sorted unique source kinds for the codes-only file; anything unknown becomes a code."""
+    return sorted({kind if kind in SOURCE_KINDS else UNKNOWN_KIND for kind in kinds})
+
+
 def _write_jsonl(path: Path, records: list[dict[str, Any]]) -> None:
     body = "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in records)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    try:
+        # Tighten an existing file's mode on the descriptor before any text is written.
+        os.fchmod(fd, 0o600)
+    except BaseException:
+        os.close(fd)
+        raise
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         handle.write(body)
-    path.chmod(0o600)
 
 
 async def _rows(session: AsyncSession, day: date) -> list[tuple[uuid.UUID, int, str, bool]]:
@@ -96,7 +108,7 @@ async def export(
             shape_records.append(
                 {
                     "label": item.label,
-                    "source_kinds": sorted({kind for kind, _ in pairs}),
+                    "source_kinds": shape_kinds([kind for kind, _ in pairs]),
                     "start_offset_min": start_offset_min(
                         [sid for kind, sid in pairs if kind == "event"], starts, day, tz
                     ),

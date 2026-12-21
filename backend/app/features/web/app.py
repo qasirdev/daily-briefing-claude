@@ -25,7 +25,9 @@ from backend.app.features.db.session import DB_CONNECTION_ERRORS
 from backend.app.features.delivery.channels import channels_from_settings, delivery_secrets
 from backend.app.features.delivery.service import DeliveryService
 from backend.app.features.demo.guard import (
+    DEMO_DATABASE_NAME,
     OUTSIDE_DEMO_REFUSAL,
+    check_current_database,
     check_demo_settings,
     uses_demo_token,
 )
@@ -102,7 +104,10 @@ async def get_session(request: Request) -> AsyncIterator[AsyncSession]:
 
 
 def create_app(
-    settings: Settings, sessionmaker: async_sessionmaker[AsyncSession] | None
+    settings: Settings,
+    sessionmaker: async_sessionmaker[AsyncSession] | None,
+    *,
+    expected_db: str = DEMO_DATABASE_NAME,
 ) -> FastAPI:
     disable_third_party_tracing()
     if settings.demo_mode:
@@ -121,6 +126,11 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        if settings.demo_mode and sessionmaker is not None:
+            # The server confirms `briefing_demo` before the app serves or writes anything;
+            # a mismatch raises `DemoRefused` and the app refuses to start (spec 019).
+            async with sessionmaker() as session:
+                await check_current_database(session, expected_db)
         executor = application.state.executor
         if executor is not None:
             try:  # best effort: close any `remember` row a crash left `pending`

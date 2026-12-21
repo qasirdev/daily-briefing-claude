@@ -18,6 +18,10 @@ def test_release_check_skill_lists_public_repo_requirement() -> None:
     assert re.search(r"repo(sitory)? is public", joined)
     assert "main" in joined and "green" in joined
     assert "CHANGELOG.md" in joined
+    # Both the CHANGELOG and the plugin version are read from the commit being tagged.
+    changelog = next(line for line in joined.splitlines() if "CHANGELOG" in line)
+    assert "git show <commit>:CHANGELOG.md" in changelog
+    assert "origin/main" not in changelog
     # The plugin version is read from the commit being tagged, not the working tree.
     assert "git show <commit>:plugins/fde-harness/.claude-plugin/plugin.json" in joined
     assert re.search(r"merge-base --is-ancestor", joined)  # the tag's commit is on main

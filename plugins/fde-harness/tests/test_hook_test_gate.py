@@ -17,6 +17,7 @@ from hook_test_gate import (
     load_test_command,
     main,
 )
+from hooklib import INVALID_CONFIG, InvalidConfig
 
 TEST_CMD = ["make", "check"]
 PROBE = ["make", "-n", "check"]
@@ -157,9 +158,18 @@ def test_config_overrides_command(tmp_path: Path) -> None:
     assert load_test_command(tmp_path) == ["uv", "run", "pytest", "-q"]
 
 
-def test_bad_config_json_has_no_command(tmp_path: Path) -> None:
-    write_config(tmp_path, "{not json")
-    assert load_test_command(tmp_path) is None
+@pytest.mark.parametrize("raw", [b"{not json", b"", b"[1]", b'"make check"', b"null", b"\xff\xfe"])
+def test_malformed_config_file_is_reported_not_skipped(tmp_path: Path, raw: bytes) -> None:
+    (tmp_path / ".claude").mkdir()  # not JSON, JSON that is not an object, or not UTF-8
+    (tmp_path / ".claude" / "fde-harness.json").write_bytes(raw)
+    with pytest.raises(InvalidConfig):
+        load_test_command(tmp_path)
+    runner = make_runner(root=tmp_path)
+    code, err = run(tmp_path, runner)
+    # Like an invalid test_command: exit 1, shown to the user; never read as an absent file.
+    assert (code, err) == (1, INVALID_CONFIG + "\n")
+    assert INVALID_CONFIG == "fde-harness: invalid .claude/fde-harness.json"
+    assert all(c[0][0] == "git" for c in runner.calls)  # neither the probe nor make check
 
 
 def test_missing_config_has_no_command(tmp_path: Path) -> None:
@@ -167,7 +177,7 @@ def test_missing_config_has_no_command(tmp_path: Path) -> None:
 
 
 def test_config_without_the_key_has_no_command(tmp_path: Path) -> None:
-    for text in ("[1]", "{}", '{"features_dir": "src"}'):
+    for text in ("{}", '{"features_dir": "src"}'):
         write_config(tmp_path, text)
         assert load_test_command(tmp_path) is None
         (tmp_path / ".claude" / "fde-harness.json").unlink()

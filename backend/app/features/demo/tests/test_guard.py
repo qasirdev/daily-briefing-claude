@@ -201,6 +201,11 @@ def test_demo_commands_resolve_no_secrets(
     monkeypatch.setattr(cli, "_demo_run", fake_demo_run)
     monkeypatch.setattr(cli, "_serve", lambda settings, port, host: ran.append("serve"))
     monkeypatch.setattr(cli, "_migrate", lambda: ran.append("migrate"))
+
+    async def demo_database(settings: Settings, expected_db: str = DEMO_DATABASE_NAME) -> None:
+        return None  # the server-side check has its own tests
+
+    monkeypatch.setattr(cli, "_check_demo_database", demo_database)
     calls = _logging_loader(monkeypatch)
     assert cli.main(argv) == 0
     assert calls == []
@@ -220,3 +225,113 @@ def test_demo_commands_refuse_without_demo_mode(
     _logging_loader(monkeypatch, demo_mode=False)
     assert cli.main(argv) == 2
     assert "demo refused: demo_mode_off" in capsys.readouterr().err
+
+
+class _NamedSession:
+    """Answers `SELECT current_database()` with a fixed name; nothing else is reached."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    async def __aenter__(self) -> "_NamedSession":
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+    async def scalar(self, statement: Any) -> str:
+        assert "current_database()" in str(statement)
+        return self.name
+
+
+async def test_demo_app_refuses_to_start_unless_the_server_database_is_briefing_demo() -> None:
+    app = create_app(demo_settings(), lambda: _NamedSession("briefing"))  # type: ignore[arg-type]
+    with pytest.raises(DemoRefused) as caught:
+        async with app.router.lifespan_context(app):
+            raise AssertionError("the app started")
+    assert caught.value.code == "not_demo_database"
+
+
+def test_demo_migrate_checks_the_server_database_before_upgrading(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    order: list[str] = []
+
+    async def wrong_database(settings: Settings, expected_db: str = DEMO_DATABASE_NAME) -> None:
+        order.append(f"check:{expected_db}")
+        raise DemoRefused("not_demo_database")
+
+    monkeypatch.setattr(cli, "_check_demo_database", wrong_database)
+    monkeypatch.setattr(cli, "_migrate", lambda: order.append("migrate"))
+    _logging_loader(monkeypatch)
+    assert cli.main(["migrate"]) == 2
+    assert order == [f"check:{DEMO_DATABASE_NAME}"]  # refused before any upgrade
+    assert "demo refused: not_demo_database" in capsys.readouterr().err
+
+    async def right_database(settings: Settings, expected_db: str = DEMO_DATABASE_NAME) -> None:
+        order.append("check")
+
+    order.clear()
+    monkeypatch.setattr(cli, "_check_demo_database", right_database)
+    assert cli.main(["migrate"]) == 0
+    assert order == ["check", "migrate"]
+    order.clear()
+    _logging_loader(monkeypatch, demo_mode=False)
+    assert cli.main(["migrate"]) == 0
+    assert order == ["migrate"]  # outside demo mode no demo check runs
+
+
+NON_DEMO_COMMANDS = [
+    (["run"], "run"),
+    (["feedback", "export"], "feedback export"),
+    (["google-auth"], "google-auth"),
+    (["eval", "--live"], "eval --live"),
+]
+
+
+@pytest.mark.parametrize(("argv", "name"), NON_DEMO_COMMANDS)
+def test_non_demo_commands_refused_in_demo_mode(
+    argv: list[str],
+    name: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    def no_work(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the command did work")
+
+    for target in ("_run", "_feedback_export", "_eval"):
+        monkeypatch.setattr(cli, target, no_work)
+    monkeypatch.setattr("backend.app.features.calendar.auth_cli.run_google_auth", no_work)
+    # A reference in every secret field: none may be looked up before the refusal.
+    refs = ("openrouter_api_key", "google_client_id", "google_client_secret")
+    calls = _logging_loader(monkeypatch, **dict.fromkeys(refs, "keychain:svc-any"))
+    report = tmp_path / "r.json"
+    full = [*argv, "--report", str(report)] if argv[0] == "eval" else argv
+    assert cli.main(full) == 2
+    assert capsys.readouterr().err.strip() == f"{name} refused: demo_mode"
+    assert calls == []
+    # A loader that ignores `resolve` is refused after loading, still before any work.
+    monkeypatch.setattr(cli, "load_settings", lambda **_: demo_settings())
+    assert cli.main(full) == 2
+    assert capsys.readouterr().err.strip() == f"{name} refused: demo_mode"
+    assert not report.exists()
+
+
+def test_demo_migrate_checks_the_url_alembic_will_migrate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checked: list[str] = []
+
+    async def record(settings: Settings, expected_db: str = DEMO_DATABASE_NAME) -> None:
+        checked.append(settings.database_url)
+
+    monkeypatch.setattr(cli, "_check_demo_database", record)
+    monkeypatch.setattr(cli, "_migrate", lambda: None)
+    _logging_loader(monkeypatch)
+    other = "postgresql+psycopg://u:p@elsewhere:5432/other_db"
+    monkeypatch.setenv("TEST_DATABASE_URL", other)  # env.py would migrate this one
+    assert cli.main(["migrate"]) == 0
+    monkeypatch.delenv("TEST_DATABASE_URL")
+    assert cli.main(["migrate"]) == 0
+    assert checked == [other, DEMO_URL]

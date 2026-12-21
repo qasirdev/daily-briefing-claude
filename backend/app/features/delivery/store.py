@@ -5,9 +5,9 @@ The claim (`attempts + 1`, still `pending`) is committed before the send. The se
 re-locks the row with `FOR UPDATE SKIP LOCKED` and holds that lock for the whole send, so a
 row another sender holds is skipped as in flight. An unlocked `pending` row with
 `attempts > 0` means its sender crashed after claiming: it becomes `unknown` and is never
-sent again by itself. `reconcile_orphans` settles every such row at app start, before the
-CLI delivers and when a run page opens; `claim` settles one when the same row is delivered
-again. Only ids, codes and counts are stored (standing rule 2).
+sent again by itself. `reconcile_orphans` settles every such row at app start and before
+the CLI delivers, never when a run page opens; `claim` settles one when the same row is
+delivered again. Only ids, codes and counts are stored (standing rule 2).
 """
 
 import uuid

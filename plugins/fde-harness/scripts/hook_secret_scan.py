@@ -458,6 +458,22 @@ def _copy_problem(hooks: Path) -> str | None:
     return None
 
 
+def _within(path: str, root: str) -> str | None:
+    """`path` relative to `root` when it is inside and not the root itself, else None. Parts
+    are compared case-insensitively, as on the default macOS file system."""
+    parts, top = Path(path).parts, Path(root).parts
+    if len(parts) <= len(top):
+        return None
+    if [part.lower() for part in parts[: len(top)]] != [part.lower() for part in top]:
+        return None
+    return str(Path(*parts[len(top) :]))
+
+
+def _too_broad(name: str) -> bool:
+    """`""`, `.` or only `..` parts: such a name would match almost every command."""
+    return name in ("", ".") or all(part == ".." for part in Path(name).parts)
+
+
 def _hooks_configured(repo: Path, runner: Runner) -> tuple[str | None, tuple[str, ...]]:
     """(None, names) when core.hooksPath runs this plugin's pre-commit: its githooks dir, or a
     clean copy. `names` are the spellings of the hooks dir a commit command must not mention."""
@@ -466,12 +482,27 @@ def _hooks_configured(repo: Path, runner: Runner) -> tuple[str | None, tuple[str
     if cfg.returncode != 0 or not value:
         return f"core.hooksPath is not configured in {repo}.", ()
     path = Path(value).expanduser()
+    top = runner(["git", "-C", str(repo), "rev-parse", "--show-toplevel"], repo, GIT_TIMEOUT_S)
+    root = Path(top.stdout.strip()) if top.returncode == 0 and top.stdout.strip() else None
     if not path.is_absolute():
-        top = runner(["git", "-C", str(repo), "rev-parse", "--show-toplevel"], repo, GIT_TIMEOUT_S)
-        if top.returncode != 0 or not top.stdout.strip():
+        if root is None:
             return f"cannot determine repository root of {repo}.", ()
-        path = Path(top.stdout.strip()) / path
-    names = (value, str(path), str(path.resolve()))
+        path = root / path
+    relative: list[str] = []
+    if root is not None:
+        # Repo-relative spellings too, whether the value is relative or absolute, so
+        # `./.githooks`, `<repo>/.githooks` or a `.githooks` symlink still catch a command that
+        # names `.githooks/pre-commit`: the lexical path and the resolved one.
+        lexical = _within(os.path.normpath(path), os.path.normpath(root))
+        inside = _within(str(path.resolve()), str(root.resolve()))
+        relative += [name for name in (lexical, inside) if name]
+        if inside is None:  # resolved outside the repo, e.g. `.githooks` -> a sibling dir
+            relative.append(os.path.relpath(path.resolve(), root.resolve()))
+    names = tuple(
+        name
+        for name in dict.fromkeys((value, str(path), str(path.resolve()), *relative))
+        if not _too_broad(name)
+    )
     if path.resolve() != HOOKS_DIR.resolve():
         problem = _copy_problem(path)
         if problem:

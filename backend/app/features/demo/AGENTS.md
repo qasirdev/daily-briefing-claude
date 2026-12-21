@@ -13,7 +13,8 @@ keys, no network. Spec: `specs/019-demo.md`.
 
 ## Contracts
 - Guard order and codes: `keychain_ref` (any field, raw values), `real_secret` (OpenRouter, Google, SMTP, Slack, session secret, or a token other than the demo token), `google_calendar`, `delivery_enabled`, `not_demo_database` (path name not `briefing_demo`, or a `dbname`/`service`/`servicefile`/`options` query key, which libpq would prefer). The message is the code only.
-- `check_current_database(session, expected_db)`: the server's `current_database()` must match; `seed` (keyword `expected_db`, default `briefing_demo`) runs it before truncating, `demo run` before any write. Tests pass the test database's name.
+- `check_current_database(session, expected_db)`: the server's `current_database()` must match; `seed` (keyword `expected_db`, default `briefing_demo`) runs it before truncating, `demo run` before any write, `migrate` (demo mode, `cli._check_demo_database`) before upgrading, and `create_app`'s lifespan (demo mode, keyword `expected_db`) at start-up. Tests pass the test database's name.
+- With `DEMO_MODE=true`, `run`, `feedback export`, `google-auth` and `eval --live` are refused before any secret is resolved (`<cmd> refused: demo_mode`, exit 2; `cli.refuse_in_demo`).
 - Demo commands load settings with `resolve=demo_resolve` (the guard on the raw settings, then nothing resolved); `serve`/`migrate` do the same when `DEMO_MODE=true`. `create_app` runs the guard and generates the session secret per start.
 - `Settings.memory_path()` is `DEMO_MEMORY_DIR` in demo mode, whatever `MEMORY_DIR` says.
 - The seed truncates `APP_TABLES` and LangGraph's `checkpoints`, `checkpoint_blobs`, `checkpoint_writes` (only those that exist) in one statement, then inserts the fixed-id tasks and yesterday's held (`escalate`, `needs_review`) run. Dates are relative to today.
@@ -23,7 +24,7 @@ keys, no network. Spec: `specs/019-demo.md`.
 ## Never
 - Import `replay` or `seed` from the web process (they pull the graph and the model client types).
 - Call a model to make recordings: they are hand-written, invented data (no real names, `example.com` only).
-- Put the demo token anywhere but compose, README, spec 019, this feature, `scripts/stranger_check.py` and tests.
+- Put the demo token anywhere but compose, README, spec 019, this feature, `scripts/stranger_check.py`, tests and the Phase 3 design and plan (which fixed its value).
 - Run `make demo`, `docker compose up` or `docker run` from an agent session; CI's `stranger` job does.
 - Truncate checkpoint tables outside the demo seed (it is the one exception to the db rule), or remove its `current_database()` check.
 

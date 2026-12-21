@@ -12,7 +12,7 @@ This is a checklist for the human. Run only the read-only commands below, show e
 ## Before the tag
 
 - [ ] `main` is green: `git fetch origin main`, then `gh run list --repo qasirdev/daily-briefing-claude --branch main --workflow ci --limit 1 --json headSha,status,conclusion` shows `completed` and `success` for the commit `git rev-parse origin/main` prints.
-- [ ] The CHANGELOG entry exists: `CHANGELOG.md` on `origin/main` has a `## <tag>` section (the `## Unreleased` notes, renamed) that lists what the release changes.
+- [ ] The CHANGELOG entry exists: `CHANGELOG.md` in the commit being tagged, `git show <commit>:CHANGELOG.md` (not the working tree), has a `## <tag>` section (the `## Unreleased` notes, renamed) that lists what the release changes.
 - [ ] The plugin version matches: that entry's `Plugin: fde-harness <version>` line equals the plugin version in the commit being tagged, `git show <commit>:plugins/fde-harness/.claude-plugin/plugin.json | jq -r .version` (not the working tree).
 - [ ] The repository is public: `gh repo view qasirdev/daily-briefing-claude --json visibility` says `PUBLIC`. Artifact attestations need a public repository (or GitHub Enterprise Cloud).
 - [ ] The tag's commit is on `main`: `git merge-base --is-ancestor <commit> origin/main` exits 0. (`release.yml` refuses a tag off `main` too, as defence in depth; check it here so a bad tag is never pushed.)

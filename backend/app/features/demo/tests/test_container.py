@@ -122,6 +122,18 @@ def test_stranger_job_needs_no_secrets_and_always_stops_the_demo() -> None:
     assert steps.index(logs[0]) < steps.index(stop[0])
 
 
+def test_check_and_stranger_checkouts_do_not_persist_credentials() -> None:
+    jobs = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]
+    for name in ("check", "stranger"):
+        checkouts = [s for s in jobs[name]["steps"] if "actions/checkout@" in s.get("uses", "")]
+        assert len(checkouts) == 1, name
+        assert checkouts[0]["with"]["persist-credentials"] is False, name
+        # Nothing later in the job reaches GitHub with the token.
+        rest = yaml.safe_dump(jobs[name]["steps"][1:])
+        assert "github.token" not in rest and "GITHUB_TOKEN" not in rest, name
+        assert "git push" not in rest and "git fetch" not in rest, name
+
+
 def test_readme_demo_block_starts_with_make_demo_and_has_no_clone() -> None:
     text = README.read_text(encoding="utf-8")
     block = text.split(START, 1)[1].split("<!-- demo:end -->", 1)[0]
@@ -158,6 +170,9 @@ EXPECTED_DOCKERIGNORE = (
     ".pytest_cache/",
     "sbom.*.json",
     "node_modules/",
+    ".devdb/",  # the dev Postgres cluster (spec 019 extends design §11.12)
+    "eval-report.json",
+    ".claude/",
 )
 
 

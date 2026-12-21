@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 CONFIG_FILE = Path(".claude") / "fde-harness.json"
+INVALID_CONFIG = "fde-harness: invalid .claude/fde-harness.json"
 
 Runner = Callable[[Sequence[str], Path, float], "subprocess.CompletedProcess[str]"]
 
@@ -45,13 +46,31 @@ def resolve_tool(name: str, cwd: Path, *, allow_local: bool = True) -> str | Non
     return shutil.which(name)
 
 
-def load_config(root: Path) -> dict[str, Any]:
-    """The repo's `.claude/fde-harness.json` as a dict; {} when absent or unusable.
+class InvalidConfig(ValueError):
+    """`.claude/fde-harness.json` exists but is not a readable JSON object."""
 
-    The file is owned by the human; every key is optional and read with a default.
+    def __init__(self) -> None:
+        super().__init__(INVALID_CONFIG)
+
+
+def load_config(root: Path) -> dict[str, Any]:
+    """The repo's `.claude/fde-harness.json` as a dict; {} only when the file is absent.
+
+    The file is owned by the human; every key is optional and read with a default. A file
+    that is present but unreadable, not JSON or not an object raises InvalidConfig, so a typo
+    is reported instead of being read as an absent file.
     """
+    path = root / CONFIG_FILE
     try:
-        data = json.loads((root / CONFIG_FILE).read_text())
-    except (OSError, ValueError):
+        text = path.read_text()
+    except FileNotFoundError:
         return {}
-    return data if isinstance(data, dict) else {}
+    except (OSError, UnicodeDecodeError) as exc:  # unreadable, or not UTF-8
+        raise InvalidConfig from exc
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        raise InvalidConfig from exc
+    if not isinstance(data, dict):
+        raise InvalidConfig
+    return data

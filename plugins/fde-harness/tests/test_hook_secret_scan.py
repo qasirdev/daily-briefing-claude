@@ -805,3 +805,14 @@ def test_redirections_do_not_end_commit_args(
     cmd: str, code: int, hooks: Path, tmp_path: Path
 ) -> None:
     assert run(cmd, Env(str(hooks), tmp_path))[0] == code
+
+
+def test_within_compares_path_parts_case_insensitively() -> None:
+    within = hook_secret_scan._within  # pure path logic: no file system, runs on every OS
+    assert within("/A/b/.githooks", "/a/B") == ".githooks"
+    assert within("/Repo/X/.GitHooks", "/repo/x") == ".GitHooks"  # keeps the given spelling
+    assert within("/a/b", "/A/B") is None  # the root itself
+    assert within("/a/bc/.githooks", "/a/b") is None  # a sibling sharing a prefix
+    assert within("/a", "/a/b") is None  # a parent of the root
+    assert hook_secret_scan._too_broad("..") and hook_secret_scan._too_broad("../..")
+    assert not hook_secret_scan._too_broad("../sibling-hooks")

@@ -165,6 +165,14 @@ def test_vote_validation_order_and_unchanged_state() -> None:
     assert ITEM_TEXT not in _post(client, RUN_ID, 7).text
 
 
+def test_vote_on_an_overlong_position_is_404() -> None:
+    client, feedback = _client()
+    response = _post(client, RUN_ID, "9" * 5000)  # past int()'s digit limit: never a 500
+    assert response.status_code == 404
+    assert response.headers["content-type"].startswith("text/html")
+    assert feedback.votes == {}
+
+
 def test_vote_requires_login_and_same_origin() -> None:
     anon, feedback = _client(logged_in=False)
     response = _post(anon, RUN_ID, 0)
