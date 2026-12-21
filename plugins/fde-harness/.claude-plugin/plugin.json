@@ -1,6 +1,10 @@
 {
   "name": "fde-harness",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Harness for building reliable agents with Claude Code: hooks, reviewers, spec skills.",
-  "author": {"name": "qasirdev"}
+  "author": {"name": "qasirdev"},
+  "license": "UNLICENSED",
+  "repository": "https://github.com/qasirdev/daily-briefing-claude",
+  "homepage": "https://github.com/qasirdev/daily-briefing-claude",
+  "keywords": ["hooks", "code-review", "secret-scanning", "specs", "agents", "workflow"]
 }

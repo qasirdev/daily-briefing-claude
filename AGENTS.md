@@ -12,7 +12,7 @@ Personal daily-briefing app, built with the `fde-harness` Claude Code plugin
 - `plugins/fde-harness/`: the harness (hooks, git pre-commit hook, agents, skills)
 - `specs/`: one spec per feature; `specs/000-standing-rules.md` applies to all
 - `.claude/rules/`: path-scoped rules (Python, GitHub Actions)
-- `.github/workflows/ci.yml`: check, secrets, supply-chain, stranger jobs; `evals.yml`: eval gate; `release.yml`: attested release on `v*` tags (owner pushes tags)
+- `.github/workflows/ci.yml`: check, secrets, supply-chain, stranger, plugin jobs; `evals.yml`: eval gate; `release.yml`: attested release on `v*` tags (owner pushes tags)
 - `deploy/launchd/`, `scripts/install_launchd.sh`: weekday 09:00 jobs (human-run); `docs/final-setup.md`: human setup guide
 - `.github/workflows/claude-review.yml`: fresh-context Claude review on every PR
 

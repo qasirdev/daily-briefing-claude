@@ -2,7 +2,9 @@
 """PreToolUse hook: guard `git commit` so the git pre-commit secret scan cannot be bypassed.
 
 This hook never runs gitleaks (it runs before the command executes, so it cannot know what
-will be committed). The scan lives in plugins/fde-harness/githooks/pre-commit.
+will be committed). The scan lives in the plugin's githooks/pre-commit; core.hooksPath must point
+at that directory (`make setup` here) or at a directory holding an exact, executable copy of that
+file (`/fde-harness:setup` in any other repo).
 
 Only tokens that are plausibly executed as code are re-scanned: the argument after `-c` of a
 shell, the arguments of `eval`, and `$(git ...)` / backtick substitutions. Text arguments
@@ -72,7 +74,8 @@ FORWARDS_ARGS = re.compile(r"\$(?:[@*1-9]|\{[@*1-9]\})")
 SECTION_OPS = {"--rename-section", "--remove-section", "rename-section", "remove-section"}
 PROTECTED_SECTIONS = {"alias", "include", "includeif", "core"}
 SHORT_CLUSTER = re.compile(r"^-[A-Za-z]+$")
-SETUP_HINT = "Run `make setup`."
+SETUP_HINT = "Run `/fde-harness:setup` (in the plugin's own repo: `make setup`)."
+HOOKS_NAMED = "a commit command must not mention the hooks directory"
 INTERP_FED = "piping code into an interpreter is not allowed with git commit."
 UNPARSEABLE = "could not parse git command; run it in a simpler form."
 
@@ -433,24 +436,51 @@ def _expand_alias(call: GitCall, exp: str) -> Parsed:
     return Parsed([merged])
 
 
-def _hooks_configured(repo: Path, runner: Runner) -> str | None:
-    """None when core.hooksPath points at this plugin's githooks dir and its pre-commit runs."""
+# Anything Python could import or run at startup in place of the stdlib.
+PYTHON_SUFFIXES = {".py", ".pyc", ".so", ".pyd", ".pth"}
+
+
+def _copy_problem(hooks: Path) -> str | None:
+    """None when hooks/ holds an exact, executable copy of this plugin's pre-commit and nothing
+    Python could load in its place (no `*.py`, `*.pyc`, `*.so`, `*.pyd`, `*.pth`, or directories
+    such as `__pycache__`)."""
+    hook = hooks / "pre-commit"
+    try:
+        same = hook.read_bytes() == (HOOKS_DIR / "pre-commit").read_bytes()
+        entries = sorted(hooks.iterdir())
+    except OSError:
+        same, entries = False, []
+    if not same or not os.access(hook, os.X_OK):
+        return f"{hooks} does not hold an exact, executable copy of {HOOKS_DIR / 'pre-commit'}."
+    for entry in entries:
+        if entry.is_dir() or entry.suffix in PYTHON_SUFFIXES:
+            return f"unexpected entry {entry.name!r} beside the copied pre-commit in {hooks}."
+    return None
+
+
+def _hooks_configured(repo: Path, runner: Runner) -> tuple[str | None, tuple[str, ...]]:
+    """(None, names) when core.hooksPath runs this plugin's pre-commit: its githooks dir, or a
+    clean copy. `names` are the spellings of the hooks dir a commit command must not mention."""
     cfg = runner(["git", "-C", str(repo), "config", "--get", "core.hooksPath"], repo, GIT_TIMEOUT_S)
     value = cfg.stdout.strip()
     if cfg.returncode != 0 or not value:
-        return f"core.hooksPath is not configured in {repo}."
+        return f"core.hooksPath is not configured in {repo}.", ()
     path = Path(value).expanduser()
     if not path.is_absolute():
         top = runner(["git", "-C", str(repo), "rev-parse", "--show-toplevel"], repo, GIT_TIMEOUT_S)
         if top.returncode != 0 or not top.stdout.strip():
-            return f"cannot determine repository root of {repo}."
+            return f"cannot determine repository root of {repo}.", ()
         path = Path(top.stdout.strip()) / path
+    names = (value, str(path), str(path.resolve()))
     if path.resolve() != HOOKS_DIR.resolve():
-        return f"core.hooksPath ({value}) is not {HOOKS_DIR}."
+        problem = _copy_problem(path)
+        if problem:
+            return f"core.hooksPath ({value}) is not {HOOKS_DIR}, and {problem}", ()
+        return None, names
     hook = HOOKS_DIR / "pre-commit"
     if not hook.is_file() or not os.access(hook, os.X_OK):
-        return f"{hook} is missing or not executable."
-    return None
+        return f"{hook} is missing or not executable.", ()
+    return None, names
 
 
 def _check(command: str, cwd: Path, runner: Runner) -> None:
@@ -518,13 +548,19 @@ def _check(command: str, cwd: Path, runner: Runner) -> None:
         if not any(_repo_dir(c, cwd) == repo for c in commits):
             continue
         try:
-            reason = _hooks_configured(repo, runner)
+            reason, names = _hooks_configured(repo, runner)
         except subprocess.TimeoutExpired as exc:
             raise Blocked("timed out checking the secret-scan hook configuration.") from exc
         except OSError as exc:
             raise Blocked(f"could not check the secret-scan hook configuration: {exc}") from exc
         if reason:
             raise Blocked(f"secret-scan pre-commit hook is not active: {reason} {SETUP_HINT}")
+        lowered = command.lower()
+        if any(name.lower() in lowered for name in names):
+            # Best effort, per command: the hook is checked before the command runs, so a step
+            # earlier in the same command could swap it. Case-insensitive, because the default
+            # macOS file system is. Commits never share a command with the hooks dir.
+            raise Blocked(f"{HOOKS_NAMED} ({names[0]}); run the commit as its own command.")
 
 
 def main(stdin: TextIO, err: TextIO, runner: Runner = default_runner) -> int:

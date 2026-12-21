@@ -1,0 +1,8 @@
+{
+  "name": "fde-harness-ci",
+  "private": true,
+  "description": "Pinned Claude Code CLI for the CI plugin job (claude plugin validate). Never logs in.",
+  "devDependencies": {
+    "@anthropic-ai/claude-code": "2.1.339"
+  }
+}

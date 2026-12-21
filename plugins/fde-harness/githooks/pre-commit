@@ -1,23 +1,45 @@
-#!/usr/bin/env python3
-"""Git pre-commit hook: scan staged changes with gitleaks. Fails closed."""
+#!/usr/bin/env -S python3 -I
+"""Git pre-commit hook: scan staged changes with gitleaks. Fails closed.
 
-from __future__ import annotations
+Standalone and stdlib-only: `/fde-harness:setup` copies this one file into a repo's `.githooks/`.
+gitleaks is looked up on PATH only, never in the repo (a planted binary must not run).
 
-import subprocess
+Isolated mode (`-I` in the shebang) keeps the hooks dir and `PYTHON*` variables out of the
+import path, so a planted `shutil.py` or `.pyc` beside this file cannot replace the stdlib.
+Where `env -S` is missing, or when run as `python3 pre-commit`, the script dir and `''` are
+removed from `sys.path` before any other import (`sys` is built in and cannot be shadowed);
+that fallback cannot ignore `PYTHONPATH`, which only `-I` does.
+"""
+
 import sys
-from collections.abc import Callable
-from pathlib import Path
-from typing import TextIO
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+if __name__ == "__main__":
+    if not sys.flags.isolated and not getattr(sys.flags, "safe_path", False):
+        del sys.path[0]  # the script's own directory
+    sys.path[:] = [entry for entry in sys.path if entry]
 
-from hooklib import Runner, default_runner, resolve_tool  # noqa: E402
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+from collections.abc import Callable, Sequence  # noqa: E402
+from pathlib import Path  # noqa: E402
+from typing import TextIO  # noqa: E402
+
+Runner = Callable[[Sequence[str], Path, float], "subprocess.CompletedProcess[str]"]
+
+
+def default_runner(
+    argv: Sequence[str], cwd: Path, timeout: float
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        list(argv), cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False
+    )
+
 
 TIMEOUT_S = 120.0
 INSTALL_HINT = "gitleaks not found, cannot scan for secrets. Install it: brew install gitleaks"
 
 
-def run_precommit(runner: Runner, which: Callable[[str], str | None], err: TextIO) -> int:
+def run_precommit(runner: Runner, which: "Callable[[str], str | None]", err: TextIO) -> int:
     gitleaks = which("gitleaks")
     if gitleaks is None:
         err.write(f"pre-commit: {INSTALL_HINT}\n")
@@ -48,9 +70,7 @@ def run_precommit(runner: Runner, which: Callable[[str], str | None], err: TextI
 
 
 def main() -> int:
-    return run_precommit(
-        default_runner, lambda n: resolve_tool(n, Path.cwd(), allow_local=False), sys.stderr
-    )
+    return run_precommit(default_runner, shutil.which, sys.stderr)
 
 
 if __name__ == "__main__":
