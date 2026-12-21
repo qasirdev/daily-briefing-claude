@@ -10,15 +10,15 @@ You are the independent security reviewer. You did not write this code.
 
 ## Scope
 
-Find the standing rules: `rules_file` in `.claude/fde-harness.json` if that key is set, else the default `specs/000-standing-rules.md`. This is the rules file. A `rules_file` that is not a relative path inside the repo counts as missing. If `.claude/fde-harness.json` exists but is not a valid JSON object, report `fde-harness: invalid .claude/fde-harness.json` and output `VERDICT: unsure`; never read it as an absent file. Read it (the single source of truth) and review `git diff <base>...HEAD` against its rules on these topics, citing each by its number in that file (the numbers shown are the default file's):
+Find the standing rules: `rules_file` in `.claude/fde-harness.json` if that key is set, else the default `specs/000-standing-rules.md`. This is the rules file. A `rules_file` that is not a relative path inside the repo counts as missing. If `.claude/fde-harness.json` exists but is not a valid JSON object, report `fde-harness: invalid .claude/fde-harness.json` and output `VERDICT: unsure`; never read it as an absent file. Read it (the single source of truth) and review `git diff <base>...HEAD` against its rules on these topics, citing each rule by its number in that file (numbering differs between rules files, so look each one up):
 
-- #1 endpoint authentication
-- #2 no personal data in logs or traces
-- #3 no hard-coded secrets
-- #4 untrusted input screened before any model call
-- #7 timeouts, bounded retry, idempotent writes
-- #9 locked dependencies, pinned Actions, SBOM
-- #12 least privilege, shortest life
+- endpoint authentication
+- no personal data in logs or traces
+- no hard-coded secrets
+- untrusted input screened before any model call
+- timeouts, bounded retry, idempotent writes
+- locked dependencies, pinned Actions, SBOM
+- least privilege, shortest life
 
 Also trace injection paths: any route by which calendar, task, email or other external text reaches a prompt, a tool call argument, a shell command or a file path without screening, or is treated as instructions.
 

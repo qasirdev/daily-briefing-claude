@@ -17,6 +17,7 @@ ROOT_CHANGELOG = ROOT / "CHANGELOG.md"
 REPO = "qasirdev/daily-briefing-claude"
 CI = ROOT / ".github" / "workflows" / "ci.yml"
 CI_PACKAGE = PLUGIN / "ci"
+PHASE_3_SPECS = ("004", "011", "017", "018", "019", "020", "021")
 
 
 def marketplace() -> dict[str, Any]:
@@ -60,6 +61,12 @@ def test_plugin_manifest_fields_and_version() -> None:
     # The plugin changelog and the release changelog name the same version (release-check).
     assert f"## {m['version']}" in CHANGELOG.read_text()
     assert f"- Plugin: fde-harness {m['version']}" in ROOT_CHANGELOG.read_text()
+    # The root section that ships this plugin version is the Phase 3 change record: it names
+    # every Phase 3 spec, whether it is still `## Unreleased` or already renamed to `## vX.Y.Z`.
+    sections = ROOT_CHANGELOG.read_text().split("\n## ")[1:]
+    (shipping,) = [s for s in sections if f"- Plugin: fde-harness {m['version']}" in s]
+    for spec in PHASE_3_SPECS:
+        assert re.search(rf"\bspecs? (?:\d{{3}}, )*{spec}\b", shipping), spec
 
 
 def test_readme_install_commands_match_marketplace() -> None:
