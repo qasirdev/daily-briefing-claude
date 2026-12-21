@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from hook_secret_scan import PYTHON_SUFFIXES
 from test_plugin_structure import PLUGIN, frontmatter
 
 SCRIPTS = PLUGIN / "scripts"
@@ -280,6 +281,23 @@ def test_commit_guard_refuses_commands_that_name_the_hooks_dir(foreign: Path) ->
         assert (allowed.returncode, allowed.stderr) == (0, ""), ordinary
 
 
+def test_commit_guard_matches_the_normalised_hooks_dir(foreign: Path) -> None:
+    install_copy(foreign)
+    script = SCRIPTS / "hook_secret_scan.py"
+    for spelling in ("./.githooks", ".githooks/./", "./.githooks/"):
+        git(foreign, "config", "core.hooksPath", spelling)
+        for swap in (
+            "cp ../evil .githooks/pre-commit && git commit -m x",
+            "cp ../evil .GitHooks/pre-commit && git commit -m x",  # still case-insensitive
+        ):
+            blocked = run_hook(script, foreign, bash(swap))
+            assert blocked.returncode == 2, (spelling, swap)
+            assert "must not mention the hooks directory" in blocked.stderr
+        for ordinary in ("git add -A && git commit -m x", "git commit -am 'fix: y'"):
+            allowed = run_hook(script, foreign, bash(ordinary))
+            assert (allowed.returncode, allowed.stderr) == (0, ""), (spelling, ordinary)
+
+
 def test_scaffold_uses_configured_features_dir(tmp_path: Path) -> None:
     script = [sys.executable, str(SCRIPTS / "scaffold.py"), "feature", str(tmp_path)]
     (tmp_path / ".claude").mkdir()
@@ -313,6 +331,61 @@ def test_reviewers_read_configured_rules_file() -> None:
         assert "If `specs/000-standing-rules.md` is missing" not in text, name
 
 
+def _refused_in(text: str) -> bool:
+    """`text` names exactly the guard's refused suffixes, and subdirectories."""
+    return set(re.findall(r"`\*(\.\w+)`", text)) == PYTHON_SUFFIXES and "subdirector" in text
+
+
+def test_setup_and_docs_list_every_entry_the_guard_refuses() -> None:
+    body = SETUP.read_text()
+    step3 = body.split("## 3.")[1].split("## 4.")[0]
+    precheck = next(line for line in step3.splitlines() if "If `.githooks/` holds" in line)
+    upgrading = next(
+        p for p in (PLUGIN / "README.md").read_text().split("\n\n") if "**Upgrading.**" in p
+    )
+    changelog = next(
+        line
+        for line in (PLUGIN / "CHANGELOG.md").read_text().splitlines()
+        if line.startswith("- The commit guard accepts")
+    )
+    spec = (PLUGIN.parents[1] / "specs" / "021-plugin.md").read_text()
+    setup_spec = next(x for x in spec.splitlines() if x.startswith("- `/fde-harness:setup`"))
+    for name, text in (
+        ("setup pre-check", precheck),
+        ("setup report", body.split("## 7. Report")[1].split("## Rules")[0]),
+        ("README Upgrading", upgrading),
+        ("CHANGELOG", changelog),
+        ("spec 021 setup", setup_spec),
+    ):
+        assert _refused_in(text), name
+
+
+def test_setup_skill_never_reports_success_on_a_hooks_dir_the_guard_blocks() -> None:
+    report = SETUP.read_text().split("## 7. Report")[1].split("## Rules")[0]
+    assert "Never report success" in report
+    for check in ("cmp -s", "test -x .githooks/pre-commit", "git config --get core.hooksPath"):
+        assert check in report, check
+    assert _refused_in(report)
+
+
+def test_setup_skill_description_allows_only_the_confirmed_upgrade() -> None:
+    description = frontmatter(SETUP)["description"]
+    assert "Never overwrites anything" not in description
+    assert "without explicit confirmation" in description
+    assert "the only overwrite is the confirmed hook upgrade" in description
+
+
+def test_setup_skill_warns_that_hooks_path_disables_git_hooks() -> None:
+    body = SETUP.read_text()
+    look = body.split("## 1.")[1].split("## 2.")[0]
+    assert 'ls "$(git rev-parse --git-path hooks)"' in look and ".sample" in look
+    assert "names only" in look and "never read or print their contents" in look
+    confirm = body.split("## 2.")[1].split("## 3.")[0]
+    warning = "setting it to `.githooks` disables every hook in `.git/hooks`"
+    assert warning in confirm and "by name only" in confirm
+    assert confirm.index(warning) < confirm.index("Ask the user to confirm")
+
+
 def test_setup_skill_confirms_and_never_overwrites() -> None:
     fm = frontmatter(SETUP)
     assert fm["name"] == "setup"
@@ -330,7 +403,7 @@ def test_setup_skill_confirms_and_never_overwrites() -> None:
     # Upgrade: a differing hook is diffed and replaced only after its own explicit yes.
     assert "git diff --no-index --stat .githooks/pre-commit" in body
     assert re.search(r"Only after an explicit yes to that replacement", body)
-    assert re.search(r"`\*\.py`, `\*\.pyc`, `__pycache__/`", body)  # what the guard refuses
+    assert _refused_in(body.split("## 3.")[1].split("## 4.")[0])  # what the guard refuses
     rules = body.split("## Rules")[1]
     assert re.search(r"[Nn]ever overwrite", rules)
     assert "explicitly confirms" in rules and "Never delete anything" in rules
@@ -353,3 +426,29 @@ def test_standing_rules_template_is_project_neutral() -> None:
         assert topic in lower, topic
     for specific in ("briefing", "calendar", "keychain", "openrouter", "google", "backend/"):
         assert specific not in lower, specific
+
+
+@pytest.mark.parametrize("text", ["{not json", '["test_command"]'])
+def test_malformed_config_is_reported_not_read_as_absent(foreign: Path, text: str) -> None:
+    (foreign / ".claude").mkdir()
+    (foreign / ".claude" / "fde-harness.json").write_text(text)
+    invalid = "fde-harness: invalid .claude/fde-harness.json"
+    gate = run_hook(SCRIPTS / "hook_test_gate.py", foreign, {"stop_hook_active": False})
+    assert (gate.returncode, gate.stderr) == (1, invalid + "\n")  # not the skip (exit 0)
+    scaffold = subprocess.run(
+        [sys.executable, str(SCRIPTS / "scaffold.py"), "feature", str(foreign), "alpha"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert (scaffold.returncode, scaffold.stderr) == (1, invalid + "\n")
+    assert not (foreign / "backend").exists()  # never fell back to the default features_dir
+
+
+def test_reviewers_and_setup_report_a_malformed_config() -> None:
+    invalid = "`fde-harness: invalid .claude/fde-harness.json`"
+    for name in ("reviewer", "security-reviewer"):
+        text = (PLUGIN / "agents" / f"{name}.md").read_text()
+        assert f"report {invalid} and output `VERDICT: unsure`" in text, name
+    look = SETUP.read_text().split("## 1.")[1].split("## 2.")[0]
+    assert f"report {invalid} and stop" in look

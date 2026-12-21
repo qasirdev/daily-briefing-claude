@@ -7,8 +7,9 @@ The command is `test_command` from `.claude/fde-harness.json`; without one, `mak
 Exit 2 (stderr shown to Claude) when the checks fail, so Claude goes back once and fixes them.
 Everything else lets Claude stop: already continuing from a Stop hook, not a git repo, nothing
 changed, no test command, or checks pass (exit 0). When the gate itself cannot run (a timeout,
-a missing tool, or a present but invalid `test_command`), it exits 1: the message is shown to the
-user, and Claude is not blocked. This is a convenience gate; CI is the real one.
+a missing tool, a present but invalid `test_command`, or a malformed config file), it exits 1:
+the message is shown to the user, and Claude is not blocked. This is a convenience gate; CI is
+the real one.
 """
 
 from __future__ import annotations
@@ -22,7 +23,15 @@ from typing import TextIO
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from hooklib import Runner, default_runner, load_config, payload_cwd, read_payload  # noqa: E402
+from hooklib import (  # noqa: E402
+    INVALID_CONFIG,
+    InvalidConfig,
+    Runner,
+    default_runner,
+    load_config,
+    payload_cwd,
+    read_payload,
+)
 
 DEFAULT_COMMAND = ["make", "check"]
 PROBE_COMMAND = ["make", "-n", "check"]
@@ -41,8 +50,9 @@ class InvalidTestCommand(ValueError):
 def load_test_command(cwd: Path) -> list[str] | None:
     """`test_command` from `.claude/fde-harness.json`; None when the key is absent.
 
-    Raises InvalidTestCommand when the key is present but unusable, so a typo is reported
-    instead of silently turning the gate off.
+    Raises InvalidTestCommand when the key is present but unusable, and InvalidConfig when
+    the file itself is malformed, so a typo is reported instead of silently turning the gate
+    off.
     """
     config = load_config(cwd)
     if "test_command" not in config:
@@ -104,6 +114,9 @@ def main(stdin: TextIO, err: TextIO, runner: Runner = default_runner) -> int:
         command = resolve_test_command(cwd, runner)
     except InvalidTestCommand:
         err.write(INVALID_COMMAND + "\n")
+        return 1
+    except InvalidConfig:
+        err.write(INVALID_CONFIG + "\n")
         return 1
     if command is None:
         err.write(NO_COMMAND + "\n")

@@ -16,12 +16,12 @@ On Claude Code 2.1.275 or later the first two lines can be one: `/plugin install
 
 `/fde-harness:setup` asks before it changes anything and never overwrites without your explicit confirmation; the only overwrite it ever makes is the confirmed hook upgrade below. It copies the pre-commit secret scan into `.githooks/`, asks you to run `git config core.hooksPath .githooks` yourself (only if `core.hooksPath` is unset), and creates a starter standing-rules file and `.claude/fde-harness.json` only when they are missing.
 
-**Upgrading.** The commit guard trusts `.githooks/pre-commit` only while it is byte-identical to the installed plugin's hook, and only while `.githooks/` holds no `*.py`, `*.pyc` or subdirectories. After a plugin update changes the hook, agent commits are blocked: run `/fde-harness:setup` again, read the diff it shows, and confirm the replacement.
+**Upgrading.** The commit guard trusts `.githooks/pre-commit` only while it is byte-identical to the installed plugin's hook, and only while `.githooks/` holds no `*.py`, `*.pyc`, `*.so`, `*.pyd`, `*.pth` or subdirectories (such as `__pycache__/`). After a plugin update changes the hook, agent commits are blocked: run `/fde-harness:setup` again, read the diff it shows, and confirm the replacement.
 
 What it assumes:
 - git, and Python 3 on `PATH` (the hooks are stdlib-only Python scripts);
 - `gitleaks` for the pre-commit scan (`brew install gitleaks`, or your platform's package);
-- `make` is optional: the Stop gate runs `test_command` from `.claude/fde-harness.json`, else `make check` when that target exists, else it skips with `fde-harness: no test command configured`. A present but invalid `test_command` is reported (`fde-harness: invalid test_command in .claude/fde-harness.json`, exit 1: shown to you, Claude is not blocked).
+- `make` is optional: the Stop gate runs `test_command` from `.claude/fde-harness.json`, else `make check` when that target exists, else it skips with `fde-harness: no test command configured`. A present but invalid `test_command` is reported (`fde-harness: invalid test_command in .claude/fde-harness.json`, exit 1: shown to you, Claude is not blocked). So is a malformed file (not JSON, or not an object): `fde-harness: invalid .claude/fde-harness.json`, exit 1; only an absent file means no config.
 
 Optional keys in `.claude/fde-harness.json` (each read with a default):
 

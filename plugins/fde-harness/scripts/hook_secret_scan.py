@@ -466,12 +466,21 @@ def _hooks_configured(repo: Path, runner: Runner) -> tuple[str | None, tuple[str
     if cfg.returncode != 0 or not value:
         return f"core.hooksPath is not configured in {repo}.", ()
     path = Path(value).expanduser()
+    relative: tuple[str, ...] = ()
     if not path.is_absolute():
         top = runner(["git", "-C", str(repo), "rev-parse", "--show-toplevel"], repo, GIT_TIMEOUT_S)
         if top.returncode != 0 or not top.stdout.strip():
             return f"cannot determine repository root of {repo}.", ()
-        path = Path(top.stdout.strip()) / path
-    names = (value, str(path), str(path.resolve()))
+        root = Path(top.stdout.strip())
+        path = root / path
+        # The repo-relative, normalised spellings too: `./.githooks` must still catch a
+        # command that names `.githooks/pre-commit`.
+        relative = (os.path.normpath(value), os.path.relpath(path.resolve(), root.resolve()))
+    names = tuple(
+        name
+        for name in dict.fromkeys((value, str(path), str(path.resolve()), *relative))
+        if name not in ("", ".")  # the repo root itself would match every command
+    )
     if path.resolve() != HOOKS_DIR.resolve():
         problem = _copy_problem(path)
         if problem:
