@@ -122,7 +122,19 @@ def test_stranger_job_needs_no_secrets_and_always_stops_the_demo() -> None:
     assert steps.index(logs[0]) < steps.index(stop[0])
 
 
-def test_check_and_stranger_checkouts_do_not_persist_credentials() -> None:
+def test_every_workflow_checkout_does_not_persist_credentials() -> None:
+    # No workflow pushes, so no checkout keeps the token in `.git/config` (rule 12).
+    total = 0
+    for workflow in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+        for job_name, job in yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"].items():
+            for step in job.get("steps", []):
+                if "actions/checkout@" in step.get("uses", ""):
+                    total += 1
+                    where = f"{workflow.name}:{job_name}"
+                    assert step.get("with", {}).get("persist-credentials") is False, where
+                    assert "git push" not in yaml.safe_dump(job["steps"]), where
+    # ci: check, secrets, supply-chain, stranger, plugin; evals; release; claude-review x2
+    assert total >= 9
     jobs = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]
     for name in ("check", "stranger"):
         checkouts = [s for s in jobs[name]["steps"] if "actions/checkout@" in s.get("uses", "")]
