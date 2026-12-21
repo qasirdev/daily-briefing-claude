@@ -145,7 +145,7 @@ def recording_llm_for(
     return wrapped
 
 
-def _parse_recording(raw: Any) -> list[tuple[Role, str]]:
+def parse_recording(raw: Any) -> list[tuple[Role, str]]:
     """A list of `{"role", "reply"}` objects; a bare string is an old briefing reply."""
     if not isinstance(raw, list):
         raise ValueError("recording_malformed")
@@ -178,7 +178,7 @@ def offline_llm_for(recordings: Path) -> Callable[[EvalCase], RoleLlms | None]:
         path = recordings / f"{case.id}.json"
         if not path.is_file():
             return None
-        entries = _parse_recording(json.loads(path.read_text(encoding="utf-8")))
+        entries = parse_recording(json.loads(path.read_text(encoding="utf-8")))
         return RoleLlms(
             fake(entries, "briefing"), fake(entries, "classifier"), fake(entries, "judge")
         )

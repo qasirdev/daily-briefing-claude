@@ -32,6 +32,10 @@ never sit in plain text in `.env`, in the repo or in Claude's context.
   values (`model_config` sets `hide_input_in_errors=True` for every field, so a mistyped
   webhook URL or password never appears in a validation error or a log). `.env.example` lists them commented out, with the secrets only
   as `keychain:daily-briefing-smtp` and `keychain:daily-briefing-slack-webhook`.
+- Demo (spec 019): `DEMO_MODE` (default `false`). With it set, `memory_path()` returns the constant
+  `DEMO_MEMORY_DIR` (`/var/lib/briefing-demo/memory`) and ignores `MEMORY_DIR`; the demo database
+  name `briefing_demo` is a code constant in `demo.guard`, never a setting. Demo commands pass the
+  guard as the `resolve` function, so it inspects the raw values and nothing is resolved.
 
 ## Acceptance checks
 1. `test_resolve_calls_security_with_list_argv`: `KeychainResolver` runs

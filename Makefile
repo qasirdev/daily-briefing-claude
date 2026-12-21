@@ -1,4 +1,4 @@
-.PHONY: check lint typecheck test context pinned claude setup db-up db-down migrate run serve test-db eval
+.PHONY: check lint typecheck test context pinned claude setup db-up db-down migrate run serve test-db eval demo demo-down
 
 check: lint typecheck test context pinned
 
@@ -44,3 +44,10 @@ test-db:
 
 eval:
 	uv run python -m backend.app.cli eval --offline
+
+# Offline demo with invented data: no accounts, no keys (spec 019). Needs Docker Compose v2.
+demo:
+	docker compose -f deploy/demo/compose.yaml up --build --wait
+
+demo-down:
+	docker compose -f deploy/demo/compose.yaml down -v

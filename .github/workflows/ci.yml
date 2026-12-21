@@ -55,3 +55,24 @@ jobs:
           format: cyclonedx-json
           output-file: sbom.cdx.json
           upload-artifact: true
+
+  # A stranger runs the README demo block verbatim on this checkout (spec 019). No secrets.
+  stranger:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Extract the README demo block
+        run: python3 scripts/demo_block.py README.md > "$RUNNER_TEMP/demo.sh"
+      - name: Run the README demo block
+        run: bash -euo pipefail "$RUNNER_TEMP/demo.sh"
+      - name: Use the demo over HTTP
+        run: python3 scripts/stranger_check.py http://127.0.0.1:8000
+      - name: Demo logs
+        if: failure()
+        run: docker compose -f deploy/demo/compose.yaml logs --no-color
+      - name: Stop the demo
+        if: always()
+        run: make demo-down

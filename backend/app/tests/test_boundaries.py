@@ -140,7 +140,7 @@ def test_delivery_secrets_resolved_only_for_enabled_channels(monkeypatch: Monkey
                 return 0
 
             monkeypatch.setattr(cli, "load_settings", fake_load)
-            monkeypatch.setattr(cli, "_serve", lambda settings, port: None)
+            monkeypatch.setattr(cli, "_serve", lambda settings, port, host: None)
             monkeypatch.setattr(cli, "_run", fake_run)
             assert cli.main([command]) == 0
             seen[(channels, command)] = sorted(resolver.lookups)
@@ -155,3 +155,26 @@ def test_delivery_secrets_resolved_only_for_enabled_channels(monkeypatch: Monkey
     assert seen[("", "serve")] == sorted(
         f"svc-{n}" for n in ("db", "session", "token")
     ) and SERVE_SECRETS == ("database_url", "app_access_token", "session_secret")
+
+
+def test_demo_mode_commands_resolve_no_secret(monkeypatch: MonkeyPatch) -> None:
+    """With `DEMO_MODE=true` the same keychain references are refused, never looked up."""
+    from backend.app import cli
+
+    for key, value in DELIVERY_ENV.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("DELIVERY_CHANNELS", "email,slack")
+    monkeypatch.setenv("DEMO_MODE", "true")
+    ran: list[str] = []
+    monkeypatch.setattr(cli, "_serve", lambda settings, port, host: ran.append("serve"))
+    monkeypatch.setattr(cli, "_migrate", lambda: ran.append("migrate"))
+    for argv in (["serve"], ["migrate"], ["demo", "seed"], ["demo", "run"]):
+        resolver = RecordingResolver(DELIVERY_VALUES)
+
+        def fake_load(resolver: RecordingResolver = resolver, **kw: Any) -> Any:
+            return load_settings(resolver=resolver, _env_file=None, **kw)
+
+        monkeypatch.setattr(cli, "load_settings", fake_load)
+        assert cli.main(argv) == 2, argv
+        assert resolver.lookups == [], argv
+    assert ran == []

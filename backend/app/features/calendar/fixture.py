@@ -24,6 +24,11 @@ class FixtureCalendarSource:
     def __init__(self, events: list[CalendarEvent]) -> None:
         self._events = list(events)
 
+    @property
+    def events(self) -> list[CalendarEvent]:
+        """Every event in the fixture, whatever its day (the demo seed re-dates them)."""
+        return list(self._events)
+
     async def events_for_day(self, day: date, tz: ZoneInfo) -> list[CalendarEvent]:
         day_start = datetime.combine(day, time.min, tz)
         day_end = datetime.combine(day + timedelta(days=1), time.min, tz)

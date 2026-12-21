@@ -28,3 +28,27 @@ updates:
     cooldown:
       default-days: 14
     open-pull-requests-limit: 5
+
+  # Base images of the demo Dockerfile (pinned by digest).
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/London
+    cooldown:
+      default-days: 14
+    open-pull-requests-limit: 5
+
+  # The Postgres image of the demo compose project (pinned by digest).
+  - package-ecosystem: docker-compose
+    directory: /deploy/demo
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/London
+    cooldown:
+      default-days: 14
+    open-pull-requests-limit: 5
