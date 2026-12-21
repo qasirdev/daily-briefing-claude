@@ -1,0 +1,42 @@
+# Release
+
+## What
+Verifiable releases. When the owner pushes a `v*` tag, `.github/workflows/release.yml` builds three artifacts: the demo OCI image (pushed to `ghcr.io/qasirdev/daily-briefing-demo:<tag>`), the source archive `daily-briefing-claude-<tag>-src.tar.gz` (`git archive`) and the plugin archive `fde-harness-<plugin version>.tar.gz`. Each gets a CycloneDX SBOM, SLSA build provenance and an SBOM attestation (`actions/attest`), and the GitHub release carries the two archives and the three SBOMs. Anyone can then check an artifact with `gh attestation verify`. The same pinned syft install produces the CI SBOM, which fixes carry F1 (on 2026-12-18 three CI runs failed while `anchore/sbom-action` downloaded syft).
+
+## Constraints
+- `scripts/install_syft.sh` takes no arguments. It starts with `set -euo pipefail` and pins `SYFT_VERSION` and `SYFT_SHA256` at the top: syft 1.57.2 (released 2026-11-16, 35 days old when pinned on 2026-12-21; standing rule 9), with the SHA-256 of `syft_1.57.2_linux_amd64.tar.gz` taken from the release's `syft_1.57.2_checksums.txt` and confirmed against a download.
+- It downloads with `curl --fail --silent --show-error --location --retry 5 --retry-all-errors --retry-delay 3` plus a 20 s connect and 300 s total timeout (rule 7), verifies with `sha256sum -c -` (`shasum -a 256 -c -` where `sha256sum` is missing), and on a mismatch exits 1 with `checksum mismatch` before extracting anything. It extracts only `syft`, installs it to `${RUNNER_TEMP:-$(mktemp -d)}/bin` and prints the absolute path as the only line on stdout. Anything other than Linux x86_64 exits 2 (`linux amd64 only`).
+- CI `supply-chain` keeps its permissions (the workflow's `contents: read`): it runs pip-audit, installs syft with the script, runs `syft scan dir:. -o cyclonedx-json=sbom.cdx.json` and uploads `sbom.cdx.json` with `actions/upload-artifact`. `anchore/sbom-action` is gone.
+- `release.yml` runs only on `push: tags: ['v*']`, has top-level `permissions: {}`, `concurrency: release-${{ github.ref }}`, no `pull_request_target`, no `workflow_dispatch` and no `secrets: inherit`. The only secret is `GITHUB_TOKEN`, for the GHCR logins. No `run:` script contains `${{ }}`; values reach the shell through `env:`.
+- Jobs are split by privilege (design §11.8), each with exactly these permissions:
+  - `build` (`contents: read`): checks the tag is `vMAJOR.MINOR.PATCH[-PRERELEASE]` and the `plugin.json` version is `MAJOR.MINOR.PATCH`; `git archive` builds the source archive (prefix `daily-briefing-claude-<tag>/`) and the plugin archive (tracked files of `plugins/fde-harness/`, prefix `fde-harness-<version>/`); `docker build` and `docker save` produce the image tarball; syft (from `install_syft.sh`) writes three CycloneDX JSON SBOMs; everything is uploaded as workflow artifacts (7-day retention).
+  - `push-image` (`contents: read`, `packages: write`), after `build`: loads, tags and pushes the image, and outputs the pushed digest read back from the registry.
+  - `attest` (`contents: read`, `id-token: write`, `attestations: write`, `artifact-metadata: write`, and `packages: write` only to push the image attestations to GHCR), after `build` and `push-image`: provenance for each archive by `subject-path` and for the image by `subject-name` + `subject-digest` with `push-to-registry: true`, plus an SBOM attestation (`sbom-path`) for each of the three. `artifact-metadata: write` is for the default storage record, which `actions/attest` skips for a user-owned repository.
+  - `publish` (`contents: write`), after `build` and `attest`: `gh release create "$GITHUB_REF_NAME" --verify-tag --notes-file …` with the two archives and three SBOMs (the image ships through GHCR).
+- Every action is pinned by 40-hex SHA with its tag in a comment, each from a release at least 14 days old on 2026-12-21: `actions/attest` v4.2.2, `actions/upload-artifact` v7.0.2, `actions/download-artifact` v8.0.2, `docker/login-action` v4.8.0 (plus the existing `actions/checkout` v7.0.1). `make pinned` passes.
+- The `release-check` plugin skill is the human's checklist before tagging: `main` green, a `CHANGELOG.md` entry for the tag, its `Plugin:` line equal to the `plugin.json` version, the repository public (attestations need it) and the GHCR package public, the tag's commit on `main`; then, after the release, `gh attestation verify` for both archives and `oci://ghcr.io/qasirdev/daily-briefing-demo:<tag>`, with and without `--predicate-type https://cyclonedx.org/bom`. The skill never runs `git tag`, `git push --tags`, `gh release` or `gh workflow run`.
+- Standing rule 9 note: the CI SBOM now comes from syft pinned by version and SHA-256 in `scripts/install_syft.sh`, not from `anchore/sbom-action`; Dependabot does not watch the script, so the pin is raised by hand to a release at least 14 days old. (This note lives here rather than in `specs/000-standing-rules.md`, whose edits the owner makes.)
+
+## Acceptance checks
+1. `test_release_triggers_only_on_version_tags`: the only trigger is `push: tags: ['v*']`, with the release concurrency group and no `pull_request_target` or `workflow_dispatch`.
+2. `test_release_permissions_least_privilege_per_job`: top-level `permissions: {}`; exactly the four jobs, each with exactly its permissions and `needs`; the attest job's `packages: write` carries its push-to-registry comment; no `secrets: inherit`; only `secrets.GITHUB_TOKEN`; no `${{` in any `run:`.
+3. `test_every_artifact_kind_is_attested_with_provenance_and_sbom`: the source, plugin and image each have one provenance step and one SBOM step; each SBOM path is written by the build job; the image steps use the push-image digest with `push-to-registry: true`, the archive steps do not push.
+4. `test_build_makes_the_three_artifacts`: `git archive` with the versioned prefix, both archive names, the version read from `plugin.json`, `docker build` and `docker save`, and the push of `ghcr.io/qasirdev/daily-briefing-demo:<tag>` with a digest output.
+5. `test_publish_attaches_archives_and_sboms_to_the_verified_tag`: `gh release create "$GITHUB_REF_NAME" --verify-tag --notes-file`, both archives, three SBOMs, no image tarball.
+6. `test_release_actions_pinned_by_sha`: the existing pinned check finds nothing unpinned in `release.yml`, and every `uses:` has a SHA and a tag comment.
+7. `test_release_uses_install_syft_script`: the build job runs `scripts/install_syft.sh` and writes three CycloneDX JSON SBOMs; nothing from `anchore/` is used.
+8. `test_install_syft_pins_version_and_sha256_and_retries`: the script is executable, `set -euo pipefail`, pins the version and a 64-hex SHA-256, downloads the linux amd64 tarball with the exact curl retry flags into `${RUNNER_TEMP:-$(mktemp -d)}/bin`, and verifies the checksum (with the `shasum` fallback) before extracting.
+9. `test_install_syft_refuses_other_platforms`: with `uname` reporting Darwin arm64 the script exits 2 with `linux amd64 only` and prints nothing on stdout.
+10. `test_install_syft_fails_closed_on_checksum_mismatch`: with a stub `curl` that writes junk (no network), the script exits non-zero with `checksum mismatch`, prints nothing on stdout and installs no `syft`.
+11. `test_ci_supply_chain_uses_install_script`: the `supply-chain` job has no job-level permissions, runs pip-audit, `scripts/install_syft.sh` and `syft scan dir:. -o cyclonedx-json=sbom.cdx.json`, uploads `sbom.cdx.json`, and `anchore/sbom-action` is gone from `ci.yml`.
+12. `test_release_check_skill_lists_public_repo_requirement` (plugin): the skill's checklist has `main` green, `CHANGELOG.md`, `plugin.json`, the repository public, the GHCR package public and `merge-base --is-ancestor`, the `gh attestation verify` commands for the archives and the `oci://` image, and its Rules name `git tag`, `git push --tags` and `gh release` as never run.
+13. CI `supply-chain` is green with the script on this pull request (the first real release is the owner's tag).
+
+## Out of scope
+- Running the release workflow or pushing a tag (the owner's, after the repository and GHCR package are public).
+- A wheel or other package; multi-architecture images (the image is built on the amd64 runner).
+- Dependabot updates for the syft pin (raised by hand; see the rule 9 note).
+
+## Assumptions
+- The repository stays public (it is today) and is owned by the user `qasirdev`, so no artifact storage record is created.
+- The plugin version line in `CHANGELOG.md` is raised together with `plugin.json` (Task 6 raises it to 0.2.0).
