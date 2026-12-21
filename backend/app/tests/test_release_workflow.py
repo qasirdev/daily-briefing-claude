@@ -221,7 +221,7 @@ def test_release_network_writes_retry_three_times_with_backoff() -> None:
     push_run = str(push["run"])
     assert 'retry docker push "$IMAGE:$VERSION"' in push_run
     assert '"$(retry docker buildx imagetools inspect "$IMAGE:$VERSION"' in push_run
-    assert "\n          retry publish" in RELEASE.read_text(encoding="utf-8")
+    assert re.search(r"^retry publish$", str(_release_step()["run"]), re.MULTILINE)
 
 
 def test_publish_uploads_with_clobber_when_the_release_exists() -> None:

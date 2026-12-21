@@ -112,13 +112,20 @@ class CommandRefused(Exception):
         self.code = code
 
 
+def _refuse_if_demo(command: str, settings: Settings) -> None:
+    """Non-demo commands reach real secrets and services: `DEMO_MODE=true` refuses them
+    (spec 019). Run on the raw settings, and again after loading for a loader that ignored
+    `resolve`."""
+    if settings.demo_mode:
+        raise CommandRefused(command, "demo_mode")
+
+
 def refuse_in_demo(command: str, base: Collection[str] | Resolve) -> Resolve:
-    """Non-demo commands (they reach real secrets and services) refuse `DEMO_MODE=true`
-    on the raw settings, before any secret is resolved (spec 019)."""
+    """`base` as the `resolve` function, after `_refuse_if_demo` on the raw settings, so the
+    refusal comes before any secret is resolved."""
 
     def resolve(settings: Settings) -> Collection[str]:
-        if settings.demo_mode:
-            raise CommandRefused(command, "demo_mode")
+        _refuse_if_demo(command, settings)
         return base(settings) if callable(base) else base
 
     return resolve
@@ -620,8 +627,7 @@ def _dispatch(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         if args.live:
             # Refuse a bad model set before any secret is resolved or client is built.
             unresolved = load_settings(resolve=())
-            if unresolved.demo_mode:
-                raise CommandRefused("eval --live", "demo_mode")
+            _refuse_if_demo("eval --live", unresolved)
             refusal = _refusal(unresolved)
             if refusal is not None:
                 print(f"eval refused: {refusal}", file=sys.stderr)
@@ -643,8 +649,7 @@ def _dispatch(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         feedback_settings = load_settings(
             resolve=refuse_in_demo("feedback export", FEEDBACK_SECRETS)
         )
-        if feedback_settings.demo_mode:  # a loader that ignored `resolve`
-            raise CommandRefused("feedback export", "demo_mode")
+        _refuse_if_demo("feedback export", feedback_settings)
         day = args.date or datetime.now(ZoneInfo(feedback_settings.briefing_tz)).date()
         try:
             return asyncio.run(_feedback_export(feedback_settings, day, args.out))
@@ -657,8 +662,8 @@ def _dispatch(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         settings = load_settings(resolve=serve_resolve(args.host))
     else:
         settings = load_settings(resolve=refuse_in_demo("run", run_secrets))
-    if args.command in ("run", "google-auth") and settings.demo_mode:
-        raise CommandRefused(args.command, "demo_mode")  # a loader that ignored `resolve`
+    if args.command in ("run", "google-auth"):
+        _refuse_if_demo(args.command, settings)
     if args.command == "run":
         try:
             return asyncio.run(_run(settings, args.date, args.resume, args.force))

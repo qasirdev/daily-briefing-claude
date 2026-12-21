@@ -99,12 +99,18 @@ The scheduled `run` command that produces the day's briefing exactly once, the l
 68. `test_run_pages_show_feedback_counts` (spec 018, check 6): `/runs` has a Feedback column, `/runs/<id>` shows the counts and each voted position, never item text.
 69. `test_cli_export_uses_the_date_and_out_options` (spec 018, check 15): `feedback export [--date D] [--out DIR]` resolves only `database_url`.
 70. `test_cli_export_defaults_to_today_in_briefing_tz_and_default_dir` (spec 018, check 21): with no options the date is today in `BRIEFING_TZ` and the directory `~/.daily-briefing/feedback`.
-71. `test_pages_have_lang_landmarks_and_one_h1` and the other accessibility tests also render the 400 (`bad_request.html`), 503 (`unavailable.html`), login error and tasks error pages; `--focus` on `--surface` is checked at 3:1.
-72. `test_cli_delivers_by_verdict_after_persist`, `test_cli_delivery_failure_never_changes_exit_code`, `test_publish_schedules_briefing_delivery`, `test_run_page_lists_deliveries_with_retry_and_warning`, `test_runs_page_shows_delivery_summary`, `test_retry_requires_login_and_same_origin` (spec 017, checks 21 to 24); the accessibility tests also render the run page with failed and unknown deliveries.
-73. `test_deliver_steps_never_become_last_confirmed_step`: a `deliver` step is listed with the run but `last_confirmed_step` stays the last confirmed graph step (or none).
-74. `test_serve_refuses_non_loopback_host_outside_demo`: `serve --host 0.0.0.0` outside demo mode exits 2 with `serve refused: non_loopback_host`, resolves no secret and never starts uvicorn; a loader that ignores `resolve` is refused too.
-75. `test_serve_binds_any_host_in_demo_mode`: with `DEMO_MODE=true`, `serve --host 0.0.0.0` reaches uvicorn with that host.
-76. `test_demo_commands_resolve_no_secrets` and `test_demo_commands_refuse_without_demo_mode` (spec 019, checks 4 and 5): demo commands resolve nothing and refuse a `keychain:` reference before any work.
+71. `test_pages_have_lang_landmarks_and_one_h1`: every page (`all_pages` includes the 400 `bad_request.html`, 503 `unavailable.html`, login error and tasks error pages) has `lang="en"`, one `h1` and `main#main`; every signed-in page has one `header` and one `nav`.
+72. `test_nav_links_and_current_page`: the header nav links `/`, `/runs`, `/tasks` and `/memory`, and marks the current page `aria-current="page"` (Runs also on `/runs/<id>`).
+73. `test_every_input_has_a_label`: every control on every page, the error pages included, has a non-empty label.
+74. `test_every_button_has_an_accessible_name`: every button on every page, the error pages included, is named, and any `aria-label` starts with the visible text.
+75. `test_no_positive_tabindex_and_skip_link_present`: no positive `tabindex` on any page, the error pages included, and every signed-in page's first link is the `#main` skip link.
+76. `test_no_javascript_on_any_page`: no `<script` and no `on*=` attribute on any page, the error pages included.
+77. `test_token_pairs_meet_wcag_aa_in_both_themes`: `--focus` on `--surface` is checked at 3:1, with the other token pairs, in both themes.
+78. `test_cli_delivers_by_verdict_after_persist`, `test_cli_delivery_failure_never_changes_exit_code`, `test_publish_schedules_briefing_delivery`, `test_run_page_lists_deliveries_with_retry_and_warning`, `test_runs_page_shows_delivery_summary`, `test_retry_requires_login_and_same_origin` (spec 017, checks 21 to 24); the accessibility tests also render the run page with failed and unknown deliveries.
+79. `test_deliver_steps_never_become_last_confirmed_step`: a `deliver` step is listed with the run but `last_confirmed_step` stays the last confirmed graph step (or none).
+80. `test_serve_refuses_non_loopback_host_outside_demo`: `serve --host 0.0.0.0` outside demo mode exits 2 with `serve refused: non_loopback_host`, resolves no secret and never starts uvicorn; a loader that ignores `resolve` is refused too.
+81. `test_serve_binds_any_host_in_demo_mode`: with `DEMO_MODE=true`, `serve --host 0.0.0.0` reaches uvicorn with that host.
+82. `test_demo_commands_resolve_no_secrets` and `test_demo_commands_refuse_without_demo_mode` (spec 019, checks 4 and 5): demo commands resolve nothing and refuse a `keychain:` reference before any work.
 
 ## Out of scope
 - The eval command (Task 13), scheduling the job (launchd), HTTPS, multi-user.
