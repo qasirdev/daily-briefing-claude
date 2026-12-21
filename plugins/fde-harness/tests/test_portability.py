@@ -495,10 +495,10 @@ def test_standing_rules_template_is_project_neutral() -> None:
         assert specific not in lower, specific
 
 
-@pytest.mark.parametrize("text", ["{not json", '["test_command"]'])
-def test_malformed_config_is_reported_not_read_as_absent(foreign: Path, text: str) -> None:
+@pytest.mark.parametrize("raw", [b"{not json", b'["test_command"]', b"\xff\xfe"])
+def test_malformed_config_is_reported_not_read_as_absent(foreign: Path, raw: bytes) -> None:
     (foreign / ".claude").mkdir()
-    (foreign / ".claude" / "fde-harness.json").write_text(text)
+    (foreign / ".claude" / "fde-harness.json").write_bytes(raw)
     invalid = "fde-harness: invalid .claude/fde-harness.json"
     gate = run_hook(SCRIPTS / "hook_test_gate.py", foreign, {"stop_hook_active": False})
     assert (gate.returncode, gate.stderr) == (1, invalid + "\n")  # not the skip (exit 0)

@@ -158,9 +158,10 @@ def test_config_overrides_command(tmp_path: Path) -> None:
     assert load_test_command(tmp_path) == ["uv", "run", "pytest", "-q"]
 
 
-@pytest.mark.parametrize("text", ["{not json", "", "[1]", '"make check"', "null"])
-def test_malformed_config_file_is_reported_not_skipped(tmp_path: Path, text: str) -> None:
-    write_config(tmp_path, text)  # not JSON, or JSON that is not an object
+@pytest.mark.parametrize("raw", [b"{not json", b"", b"[1]", b'"make check"', b"null", b"\xff\xfe"])
+def test_malformed_config_file_is_reported_not_skipped(tmp_path: Path, raw: bytes) -> None:
+    (tmp_path / ".claude").mkdir()  # not JSON, JSON that is not an object, or not UTF-8
+    (tmp_path / ".claude" / "fde-harness.json").write_bytes(raw)
     with pytest.raises(InvalidConfig):
         load_test_command(tmp_path)
     runner = make_runner(root=tmp_path)

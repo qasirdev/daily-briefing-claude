@@ -259,11 +259,25 @@ jobs:
           }
           # Idempotent on re-run: a release that already exists (an earlier run or attempt
           # created it, then failed) gets its assets replaced instead of a second create.
+          existed=false
           publish() {
             if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+              existed=true
               gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
             else
               gh release create "$GITHUB_REF_NAME" "${args[@]}" "${files[@]}"
             fi
           }
+          # An interrupted create can leave a draft (gh creates a draft, uploads, then
+          # publishes): after the re-run's upload, publish it if it is still a draft.
+          undraft() {
+            local draft
+            draft="$(gh release view "$GITHUB_REF_NAME" --json isDraft -q .isDraft)" || return 1
+            if [[ "$draft" == "true" ]]; then
+              gh release edit "$GITHUB_REF_NAME" --draft=false
+            fi
+          }
           retry publish
+          if [[ "$existed" == "true" ]]; then
+            retry undraft
+          fi

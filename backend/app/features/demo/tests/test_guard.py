@@ -316,3 +316,22 @@ def test_non_demo_commands_refused_in_demo_mode(
     assert cli.main(full) == 2
     assert capsys.readouterr().err.strip() == f"{name} refused: demo_mode"
     assert not report.exists()
+
+
+def test_demo_migrate_checks_the_url_alembic_will_migrate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checked: list[str] = []
+
+    async def record(settings: Settings, expected_db: str = DEMO_DATABASE_NAME) -> None:
+        checked.append(settings.database_url)
+
+    monkeypatch.setattr(cli, "_check_demo_database", record)
+    monkeypatch.setattr(cli, "_migrate", lambda: None)
+    _logging_loader(monkeypatch)
+    other = "postgresql+psycopg://u:p@elsewhere:5432/other_db"
+    monkeypatch.setenv("TEST_DATABASE_URL", other)  # env.py would migrate this one
+    assert cli.main(["migrate"]) == 0
+    monkeypatch.delenv("TEST_DATABASE_URL")
+    assert cli.main(["migrate"]) == 0
+    assert checked == [other, DEMO_URL]

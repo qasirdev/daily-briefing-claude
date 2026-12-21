@@ -65,7 +65,7 @@ def load_config(root: Path) -> dict[str, Any]:
         text = path.read_text()
     except FileNotFoundError:
         return {}
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:  # unreadable, or not UTF-8
         raise InvalidConfig from exc
     try:
         data = json.loads(text)

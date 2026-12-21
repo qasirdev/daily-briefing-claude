@@ -233,7 +233,12 @@ def test_publish_uploads_with_clobber_when_the_release_exists() -> None:
     assert 'gh release create "$GITHUB_REF_NAME" "${args[@]}" "${files[@]}"' in create
 
 
-def _run_publish(tmp_path: Path, *, exists: bool, failures: int) -> tuple[int, list[str]]:
+DRAFT_QUERY = "release view v1.2.3 --json isDraft -q .isDraft"
+
+
+def _run_publish(
+    tmp_path: Path, *, exists: bool, failures: int, draft: bool = False
+) -> tuple[int, list[str]]:
     """Run the real publish script with stub `gh` and `sleep` on PATH: no network."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(parents=True)
@@ -244,6 +249,7 @@ def _run_publish(tmp_path: Path, *, exists: bool, failures: int) -> tuple[int, l
     gh.write_text(
         "#!/usr/bin/env bash\n"
         f'echo "$*" >> "{log}"\n'
+        f'if [[ "$2" == view && "$4" == --json ]]; then echo {str(draft).lower()}; exit 0; fi\n'
         f'if [[ "$2" == view ]]; then exit {0 if exists else 1}; fi\n'
         f'n=$(( $(cat "{count}") + 1 )); echo "$n" > "{count}"\n'
         f"if (( n <= {failures} )); then exit 1; fi\n"
@@ -283,9 +289,24 @@ def test_publish_script_retries_and_recovers_on_rerun(tmp_path: Path) -> None:
         "sleep 5",
         calls[0],
         calls[1],
+        DRAFT_QUERY,  # still a draft? no: nothing to edit
     ]
     assert calls[1].startswith("release upload v1.2.3 ") and calls[1].endswith("--clobber")
     code, calls = _run_publish(tmp_path / "down", exists=False, failures=9)
     assert code != 0  # three attempts, then the step fails
     assert sum(1 for c in calls if c.startswith("release create")) == 3
     assert [c for c in calls if c.startswith("sleep")] == ["sleep 5", "sleep 10"]
+
+
+def test_publish_rerun_publishes_a_release_left_as_a_draft(tmp_path: Path) -> None:
+    run = str(_release_step()["run"])
+    assert 'gh release view "$GITHUB_REF_NAME" --json isDraft -q .isDraft' in run
+    assert 'gh release edit "$GITHUB_REF_NAME" --draft=false' in run
+    assert re.search(r"^  retry undraft$", run, re.MULTILINE)  # inside the existed branch
+    code, calls = _run_publish(tmp_path / "draft", exists=True, failures=0, draft=True)
+    assert code == 0
+    assert [c.split()[1] for c in calls] == ["view", "upload", "view", "edit"]
+    assert calls[2] == DRAFT_QUERY
+    assert calls[3] == "release edit v1.2.3 --draft=false"
+    code, calls = _run_publish(tmp_path / "fresh", exists=False, failures=0, draft=True)
+    assert code == 0 and [c.split()[1] for c in calls] == ["view", "create"]  # no undraft

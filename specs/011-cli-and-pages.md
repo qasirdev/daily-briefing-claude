@@ -106,11 +106,17 @@ The scheduled `run` command that produces the day's briefing exactly once, the l
 75. `test_no_positive_tabindex_and_skip_link_present`: no positive `tabindex` on any page, the error pages included, and every signed-in page's first link is the `#main` skip link.
 76. `test_no_javascript_on_any_page`: no `<script` and no `on*=` attribute on any page, the error pages included.
 77. `test_token_pairs_meet_wcag_aa_in_both_themes`: `--focus` on `--surface` is checked at 3:1, with the other token pairs, in both themes.
-78. `test_cli_delivers_by_verdict_after_persist`, `test_cli_delivery_failure_never_changes_exit_code`, `test_publish_schedules_briefing_delivery`, `test_run_page_lists_deliveries_with_retry_and_warning`, `test_runs_page_shows_delivery_summary`, `test_retry_requires_login_and_same_origin` (spec 017, checks 21 to 24); the accessibility tests also render the run page with failed and unknown deliveries.
-79. `test_deliver_steps_never_become_last_confirmed_step`: a `deliver` step is listed with the run but `last_confirmed_step` stays the last confirmed graph step (or none).
-80. `test_serve_refuses_non_loopback_host_outside_demo`: `serve --host 0.0.0.0` outside demo mode exits 2 with `serve refused: non_loopback_host`, resolves no secret and never starts uvicorn; a loader that ignores `resolve` is refused too.
-81. `test_serve_binds_any_host_in_demo_mode`: with `DEMO_MODE=true`, `serve --host 0.0.0.0` reaches uvicorn with that host.
-82. `test_demo_commands_resolve_no_secrets` and `test_demo_commands_refuse_without_demo_mode` (spec 019, checks 4 and 5): demo commands resolve nothing and refuse a `keychain:` reference before any work.
+78. `test_cli_delivers_by_verdict_after_persist` (spec 017, check 24): after persist the CLI delivers the briefing for `allow`, a notice for `escalate` and nothing for `block`.
+79. `test_cli_delivery_failure_never_changes_exit_code` (spec 017, check 24): a raising delivery leaves the exit code and output intact and logs a code only.
+80. `test_publish_schedules_briefing_delivery` (spec 017, check 23): Publish schedules one `briefing` delivery after the 303; discard, a 409 and delivery off schedule nothing.
+81. `test_run_page_lists_deliveries_with_retry_and_warning` (spec 017, check 22): the run page lists the deliveries with Retry and the warning; the accessibility tests (checks 71 to 76) also render it with failed and unknown deliveries.
+82. `test_runs_page_shows_delivery_summary` (spec 017, check 22): `/runs` has the Delivery column.
+83. `test_retry_requires_login_and_same_origin` (spec 017, check 21): anonymous is 303 to `/login`; a missing or foreign Origin is 403.
+84. `test_deliver_steps_never_become_last_confirmed_step`: a `deliver` step is listed with the run but `last_confirmed_step` stays the last confirmed graph step (or none).
+85. `test_serve_refuses_non_loopback_host_outside_demo`: `serve --host 0.0.0.0` outside demo mode exits 2 with `serve refused: non_loopback_host`, resolves no secret and never starts uvicorn; a loader that ignores `resolve` is refused too.
+86. `test_serve_binds_any_host_in_demo_mode`: with `DEMO_MODE=true`, `serve --host 0.0.0.0` reaches uvicorn with that host.
+87. `test_demo_commands_resolve_no_secrets` (spec 019, check 4): demo commands resolve nothing and refuse a `keychain:` reference before any work.
+88. `test_demo_commands_refuse_without_demo_mode` (spec 019, check 5): `demo seed` and `demo run` refuse without `DEMO_MODE=true`.
 
 ## Out of scope
 - The eval command (Task 13), scheduling the job (launchd), HTTPS, multi-user.

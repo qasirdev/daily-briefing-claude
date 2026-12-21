@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
 import sys
 import uuid
 from collections.abc import AsyncIterator, Callable, Collection, Sequence
@@ -431,6 +432,12 @@ async def _demo_seed(settings: Settings) -> int:
     return 0
 
 
+def migration_database_url(settings: Settings) -> str:
+    """The URL `migrate` upgrades: the same choice as `db/migrations/env.py`
+    (`TEST_DATABASE_URL` when set, else the settings' `database_url`)."""
+    return os.environ.get("TEST_DATABASE_URL") or settings.database_url
+
+
 async def _check_demo_database(settings: Settings, expected_db: str = DEMO_DATABASE_NAME) -> None:
     """The server, not the URL, must confirm the connection reached `expected_db`."""
     engine = make_engine(settings.database_url)
@@ -642,7 +649,10 @@ def _dispatch(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         # Only to run the demo guard; nothing is resolved.
         migrate_settings = load_settings(resolve=demo_guarded(()))
         if migrate_settings.demo_mode:  # the server confirms `briefing_demo` before any DDL
-            asyncio.run(_check_demo_database(migrate_settings))
+            target = migration_database_url(migrate_settings)  # the URL alembic will use
+            asyncio.run(
+                _check_demo_database(migrate_settings.model_copy(update={"database_url": target}))
+            )
         _migrate()
         return 0
     if args.command == "feedback":
