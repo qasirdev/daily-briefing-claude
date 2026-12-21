@@ -20,6 +20,7 @@ Skills (`skills/`):
 - `adr`: writes `docs/adr/<NNNN>-<slug>.md`.
 - `eval-writer`: drafts a golden eval case from a `*.shape.jsonl` feedback export (invented data only).
 - `review`: runs both reviewers in parallel and prints a verdict for the PR body.
+- `release-check`: the human's checklist before pushing a release tag, and the attestation checks after (never tags or releases).
 
 Scripts: `scaffold.py` (numbering and feature folders), `check_context_budget.py` (line limits for `CLAUDE.md`, `AGENTS.md` and rules), `check_pinned_actions.py` (CI actions pinned to SHAs). Templates for specs, feature `AGENTS.md` and ADRs are in `templates/`.
 

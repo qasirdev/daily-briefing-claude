@@ -1,0 +1,239 @@
+name: release
+
+# Tag-triggered release (spec 020, design §11.8): the demo image (GHCR), the source archive and
+# the plugin archive, each with a CycloneDX SBOM, SLSA provenance and an SBOM attestation.
+# Jobs are split by privilege. Attestations need a public repo; the owner pushes the tags.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency: release-${{ github.ref }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      plugin_version: ${{ steps.version.outputs.plugin_version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Defence in depth beside the release-check skill: release only commits already on main.
+      - name: Check the tag's commit is on main
+        shell: bash
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "release: the tagged commit is not on main" >&2
+            exit 1
+          fi
+      - name: Read and check the versions
+        id: version
+        shell: bash
+        run: |
+          version="$GITHUB_REF_NAME"
+          if [[ ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "release: the tag is not vMAJOR.MINOR.PATCH[-PRERELEASE]" >&2
+            exit 1
+          fi
+          plugin_version="$(jq -r .version plugins/fde-harness/.claude-plugin/plugin.json)"
+          if [[ ! "$plugin_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "release: the plugin.json version is not MAJOR.MINOR.PATCH" >&2
+            exit 1
+          fi
+          {
+            echo "version=$version"
+            echo "plugin_version=$plugin_version"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "VERSION=$version"
+            echo "PLUGIN_VERSION=$plugin_version"
+          } >> "$GITHUB_ENV"
+      - name: Source and plugin archives
+        run: |
+          mkdir -p dist
+          git archive --format=tar.gz --prefix="daily-briefing-claude-${VERSION}/" \
+            -o "dist/daily-briefing-claude-${VERSION}-src.tar.gz" HEAD
+          git archive --format=tar.gz --prefix="fde-harness-${PLUGIN_VERSION}/" \
+            -o "dist/fde-harness-${PLUGIN_VERSION}.tar.gz" HEAD:plugins/fde-harness
+      - name: Demo image (tarball)
+        run: |
+          mkdir -p image
+          docker build --provenance=false \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --label "org.opencontainers.image.version=${VERSION}" \
+            --tag "daily-briefing-demo:${VERSION}" .
+          docker save --output image/image.tar "daily-briefing-demo:${VERSION}"
+      # syft from a pinned, checksum-verified release with retries (spec 020, carry F1).
+      - name: Install syft
+        shell: bash
+        run: |
+          syft_path="$(scripts/install_syft.sh)"
+          dirname "$syft_path" >> "$GITHUB_PATH"
+      - name: SBOMs (CycloneDX)
+        env:
+          SYFT_CHECK_FOR_APP_UPDATE: "false"
+        run: |
+          mkdir -p "$RUNNER_TEMP/src" "$RUNNER_TEMP/plugin"
+          tar -xzf "dist/daily-briefing-claude-${VERSION}-src.tar.gz" -C "$RUNNER_TEMP/src"
+          tar -xzf "dist/fde-harness-${PLUGIN_VERSION}.tar.gz" -C "$RUNNER_TEMP/plugin"
+          syft scan "dir:$RUNNER_TEMP/src" \
+            -o cyclonedx-json="dist/daily-briefing-claude-${VERSION}-src.cdx.json"
+          syft scan "dir:$RUNNER_TEMP/plugin" \
+            -o cyclonedx-json="dist/fde-harness-${PLUGIN_VERSION}.cdx.json"
+          syft scan "docker-archive:image/image.tar" \
+            -o cyclonedx-json="dist/daily-briefing-demo-${VERSION}.cdx.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image
+          path: image/image.tar
+          if-no-files-found: error
+          retention-days: 7
+
+  push-image:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    env:
+      IMAGE: ghcr.io/qasirdev/daily-briefing-demo
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+          path: image
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push the image
+        id: push
+        shell: bash
+        run: |
+          docker load --input image/image.tar
+          docker tag "daily-briefing-demo:${VERSION}" "$IMAGE:$VERSION"
+          docker push "$IMAGE:$VERSION"
+          digest="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)"
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "release: could not read the pushed image digest" >&2
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+  attest:
+    needs: [build, push-image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+      packages: write # only for push-to-registry of the image attestations to GHCR
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      PLUGIN_VERSION: ${{ needs.build.outputs.plugin_version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: dist
+      # push-to-registry reads the registry credentials from the Docker config.
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Provenance, source archive
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/daily-briefing-claude-${{ env.VERSION }}-src.tar.gz
+      - name: Provenance, plugin archive
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/fde-harness-${{ env.PLUGIN_VERSION }}.tar.gz
+      - name: Provenance, demo image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/qasirdev/daily-briefing-demo
+          subject-digest: ${{ needs.push-image.outputs.digest }}
+          push-to-registry: true
+      - name: SBOM, source archive
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/daily-briefing-claude-${{ env.VERSION }}-src.tar.gz
+          sbom-path: dist/daily-briefing-claude-${{ env.VERSION }}-src.cdx.json
+      - name: SBOM, plugin archive
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/fde-harness-${{ env.PLUGIN_VERSION }}.tar.gz
+          sbom-path: dist/fde-harness-${{ env.PLUGIN_VERSION }}.cdx.json
+      - name: SBOM, demo image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/qasirdev/daily-briefing-demo
+          subject-digest: ${{ needs.push-image.outputs.digest }}
+          sbom-path: dist/daily-briefing-demo-${{ env.VERSION }}.cdx.json
+          push-to-registry: true
+
+  publish:
+    needs: [build, attest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.build.outputs.version }}
+      PLUGIN_VERSION: ${{ needs.build.outputs.plugin_version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: dist
+      - name: Create the GitHub release
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          Demo image: ghcr.io/qasirdev/daily-briefing-demo:${VERSION}. Source and plugin
+          archives are attached, each with its CycloneDX SBOM. Every artifact carries SLSA
+          provenance and an SBOM attestation. Verify with:
+
+              gh attestation verify daily-briefing-claude-${VERSION}-src.tar.gz --repo ${GH_REPO}
+              gh attestation verify fde-harness-${PLUGIN_VERSION}.tar.gz --repo ${GH_REPO}
+              gh attestation verify oci://ghcr.io/qasirdev/daily-briefing-demo:${VERSION} --repo ${GH_REPO}
+
+          Changes: see CHANGELOG.md.
+          EOF
+          args=(--verify-tag --notes-file "$RUNNER_TEMP/notes.md" --title "$VERSION")
+          if [[ "$VERSION" == *-* ]]; then
+            args+=(--prerelease)  # vX.Y.Z-PRE never becomes the latest release
+          fi
+          gh release create "$GITHUB_REF_NAME" "${args[@]}" \
+            "dist/daily-briefing-claude-${VERSION}-src.tar.gz" \
+            "dist/fde-harness-${PLUGIN_VERSION}.tar.gz" \
+            "dist/daily-briefing-claude-${VERSION}-src.cdx.json" \
+            "dist/fde-harness-${PLUGIN_VERSION}.cdx.json" \
+            "dist/daily-briefing-demo-${VERSION}.cdx.json"
