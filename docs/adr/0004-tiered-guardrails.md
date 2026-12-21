@@ -16,8 +16,8 @@ We will review each draft in tiers, as graph nodes, and record every decision wi
 ([spec 013](../../specs/013-guardrails.md)).
 1. **Rules first.** Free and explainable: an imperative action in a suggested item, or a URL, email or phone
    absent from the cited sources. A fixable hit goes to repair while attempts remain.
-2. **One classifier call** reviews all items and proposals. `LLM_CLASSIFIER_MODEL` is a different provider from the
-   briefing chain and from the judge.
+2. **One classifier call** reviews all items and proposals. `LLM_CLASSIFIER_MODEL` must be a different model from
+   the briefing chain and from the judge; its default happens to be a different provider.
 3. **The judge** decides only entries the classifier calls `unsure`, plus items citing a source flagged
    `instruction_like` (`test_flagged_source_ok_forces_judge`).
 `decide` returns `allow`, `repair`, `escalate` or `block`. If the classifier or judge is unavailable, or the judge

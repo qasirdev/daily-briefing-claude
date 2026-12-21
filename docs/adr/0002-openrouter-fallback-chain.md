@@ -8,8 +8,7 @@ Accepted
 ## Context
 Every model call (briefing, classifier, judge) needs a provider, a bounded cost and a way to survive one model
 being down. The Phase 1 design mirrored the owner's earlier app: OpenRouter with a free primary and a small paid
-fallback, and a target below $0.05 per run
-([design section 3](../superpowers/specs/2026-12-12-phase-1-thin-briefing-design.md)). The design lists no
+fallback ([design section 3](../superpowers/specs/2026-12-12-phase-1-thin-briefing-design.md)), with a target below $0.05 per run (design section 2, Goals). The design lists no
 formal "approaches" table for this decision; the alternatives below are the ones it names or rules out.
 
 ## Decision
@@ -34,7 +33,7 @@ Alternatives considered:
   the exception class and HTTP status only (`test_error_has_no_prompt_text`).
 - Cost is read from OpenRouter's `usage.cost` and stored per run. A fallback is billed at its own price, so a
   run served by `openai/gpt-4o-mini` costs money although the primary is `:free` (design section 7).
-- Per-run limits (10 calls, $0.05, 300 s) count classifier and judge calls too ([spec 009](../../specs/009-runs.md)).
+- Per-run limits (10 calls, $0.05, 300 s) count classifier and judge calls too (Phase 2 design section 3; [spec 009](../../specs/009-runs.md); counters carry across a resume, `test_run_timeout_resume_carries_counters`).
 - Privacy is a setting: with `deny`, free endpoints that log prompts are skipped and the paid fallback answers.
 - Tests and offline evals never need a key: `FakeLlm` replays replies in order (`test_fake_llm_replays_in_order_and_runs_out`).
 

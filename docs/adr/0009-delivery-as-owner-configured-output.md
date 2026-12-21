@@ -18,7 +18,8 @@ already-validated briefing, so the model can never choose a recipient or add con
 ## Decision
 We will treat delivery to an owner-configured destination as output, not an agent send, and ship it off by default
 ([spec 017](../../specs/017-delivery.md)). Configuring a channel is the approval. The one-sentence amendment to rule 5
-is in its own draft PR (#33), which only the owner merges. Until it merges and a channel is configured, nothing is sent.
+is in its own draft PR (#33), which only the owner merges. The code gate is `DELIVERY_CHANNELS`, empty by default, so nothing is sent until a channel is configured. Waiting
+for #33 before configuring one is the owner's process commitment, not a code gate.
 - Settings fix one address and one webhook. `DELIVERY_CHANNELS` is empty by default (`test_delivery_off_by_default`).
 - Email is `text/plain` only. Every string from the briefing goes through `screening.screen_text`, then escaping.
   Slack text escapes `&`, `<` and `>`, and the payload sets `link_names: false`, `parse: "none"` and both unfurl flags to false
@@ -37,11 +38,11 @@ Alternatives considered (design section 4):
 
 ## Consequences
 - The briefing reaches the owner without opening the app, and the model has no way to choose a recipient.
-- Until the owner decides on PR #33 this ADR stays Proposed and the code stays off. If the amendment is declined, delivery stays disabled.
+- Until the owner decides on PR #33 this ADR stays Proposed. The code is off only while `DELIVERY_CHANNELS` stays empty.
 - Delivery adds secrets and a send path, so it carries its own failure rows, Retry and warnings.
 - An `unknown` row means a message may or may not have arrived. Retry warns that it can arrive twice.
 - A sender that crashes after its claim leaves a `pending` row. That row is made `unknown` whatever its age and
-  never resent (spec 017). The same rule means a reconcile that runs between a live sender's committed claim and
+  never resent (spec 017). A consequence of the spec 017 claim and re-lock rules (carry C2), recorded in the PR #34 review: a reconcile that runs between a live sender's committed claim and
   its re-lock can mark the row `unknown` and show a "may already have been delivered" warning that is false; the sender then
   finds the row no longer `pending` and sends nothing.
 - A bare URL already in a cited source may still be auto-linked by a client; the guarantee is no disguised links, mentions or markup (design section 11.7).

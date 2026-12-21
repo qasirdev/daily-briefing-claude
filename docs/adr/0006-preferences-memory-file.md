@@ -15,7 +15,7 @@ text, and its contents are instructions-like, so it must not be able to override
 We will keep preferences in one plain file, `preferences.md`, in `MEMORY_DIR` (default
 `~/.daily-briefing/memory`), outside the repo and never committed ([spec 015](../../specs/015-memory.md)).
 - Each run reads it once, up to 4096 bytes, with control and format characters removed, and keeps the snapshot
-  in the graph state, so a resumed run does not re-read it (`test_oversized_file_cut_at_line_within_4kb`).
+  in the graph state, so a resumed run does not re-read it (`test_preferences_kept_in_state_for_resume`). The cap is covered by `test_oversized_file_cut_at_line_within_4kb`.
 - The text goes to the model in its own `<user_preferences>` block, outside the untrusted-data block, with a
   fixed line that preferences shape tone, order and focus only and never override the rules.
 - A missing file means no preferences and is not degraded. An unreadable file degrades the run with `memory=degraded`

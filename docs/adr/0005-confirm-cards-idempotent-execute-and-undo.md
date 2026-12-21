@@ -7,8 +7,8 @@ Accepted
 
 ## Context
 Rule 5 says the agent proposes and the owner approves; any write goes through a confirm card. Phase 2 let the
-model suggest up to 5 changes to the owner's own tasks (`create_task`, `update_task`, `complete_task`) and one
-`remember` line. Writes may be repeated by a double click, a retry, or a lost response, and rule 7 requires them to
+model suggest up to 5 proposals in total (`MAX_PROPOSALS`): changes to the owner's own tasks (`create_task`,
+`update_task`, `complete_task`) or a `remember` line. Writes may be repeated by a double click, a retry, or a lost response, and rule 7 requires them to
 be safe to repeat ([design section 3](../superpowers/specs/2026-12-13-phase-2-guardrails-approvals-design.md)).
 
 ## Decision
@@ -29,7 +29,7 @@ Alternatives considered:
   client there, which breaks least privilege ([ADR 0003](0003-keychain-references-and-least-privilege.md)).
   A held briefing is instead a persisted `needs_review` state.
 - **Proposing calendar writes or sends.** Excluded by the design: the agent may propose changes to the owner's
-  own tasks and one memory line only.
+  own tasks and memory lines only, at most 5 proposals in total.
 
 ## Consequences
 - The web process executes database writes and the memory write only. It never needs the model key, and the agent

@@ -27,7 +27,7 @@ The CI `claude-review` job is skipped, because the repo has no Anthropic API key
 locally, by a reviewer started with fresh context, which posts the verdict comment. Phase 1 design section 3 records this as
 "local fresh-context reviewer only".
 
-Alternatives considered:
+Alternatives considered (inferred; the design records none for this decision):
 - **Merge on green CI alone.** Rejected by rule 10: nothing independent would have looked at the diff.
 - **The owner reviews every PR.** Kept as the fallback for `unsure`, `not-done` and owner-only PRs, but not the default path.
 - **The CI Claude review as the gate.** Not available without a key, so it is skipped and cannot be the gate.
@@ -43,4 +43,5 @@ Alternatives considered:
 
 ## References
 - Merged: PR #3 (design), PR #4 (merge gate for green checks and a head-pinned reviewer approve).
-- Specs: [000 standing rules](../../specs/000-standing-rules.md) (rules 10 and 11), [021](../../specs/021-plugin.md).
+- Code and tests: [merge_gate.py](../../plugins/fde-harness/scripts/merge_gate.py), [test_merge_gate.py](../../plugins/fde-harness/tests/test_merge_gate.py).
+- Specs and design: [000 standing rules](../../specs/000-standing-rules.md) (rules 10 and 11), Phase 1 design section 3 (linked above).
