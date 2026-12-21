@@ -1,4 +1,4 @@
-# Never in the demo image (design §11.12; pinned by demo/tests/test_container.py).
+# Never in the demo image (design §11.12, extended by spec 019; pinned by demo/tests/test_container.py).
 .git
 .env
 .env.*
@@ -12,3 +12,6 @@ docs/assets/
 .pytest_cache/
 sbom.*.json
 node_modules/
+.devdb/
+eval-report.json
+.claude/

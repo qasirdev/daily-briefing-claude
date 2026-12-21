@@ -18,7 +18,7 @@ static files. Other features add routes and templates. Spec: `specs/004-web.md`.
 - `create_app(settings, sessionmaker | None) -> FastAPI`; raises `RuntimeError` without
   `APP_ACCESS_TOKEN` and `SESSION_SECRET`. Sessionmaker is on `app.state.sessionmaker`.
 - Secrets: token >= 16 chars, session secret >= 32; `ALLOWED_HOSTS` gates Host and Origin.
-- `demo_mode`: `create_app` runs `demo.guard.check_demo_settings` first (`DemoRefused`) and generates the session secret per start (`secrets.token_urlsafe(32)`); `app.state.memory` uses `DEMO_MEMORY_DIR`. Outside demo mode the public demo token is refused (`RuntimeError`).
+- `demo_mode`: `create_app` runs `demo.guard.check_demo_settings` first (`DemoRefused`) and generates the session secret per start (`secrets.token_urlsafe(32)`); its lifespan first runs `check_current_database(session, expected_db)` (keyword, default `briefing_demo`), so the app refuses to start on another database; `app.state.memory` uses `DEMO_MEMORY_DIR`. Outside demo mode the public demo token is refused (`RuntimeError`).
 - `require_user`: `/api/*` gets 401, other paths a 303 to `/login`.
 - `same_origin`: put it on every non-GET route; Origin, else Referer: http(s),
   hostname in `ALLOWED_HOSTS`, netloc equals `Host`; malformed or missing gives 403.

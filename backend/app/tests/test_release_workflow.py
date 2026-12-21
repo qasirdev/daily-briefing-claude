@@ -2,6 +2,7 @@
 
 import re
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -189,3 +190,102 @@ def test_release_uses_install_syft_script() -> None:
     assert "scripts/install_syft.sh" in runs
     assert runs.count("-o cyclonedx-json=") == 3
     assert "anchore/" not in RELEASE.read_text(encoding="utf-8")
+
+
+RETRY_LOOP = ("for attempt in 1 2 3; do", 'if "$@"; then return 0; fi')
+
+
+def _release_step() -> dict[str, Any]:
+    return next(s for s in _steps("publish") if "gh release create" in str(s.get("run", "")))
+
+
+def test_publish_gives_the_write_token_only_to_the_release_step() -> None:
+    publish = _workflow()["jobs"]["publish"]
+    assert "GH_TOKEN" not in publish.get("env", {})  # not job-level
+    others = [s for s in publish["steps"] if "gh release create" not in str(s.get("run", ""))]
+    assert others  # the artifact download
+    for step in others:
+        assert "GH_TOKEN" not in step.get("env", {}), step.get("name")
+        assert "token" not in str(step.get("with", {})), step.get("name")
+    assert _release_step()["env"] == {"GH_TOKEN": "${{ github.token }}"}
+
+
+def test_release_network_writes_retry_three_times_with_backoff() -> None:
+    push = next(s for s in _steps("push-image") if "docker push" in str(s.get("run", "")))
+    for step in (push, _release_step()):
+        run = str(step["run"])
+        assert step.get("shell") == "bash"
+        assert "retry() {" in run and all(part in run for part in RETRY_LOOP)
+        assert "sleep $(( attempt * 5 ))" in run
+        assert "uses" not in step  # a bash loop, no new action
+    push_run = str(push["run"])
+    assert 'retry docker push "$IMAGE:$VERSION"' in push_run
+    assert '"$(retry docker buildx imagetools inspect "$IMAGE:$VERSION"' in push_run
+    assert "\n          retry publish" in RELEASE.read_text(encoding="utf-8")
+
+
+def test_publish_uploads_with_clobber_when_the_release_exists() -> None:
+    run = str(_release_step()["run"])
+    exists = 'if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then'
+    assert exists in run
+    upload, create = run.split(exists, 1)[1].split("else", 1)
+    assert 'gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber' in upload
+    assert 'gh release create "$GITHUB_REF_NAME" "${args[@]}" "${files[@]}"' in create
+
+
+def _run_publish(tmp_path: Path, *, exists: bool, failures: int) -> tuple[int, list[str]]:
+    """Run the real publish script with stub `gh` and `sleep` on PATH: no network."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(parents=True)
+    log = tmp_path / "gh.log"
+    count = tmp_path / "count"
+    count.write_text("0")
+    gh = bin_dir / "gh"
+    gh.write_text(
+        "#!/usr/bin/env bash\n"
+        f'echo "$*" >> "{log}"\n'
+        f'if [[ "$2" == view ]]; then exit {0 if exists else 1}; fi\n'
+        f'n=$(( $(cat "{count}") + 1 )); echo "$n" > "{count}"\n'
+        f"if (( n <= {failures} )); then exit 1; fi\n"
+    )
+    sleep = bin_dir / "sleep"
+    sleep.write_text(f'#!/usr/bin/env bash\necho "sleep $*" >> "{log}"\n')
+    for stub in (gh, sleep):
+        stub.chmod(0o755)
+    env = {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "RUNNER_TEMP": str(tmp_path),
+        "VERSION": "v1.2.3",
+        "PLUGIN_VERSION": "0.2.0",
+        "GH_REPO": "example/repo",
+        "GITHUB_REF_NAME": "v1.2.3",
+    }
+    done = subprocess.run(  # noqa: S603 - bash with a fixed script from the workflow
+        ["bash", "-eo", "pipefail", "-c", str(_release_step()["run"])],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return done.returncode, log.read_text().splitlines()
+
+
+def test_publish_script_retries_and_recovers_on_rerun(tmp_path: Path) -> None:
+    code, calls = _run_publish(tmp_path / "fresh", exists=False, failures=0)
+    assert code == 0
+    assert [c.split()[1] for c in calls] == ["view", "create"]
+    assert "--verify-tag" in calls[1] and calls[1].count(".cdx.json") == 3
+    code, calls = _run_publish(tmp_path / "rerun", exists=True, failures=1)
+    assert code == 0  # an existing release: upload --clobber, retried after one failure
+    assert calls == [
+        calls[0],
+        calls[1],
+        "sleep 5",
+        calls[0],
+        calls[1],
+    ]
+    assert calls[1].startswith("release upload v1.2.3 ") and calls[1].endswith("--clobber")
+    code, calls = _run_publish(tmp_path / "down", exists=False, failures=9)
+    assert code != 0  # three attempts, then the step fails
+    assert sum(1 for c in calls if c.startswith("release create")) == 3
+    assert [c for c in calls if c.startswith("sleep")] == ["sleep 5", "sleep 10"]

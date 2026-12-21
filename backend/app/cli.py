@@ -103,6 +103,27 @@ def demo_guarded(base: Collection[str] | Resolve) -> Resolve:
     return resolve
 
 
+class CommandRefused(Exception):
+    """A command refused before any secret is resolved (fixed codes, never a value)."""
+
+    def __init__(self, command: str, code: str) -> None:
+        super().__init__(f"{command} refused: {code}")
+        self.command = command
+        self.code = code
+
+
+def refuse_in_demo(command: str, base: Collection[str] | Resolve) -> Resolve:
+    """Non-demo commands (they reach real secrets and services) refuse `DEMO_MODE=true`
+    on the raw settings, before any secret is resolved (spec 019)."""
+
+    def resolve(settings: Settings) -> Collection[str]:
+        if settings.demo_mode:
+            raise CommandRefused(command, "demo_mode")
+        return base(settings) if callable(base) else base
+
+    return resolve
+
+
 def serve_resolve(host: str) -> Resolve:
     """A non-loopback host outside demo mode resolves nothing: the command is refused next."""
     return demo_guarded(serve_secrets if host == LOOPBACK else ())
@@ -403,6 +424,16 @@ async def _demo_seed(settings: Settings) -> int:
     return 0
 
 
+async def _check_demo_database(settings: Settings, expected_db: str = DEMO_DATABASE_NAME) -> None:
+    """The server, not the URL, must confirm the connection reached `expected_db`."""
+    engine = make_engine(settings.database_url)
+    try:
+        async with make_sessionmaker(engine)() as session:
+            await check_current_database(session, expected_db)
+    finally:
+        await engine.dispose()
+
+
 async def _demo_run(
     settings: Settings, today: date, *, expected_db: str = DEMO_DATABASE_NAME
 ) -> int:
@@ -413,12 +444,7 @@ async def _demo_run(
     from backend.app.features.demo.replay import DEMO_RECORDING, role_llms
     from backend.app.features.demo.seed import demo_calendar
 
-    engine = make_engine(settings.database_url)
-    try:
-        async with make_sessionmaker(engine)() as session:
-            await check_current_database(session, expected_db)
-    finally:
-        await engine.dispose()
+    await _check_demo_database(settings, expected_db)
     tz = settings.briefing_tz
     roles = role_llms(DEMO_RECORDING, today=today)
     async with build_deps(settings, roles=roles, calendar=demo_calendar(today, tz)) as ctx:
@@ -564,6 +590,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except DemoRefused as exc:  # a fixed code, never a value
         print(f"demo refused: {exc.code}", file=sys.stderr)
         return 2
+    except CommandRefused as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
 
 
 def _demo(args: argparse.Namespace) -> int:
@@ -590,7 +619,10 @@ def _dispatch(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         live_settings = None
         if args.live:
             # Refuse a bad model set before any secret is resolved or client is built.
-            refusal = _refusal(load_settings(resolve=()))
+            unresolved = load_settings(resolve=())
+            if unresolved.demo_mode:
+                raise CommandRefused("eval --live", "demo_mode")
+            refusal = _refusal(unresolved)
             if refusal is not None:
                 print(f"eval refused: {refusal}", file=sys.stderr)
                 return 1
@@ -601,11 +633,18 @@ def _dispatch(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             print(f"eval refused: {exc}", file=sys.stderr)
             return 1
     if args.command == "migrate":
-        load_settings(resolve=demo_guarded(()))  # only to run the demo guard; nothing resolved
+        # Only to run the demo guard; nothing is resolved.
+        migrate_settings = load_settings(resolve=demo_guarded(()))
+        if migrate_settings.demo_mode:  # the server confirms `briefing_demo` before any DDL
+            asyncio.run(_check_demo_database(migrate_settings))
         _migrate()
         return 0
     if args.command == "feedback":
-        feedback_settings = load_settings(resolve=FEEDBACK_SECRETS)
+        feedback_settings = load_settings(
+            resolve=refuse_in_demo("feedback export", FEEDBACK_SECRETS)
+        )
+        if feedback_settings.demo_mode:  # a loader that ignored `resolve`
+            raise CommandRefused("feedback export", "demo_mode")
         day = args.date or datetime.now(ZoneInfo(feedback_settings.briefing_tz)).date()
         try:
             return asyncio.run(_feedback_export(feedback_settings, day, args.out))
@@ -613,11 +652,13 @@ def _dispatch(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             print("error: database_unavailable", file=sys.stderr)
             return 1
     if args.command == "google-auth":
-        settings = load_settings(resolve=GOOGLE_AUTH_SECRETS)
+        settings = load_settings(resolve=refuse_in_demo("google-auth", GOOGLE_AUTH_SECRETS))
     elif args.command == "serve":
         settings = load_settings(resolve=serve_resolve(args.host))
     else:
-        settings = load_settings(resolve=run_secrets)
+        settings = load_settings(resolve=refuse_in_demo("run", run_secrets))
+    if args.command in ("run", "google-auth") and settings.demo_mode:
+        raise CommandRefused(args.command, "demo_mode")  # a loader that ignored `resolve`
     if args.command == "run":
         try:
             return asyncio.run(_run(settings, args.date, args.resume, args.force))

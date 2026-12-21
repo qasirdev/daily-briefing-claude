@@ -131,10 +131,19 @@ jobs:
         id: push
         shell: bash
         run: |
+          retry() {  # 3 tries, backoff 5 s then 10 s (rule 7); no new action
+            local attempt
+            for attempt in 1 2 3; do
+              if "$@"; then return 0; fi
+              if (( attempt < 3 )); then sleep $(( attempt * 5 )); fi
+            done
+            echo "release: $1 failed after 3 attempts" >&2
+            return 1
+          }
           docker load --input image/image.tar
           docker tag "daily-briefing-demo:${VERSION}" "$IMAGE:$VERSION"
-          docker push "$IMAGE:$VERSION"
-          digest="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)"
+          retry docker push "$IMAGE:$VERSION"  # a re-push of the same image gives the same digest
+          digest="$(retry docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)"
           if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
             echo "release: could not read the pushed image digest" >&2
             exit 1
@@ -205,7 +214,6 @@ jobs:
       contents: write
     env:
       GH_REPO: ${{ github.repository }}
-      GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.build.outputs.version }}
       PLUGIN_VERSION: ${{ needs.build.outputs.plugin_version }}
     steps:
@@ -215,6 +223,8 @@ jobs:
           path: dist
       - name: Create the GitHub release
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }} # contents: write, for this step only (rule 12)
         run: |
           cat > "$RUNNER_TEMP/notes.md" <<EOF
           Demo image: ghcr.io/qasirdev/daily-briefing-demo:${VERSION}. Source and plugin
@@ -231,9 +241,29 @@ jobs:
           if [[ "$VERSION" == *-* ]]; then
             args+=(--prerelease)  # vX.Y.Z-PRE never becomes the latest release
           fi
-          gh release create "$GITHUB_REF_NAME" "${args[@]}" \
-            "dist/daily-briefing-claude-${VERSION}-src.tar.gz" \
-            "dist/fde-harness-${PLUGIN_VERSION}.tar.gz" \
-            "dist/daily-briefing-claude-${VERSION}-src.cdx.json" \
-            "dist/fde-harness-${PLUGIN_VERSION}.cdx.json" \
+          files=(
+            "dist/daily-briefing-claude-${VERSION}-src.tar.gz"
+            "dist/fde-harness-${PLUGIN_VERSION}.tar.gz"
+            "dist/daily-briefing-claude-${VERSION}-src.cdx.json"
+            "dist/fde-harness-${PLUGIN_VERSION}.cdx.json"
             "dist/daily-briefing-demo-${VERSION}.cdx.json"
+          )
+          retry() {  # 3 tries, backoff 5 s then 10 s (rule 7); no new action
+            local attempt
+            for attempt in 1 2 3; do
+              if "$@"; then return 0; fi
+              if (( attempt < 3 )); then sleep $(( attempt * 5 )); fi
+            done
+            echo "release: $1 failed after 3 attempts" >&2
+            return 1
+          }
+          # Idempotent on re-run: a release that already exists (an earlier run or attempt
+          # created it, then failed) gets its assets replaced instead of a second create.
+          publish() {
+            if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+              gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
+            else
+              gh release create "$GITHUB_REF_NAME" "${args[@]}" "${files[@]}"
+            fi
+          }
+          retry publish
