@@ -10,6 +10,7 @@ Personal daily-briefing app, built with the `fde-harness` Claude Code plugin
 - `backend/app/features/delivery/`: owner-configured email/Slack delivery (off by default), Retry
 - `backend/app/features/demo/`, `Dockerfile`, `deploy/demo/`: offline demo with invented data (`make demo`, CI `stranger` job)
 - `plugins/fde-harness/`: the harness (hooks, git pre-commit hook, agents, skills)
+- `docs/adr/`: architecture decision records
 - `specs/`: one spec per feature; `specs/000-standing-rules.md` applies to all
 - `.claude/rules/`: path-scoped rules (Python, GitHub Actions)
 - `.github/workflows/ci.yml`: check, secrets, supply-chain, stranger, plugin jobs; `evals.yml`: eval gate; `release.yml`: attested release on `v*` tags (owner pushes tags)
