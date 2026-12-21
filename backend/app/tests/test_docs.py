@@ -13,6 +13,10 @@ ID = re.compile(r"\bI(\d+)\b")
 
 
 def test_readme_reliability_claims_are_in_matrix() -> None:
+    _assert_reliability_claims_in_matrix()
+
+
+def _assert_reliability_claims_in_matrix() -> None:
     text = README.read_text(encoding="utf-8")
     assert text.count(START) == 1 and text.count(END) == 1
     section = text.split(START, 1)[1].split(END, 1)[0]
@@ -163,7 +167,7 @@ def _matrix_rows() -> dict[str, str]:
 
 def test_readme_has_no_unbacked_reliability_claims() -> None:
     # Each claim names one matrix row (check 5); a delivery claim names a row with a delivery test.
-    test_readme_reliability_claims_are_in_matrix()
+    _assert_reliability_claims_in_matrix()
     section = README.read_text(encoding="utf-8").split(START, 1)[1].split(END, 1)[0]
     rows = _matrix_rows()
     delivery_claims = [line for line in section.splitlines() if "deliver" in line.lower()]

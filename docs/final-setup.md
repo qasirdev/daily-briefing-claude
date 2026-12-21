@@ -187,16 +187,17 @@ by default, and the code never sends anything while `DELIVERY_CHANNELS` is empty
    Each secret is resolved only when its channel is enabled.
 4. Restart the web app so web Publish delivers too: re-run `scripts/install_launchd.sh` (it boots both jobs out and loads
    them again; pass `--at HH:MM` again if you used it).
-5. A test send. A held briefing is the safest first message: it sends only the fixed notice
-   `1 briefing held for review on <date>. Open the app to review it.`, with no item text. Run `make run` (or
-   `uv run python -m backend.app.cli run --force` for a day that already has a run; a new run delivers again). It prints
-   `delivery: <channel> <kind> <status>`. A held run sends the notice; press Publish on `/` and the briefing follows. An
-   `allow` run sends the briefing at once. Check that it arrived, and see the rows on `/runs/<id>#deliveries`.
+5. A test send. Run `make run` (or `uv run python -m backend.app.cli run --force` for a day that already has a run; a
+   new run delivers again). It prints `delivery: <channel> <kind> <status>`. The verdict decides what is sent: an `allow`
+   run sends the briefing at once. If the run is held, only the fixed notice
+   `1 briefing held for review on <date>. Open the app to review it.` is sent, with no item text; press Publish on `/`
+   and the briefing follows. Check that it arrived, and see the rows on `/runs/<id>#deliveries`.
 6. Retry. A row that `failed`, or is `unknown` (the server may have taken it before the error), is never resent
    automatically. `/runs/<id>` shows a `Retry delivery` button for it. For an `unknown` row (or one whose sender was
    interrupted) it also warns `This message may already have been delivered; retrying can send it twice.`: check your inbox
    or channel before you press Retry. A failed delivery never changes the briefing, the run status or the verdict.
-7. To turn delivery off, empty `DELIVERY_CHANNELS` and re-run `scripts/install_launchd.sh`.
+7. To turn delivery off, empty `DELIVERY_CHANNELS` and re-run `scripts/install_launchd.sh` (with `--at HH:MM` again if
+   you used it).
 
 ## 15. Try the demo on this Mac
 
@@ -207,7 +208,8 @@ CI, though the base images are multi-architecture. Try it once:
    `scripts/install_launchd.sh --uninstall`.
 2. `make demo`, open http://127.0.0.1:8000 and sign in with the demo token from the README. Check today's briefing, Approve
    then Undo on a card, the held run on `/runs` and the `/memory` page.
-3. `make demo-down` (it deletes the demo data), then `scripts/install_launchd.sh` to bring the real jobs back.
+3. `make demo-down` (it deletes the demo data), then `scripts/install_launchd.sh` to bring the real jobs back (pass
+   `--at HH:MM` again to keep a custom time).
 
 ## 16. The plugin in this repo
 
@@ -218,9 +220,10 @@ try them once in a scratch repo to see what a stranger sees.
 
 ## 17. Choose a license
 
-There is no LICENSE file yet, so `plugins/fde-harness/.claude-plugin/plugin.json` says `"license": "UNLICENSED"`. If you pick a license, add the `LICENSE` file and set `license` in `plugin.json` to its
-SPDX identifier (for example `MIT`) in the same commit: `test_plugin_manifest_fields_and_version` requires both together.
-Do this before the first tag, so the release archives carry it.
+There is no LICENSE file yet, so `plugins/fde-harness/.claude-plugin/plugin.json` says `"license": "UNLICENSED"`.
+If you pick a license, add the `LICENSE` file and set `license` in `plugin.json` to its SPDX identifier (for example
+`MIT`) in the same commit: `test_plugin_manifest_fields_and_version` requires both together. Do this before the first
+tag, so the release archives carry it.
 
 ## 18. Lock-level cooldown for uv
 

@@ -1,7 +1,7 @@
 # Reliability: acceptance matrix for Phase 2
 
 ## What
-Maps each IBM reliability acceptance criterion (I1-I10, design section 6) to the named tests that prove it (Phase 3 adds the delivery rows under I1, I2 and I9, spec 017; each names delivery tests that exist, verified 2026-12-21 for the final README), so every reliability claim in the README points at evidence. Design: `docs/superpowers/specs/2026-12-13-phase-2-guardrails-approvals-design.md`. Tests that need Postgres carry `@pytest.mark.db`: they skip locally and run in the CI Postgres service.
+Maps each IBM reliability acceptance criterion (I1-I10, design section 6) to the named tests that prove it (Phase 3 adds the delivery rows under I1, I2 and I9, spec 017; check 1 proves each named test exists), so every reliability claim in the README points at evidence. Design: `docs/superpowers/specs/2026-12-13-phase-2-guardrails-approvals-design.md`. Tests that need Postgres carry `@pytest.mark.db`: they skip locally and run in the CI Postgres service.
 
 ## Constraints
 - The table has exactly the rows I1-I10, each with at least one test. Each test is written in full from the repo root as `path::name`; the file exists and defines that function.

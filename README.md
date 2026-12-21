@@ -128,7 +128,9 @@ flowchart TD
     classify -->|unsure| judge["judge: second model"]
     classify --> decide
     judge --> decide["decide: allow, repair, escalate, block"]
+    decide -.->|repair| validate
     decide --> persist
+    decide -->|block| failed["mark_failed"]
   end
   run --> load
   demorun --> load
@@ -148,8 +150,8 @@ Each change follows the same loop, driven by the `fde-harness` plugin (hooks, re
 3. Implement test-first in small steps. `make check` (lint, format, mypy, tests, context budget, pinned actions) must pass,
    and the plugin's Stop hook runs it before a session ends.
 4. A reviewer with fresh context, which never saw the author's reasoning, reviews each pull request (standing rule 10).
-5. The merge gate decides the merge. `plugins/fde-harness/scripts/merge_gate.py` passes only when the PR is open and mergeable,
-   every check on it finished green, and the reviewer's latest comment is `VERDICT: approve` with a `Reviewed-Head:` footer equal to the PR's
+5. The merge gate decides the merge. `plugins/fde-harness/scripts/merge_gate.py` passes only when the PR is open, not a draft and
+   mergeable, every check on it finished green, and the reviewer's latest comment is `VERDICT: approve` with a `Reviewed-Head:` footer equal to the PR's
    current head commit. A new push makes an older approve stop counting. The review comment is posted from the same GitHub
    account as the author, so the gate proves the head was reviewed, not who reviewed it.
 
