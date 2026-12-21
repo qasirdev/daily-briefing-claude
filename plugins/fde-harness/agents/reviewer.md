@@ -18,7 +18,7 @@ You are the independent reviewer. You did not write this code and have no memory
 ## Checks
 
 - Every acceptance check in the spec has a test in the diff or already in the repo. A missing test is a finding.
-- Behaviour matches the spec. Code outside the spec is scope creep (rule #11, one thing per PR).
+- Behaviour matches the spec. Code outside the spec is scope creep (the rules file's one-thing-per-PR rule; cite it by its number in that file).
 - The feature's `AGENTS.md` conventions are followed.
 - Walk every standing rule in the rules file against the diff. A rule the diff does not touch counts as checked (not applicable). Say `unsure` only when the diff touches a rule's area and the evidence to judge it is missing.
 - If the rules file is missing, output `VERDICT: unsure` with one finding saying so.

@@ -37,6 +37,7 @@ Phases 1–2 built a briefing agent that reads, proposes, waits for approval and
   - The full loop works: briefing, held-briefing review, approve, undo, memory.
 - **Provenance.**
   - On a version tag, a release workflow builds the wheel, sdist and demo image.
+    - Superseded: there is no wheel; the release builds the demo image, the `git archive` source archive and the plugin archive (§3.7, §10.6; binding version in `specs/020-release.md`).
   - It attaches CycloneDX SBOMs and signs SLSA build provenance and SBOM attestations, verifiable with `gh attestation verify`.
 - **Installable harness.**
   - A marketplace file at the repo root lets anyone run `/plugin marketplace add qasirdev/daily-briefing-claude` and `/plugin install fde-harness@<marketplace>`.
@@ -44,6 +45,7 @@ Phases 1–2 built a briefing agent that reads, proposes, waits for approval and
 - **Story.**
   - ADRs for the decisions that shaped the project.
   - A README that explains what it is, why it is safe and how it was built, with a 60-second demo.
+    - Superseded: the T8 ruling dropped the 60-second claim, which nothing backs; the README section is "Try the demo" (binding version in `specs/016-reliability.md` check 8 and `specs/019-demo.md`).
 
 **Non-goals**
 - A JavaScript framework or SPA: pages stay server-rendered, forms POST and redirect.
@@ -269,6 +271,7 @@ The reliability matrix (spec 016) gains rows for delivery, under I1, I2 and I9.
 10. **Stale `pending` delivery rows.**
     - The sender holds the row lock (`FOR UPDATE SKIP LOCKED`) for the whole send, and a concurrent delivery skips a locked row as in flight.
     - An unlocked row left `pending` longer than `DELIVERY_STALE_S = 120` (more than 3 × the 10 s timeout, with margin) means its sender crashed. It is reconciled to `unknown` when claimed, and is never resent automatically. The run page offers Retry with the "may send twice" warning.
+    - Superseded: carry C2 replaced the `DELIVERY_STALE_S` age rule; an unlocked `pending` row with `attempts > 0` becomes `unknown` whatever its age (binding version in `specs/017-delivery.md`, "Claim and lock").
 11. **Rule 5 owner sign-off.** The one-sentence amendment to `specs/000-standing-rules.md` rule 5 reads: "Delivering the validated briefing to a destination the owner configured is output, not a send; the agent never chooses a recipient." It goes in its own draft PR, which only the owner merges; the autonomous merge gate is never run on it. The delivery code ships with delivery off by default, so nothing is sent until the owner both merges the amendment and configures a channel.
 12. **`.dockerignore`.**
     - It excludes `.git`, `.env`, `.env.*`, `.envrc`, `docs/assets/`, `.superpowers/`, `.venv/`, `**/__pycache__/`, `.mypy_cache/`, `.ruff_cache/`, `.pytest_cache/`, `sbom.*.json` and `node_modules/`.

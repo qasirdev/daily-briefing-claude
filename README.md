@@ -39,7 +39,7 @@ At 09:00 on a weekday the run loads my tasks and today's calendar, drafts the br
 cited id exists in that run's input, and passes each item and proposal through the guardrail tiers (below). Then `/` shows one of two things:
 - **A published briefing.** Each item shows its source and its observed or suggested label, with `Useful` and `Not useful`
   buttons. Below it, confirm cards: create a task, update a task, complete a task, or remember a line in my preferences file.
-  Each card offers Approve and Reject; after Approve it offers Undo for 24 hours.
+  Each card offers Approve and Reject, Retry after a failure (spec 014), and Undo for 24 hours after Approve.
 - **A held briefing.** If any entry was escalated, a "Held for review" banner gives the reason codes, and I press Publish or
   Discard. Its cards stay hidden until it is published.
 
@@ -84,7 +84,8 @@ The standing rules in [`specs/000-standing-rules.md`](specs/000-standing-rules.m
 - **Limits per run.** `RUN_MAX_LLM_CALLS=10`, `RUN_MAX_COST_USD=0.05`, `RUN_TIMEOUT_S=300` and `LLM_MAX_OUTPUT_TOKENS=1500`.
   A run over a call or cost budget fails and is not resumed; a timed-out run can be resumed with its counters kept.
 - **Memory.** `preferences.md` (in `MEMORY_DIR`, default `~/.daily-briefing/memory`, outside the repo, 4 KB cap) holds
-  preferences the briefing reads in its own block. An approved `remember` card appends one line; `/memory` lists them.
+  preferences the briefing reads in its own block. An approved `remember` card appends one line; `/memory` lists them;
+  I can also edit the file by hand (spec 015).
 - **The demo cannot reach real resources.** Demo mode refuses to start with a `keychain:` reference, a real secret, Google
   Calendar, delivery turned on, or a database other than `briefing_demo`, and it makes no model call.
 - **Every endpoint needs login**, and the app refuses to start without an access token and session secret. LangSmith upload

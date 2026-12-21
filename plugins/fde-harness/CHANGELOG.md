@@ -13,9 +13,10 @@
 - New optional config keys, read with defaults: `features_dir` (default `backend/app/features`, used by `scaffold.py` and `feature-scaffold`) and `rules_file` (default `specs/000-standing-rules.md`, used by both reviewer agents).
 - The git pre-commit hook is standalone (stdlib only), so a copy works outside the plugin. It runs as `python3 -I` (shebang `#!/usr/bin/env -S python3 -I`) and strips its own directory from `sys.path`, so a planted `shutil.py` or `.pyc` beside it cannot replace the scan.
 - The commit guard accepts a `core.hooksPath` directory holding an exact copy of the hook and no `*.py`, `*.pyc`, `*.so`, `*.pyd`, `*.pth` or subdirectories (such as `__pycache__/`), and refuses a commit whose command also mentions the hooks directory (a swap earlier in the same command).
-- `eval-writer` lists exactly what it reads, bans the export command, the database and the app, and writes drafts to the git-ignored evals drafts dir instead of the golden set.
+- New `eval-writer` skill: drafts an eval case from the shape of item feedback (a `*.shape.jsonl` export or text you type), with invented data only. It lists exactly what it reads, bans the export command, the database and the app, and writes drafts to the git-ignored evals drafts dir instead of the golden set.
+- New `release-check` skill: the checklist before pushing a release tag (main green, a CHANGELOG entry and the plugin version read from the commit being tagged, public repo, tag commit on main), then the GHCR visibility and attestation checks after the release. It never tags or publishes.
 - Manifest gains `license`, `repository`, `homepage` and `keywords`. CI validates the marketplace and the plugin with a pinned Claude Code CLI (`claude plugin validate --strict`).
 
 ## 0.1.0
 
-- Hooks (commit guard, env guard, format on edit, Stop test gate), the git pre-commit secret scan, the `reviewer` and `security-reviewer` agents, and the `interview-to-spec`, `feature-scaffold`, `adr`, `review`, `eval-writer` and `release-check` skills.
+- Hooks (commit guard, env guard, format on edit, Stop test gate), the git pre-commit secret scan, the `reviewer` and `security-reviewer` agents, and the `interview-to-spec`, `feature-scaffold`, `adr` and `review` skills.

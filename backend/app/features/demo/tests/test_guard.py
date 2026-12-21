@@ -227,6 +227,36 @@ def test_demo_commands_refuse_without_demo_mode(
     assert "demo refused: demo_mode_off" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("argv", [["demo", "seed"], ["demo", "run"]])
+def test_demo_mode_off_is_reported_before_the_guard(
+    argv: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    # The owner's real env file holds keychain references; without DEMO_MODE the cause is
+    # `demo_mode_off`, reported before the guard runs, and no reference is ever looked up.
+    env_file = tmp_path / "owner.env"
+    env_file.write_text(
+        "OPENROUTER_API_KEY=keychain:fake-openrouter\nSESSION_SECRET=keychain:fake-session\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("DEMO_MODE", raising=False)
+
+    class NeverCalled(DictResolver):
+        def resolve(self, service: str) -> str:
+            raise AssertionError("the resolver was called")
+
+    def owner_load(**kw: Any) -> Settings:
+        return real_load(NeverCalled({}), _env_file=env_file, **kw)
+
+    monkeypatch.setattr(cli, "load_settings", owner_load)
+    assert cli.main(argv) == 2
+    err = capsys.readouterr().err
+    assert "demo refused: demo_mode_off" in err
+    assert "keychain_ref" not in err  # the guard would have refused on the references
+
+
 class _NamedSession:
     """Answers `SELECT current_database()` with a fixed name; nothing else is reached."""
 
