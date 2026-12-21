@@ -28,7 +28,7 @@ never sit in plain text in `.env`, in the repo or in Claude's context.
   de-duplicated; default empty, so delivery is off), `SMTP_HOST`, `SMTP_PORT` (`465` default or
   `587`), `SMTP_USERNAME`, `SMTP_PASSWORD` (secret), `DELIVERY_EMAIL_FROM` and `DELIVERY_EMAIL_TO`
   (exactly one address each), `SLACK_WEBHOOK_URL` (secret; a plain value must start with
-  `https://hooks.slack.com/`). Only enabled channels must be complete. Settings errors hide input
+  `https://hooks.slack.com/`). An empty value for any of these six strings is unset (`None`), so an uncommented `.env.example` block with empty values loads and does not count as configured. Only enabled channels must be complete. Settings errors hide input
   values (`model_config` sets `hide_input_in_errors=True` for every field, so a mistyped
   webhook URL or password never appears in a validation error or a log). `.env.example` lists them commented out, with the secrets only
   as `keychain:daily-briefing-smtp` and `keychain:daily-briefing-slack-webhook`.
@@ -79,6 +79,9 @@ never sit in plain text in `.env`, in the repo or in Claude's context.
     missing settings; a non-Slack webhook is rejected; settings load with delivery off.
 25. `test_delivery_secrets_are_keychain_refs_in_example`: `.env.example` has the delivery settings,
     `DELIVERY_CHANNELS` empty, and the two secrets only as `keychain:` references.
+26. `test_empty_delivery_values_count_as_unset`: the `.env.example` delivery block, uncommented into a
+    `tmp_path` env file, loads with every empty value `None` and no delivery secret; with every delivery
+    string empty in the environment, enabled channels still name their missing settings.
 
 ## Out of scope
 - Writing to the keychain (the human does that), token refresh, startup checks that require

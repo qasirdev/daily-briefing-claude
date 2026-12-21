@@ -69,7 +69,7 @@ async def vote(
         return templates.TemplateResponse(
             request,
             "conflict.html",
-            {"message": CHANGED_MESSAGE, "heading": "Review not applied"},
+            {"message": CHANGED_MESSAGE, "heading": "Vote not applied"},
             status_code=409,
         )
     digits = position.isascii() and position.isdigit() and len(position) <= MAX_POSITION_DIGITS

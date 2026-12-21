@@ -93,6 +93,13 @@ def demo_resolve(settings: Settings) -> tuple[str, ...]:
     return ()
 
 
+def demo_command_resolve(settings: Settings) -> tuple[str, ...]:
+    """`demo seed`/`demo run`: `demo_mode_off` comes first, so it is the code the owner sees."""
+    if not settings.demo_mode:
+        raise DemoRefused("demo_mode_off")
+    return demo_resolve(settings)
+
+
 def demo_guarded(base: Collection[str] | Resolve) -> Resolve:
     """`base` normally; with `DEMO_MODE=true`, the guard and an empty secret set instead."""
 
@@ -610,10 +617,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _demo(args: argparse.Namespace) -> int:
-    settings = load_settings(resolve=demo_resolve)
-    if not settings.demo_mode:
-        print("demo refused: demo_mode_off", file=sys.stderr)
-        return 2
+    settings = load_settings(resolve=demo_command_resolve)
     try:
         if args.demo_command == "seed":
             return asyncio.run(_demo_seed(settings))

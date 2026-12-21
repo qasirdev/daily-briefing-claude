@@ -106,6 +106,22 @@ class Settings(BaseSettings):
     def _unique_channels(cls, value: list[DeliveryChannel]) -> list[DeliveryChannel]:
         return list(dict.fromkeys(value))
 
+    @field_validator(
+        "smtp_host",
+        "smtp_username",
+        "smtp_password",
+        "delivery_email_from",
+        "delivery_email_to",
+        "slack_webhook_url",
+        mode="before",
+    )
+    @classmethod
+    def _empty_is_unset(cls, value: Any) -> Any:
+        """An empty value (an uncommented `.env.example` line) is unset, never "configured"."""
+        if value == "":
+            return None
+        return value
+
     @field_validator("delivery_email_from", "delivery_email_to")
     @classmethod
     def _single_address(cls, value: str | None) -> str | None:

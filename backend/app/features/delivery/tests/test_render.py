@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import UTC, date, datetime
+from email.utils import parsedate_to_datetime
 
 from backend.app.features.briefing.schema import Source
 from backend.app.features.briefing.store import BriefingItemView, BriefingView
@@ -80,6 +81,10 @@ def test_email_is_plain_text_only() -> None:
     assert msg.is_multipart() is False
     assert msg["Subject"] == "Daily briefing 2026-12-14"
     assert msg["Message-ID"].endswith("@daily-briefing.local>")
+    # RFC 5322 requires Date. `-0000` is UTC with no local zone, so the host time zone never leaks.
+    assert msg["Date"].endswith(" -0000")
+    sent_at = parsedate_to_datetime(msg["Date"]).replace(tzinfo=UTC)
+    assert abs((datetime.now(UTC) - sent_at).total_seconds()) < 60
     body = msg.get_content()
     assert "1. [observed] <b>Report</b> & <script>x</script>" in body  # plain text: no HTML
     held = render_email(view("x", status="needs_review"), "notice")

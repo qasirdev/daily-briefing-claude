@@ -266,3 +266,52 @@ def test_delivery_secrets_are_keychain_refs_in_example() -> None:
     assert "DELIVERY_EMAIL_TO" in values
     text = example.read_text(encoding="utf-8")
     assert "hooks.slack.com/services/" not in text  # never a real webhook
+
+
+DELIVERY_STRINGS = (
+    "SMTP_HOST",
+    "SMTP_USERNAME",
+    "SMTP_PASSWORD",
+    "DELIVERY_EMAIL_FROM",
+    "DELIVERY_EMAIL_TO",
+    "SLACK_WEBHOOK_URL",
+)
+
+
+def test_empty_delivery_values_count_as_unset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.app.features.delivery.channels import delivery_secrets
+
+    # The `.env.example` delivery block uncommented as is: empty values plus the two references.
+    example = Path(__file__).resolve().parents[5] / ".env.example"
+    block = example.read_text(encoding="utf-8").split("# Delivery of the published briefing", 1)[1]
+    lines = [
+        line.removeprefix("# ")
+        for line in block.splitlines()
+        if line.removeprefix("# ").split("=", 1)[0] in {*DELIVERY_STRINGS, "DELIVERY_CHANNELS"}
+    ]
+    assert "SMTP_HOST=" in lines and "DELIVERY_EMAIL_FROM=" in lines
+    env_file = tmp_path / "uncommented.env"
+    env_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    s = Settings(_env_file=env_file)  # type: ignore[call-arg]
+    assert s.delivery_channels == []
+    for name in ("SMTP_HOST", "SMTP_USERNAME", "DELIVERY_EMAIL_FROM", "DELIVERY_EMAIL_TO"):
+        assert getattr(s, name.lower()) is None, name
+    assert delivery_secrets(s) == []
+    # Every optional delivery string, empty, is unset: it neither fails to load nor counts as set.
+    for name in DELIVERY_STRINGS:
+        monkeypatch.setenv(name, "")
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert [getattr(s, name.lower()) for name in DELIVERY_STRINGS] == [None] * 6
+    monkeypatch.setenv("DELIVERY_CHANNELS", "email,slack")
+    with pytest.raises(ValidationError, match="SMTP_HOST, DELIVERY_EMAIL_FROM, DELIVERY_EMAIL_TO"):
+        Settings(_env_file=None)  # type: ignore[call-arg]
+    for name, value in EMAIL_OK.items():
+        monkeypatch.setenv(name.upper(), value)
+    monkeypatch.setenv("SMTP_USERNAME", "owner")
+    with pytest.raises(ValidationError, match="SMTP_USERNAME is set, so set SMTP_PASSWORD"):
+        Settings(_env_file=None)  # type: ignore[call-arg]
+    monkeypatch.setenv("SMTP_USERNAME", "")
+    with pytest.raises(ValidationError, match="slack, so set SLACK_WEBHOOK_URL"):
+        Settings(_env_file=None)  # type: ignore[call-arg]

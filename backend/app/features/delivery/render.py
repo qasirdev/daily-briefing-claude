@@ -6,7 +6,7 @@ is fixed text with the date and a count only: no item text and no source.
 """
 
 from email.message import EmailMessage
-from email.utils import make_msgid
+from email.utils import formatdate, make_msgid
 from typing import Any, Literal
 
 from backend.app.features.briefing.store import BriefingView
@@ -57,6 +57,7 @@ def render_email(view: BriefingView, kind: Kind) -> EmailMessage:
     msg = EmailMessage()
     msg["Subject"] = _subject(view, kind)
     msg["Message-ID"] = make_msgid(domain=MESSAGE_ID_DOMAIN)
+    msg["Date"] = formatdate(localtime=False)  # RFC 5322 requires it; not every server adds one
     msg.set_content(_body(view, kind))
     return msg
 

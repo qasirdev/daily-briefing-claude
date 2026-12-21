@@ -140,6 +140,7 @@ def test_vote_on_replaced_run_is_409() -> None:
     response = _post(client, old, 0)
     assert response.status_code == 409
     assert "This briefing changed; reload the page." in response.text
+    assert "<h1>Vote not applied</h1>" in response.text
     held, held_feedback = _client(_view(status="needs_review"))
     assert _post(held, RUN_ID, 0).status_code == 409
     assert feedback.votes == {} and held_feedback.votes == {}

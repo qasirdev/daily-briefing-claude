@@ -37,7 +37,12 @@ OUTSIDE_DEMO_REFUSAL = (
 )
 
 RefusalCode = Literal[
-    "keychain_ref", "real_secret", "google_calendar", "delivery_enabled", "not_demo_database"
+    "keychain_ref",
+    "real_secret",
+    "google_calendar",
+    "delivery_enabled",
+    "not_demo_database",
+    "demo_mode_off",  # `demo seed`/`demo run` without DEMO_MODE (cli.demo_command_resolve)
 ]
 
 
