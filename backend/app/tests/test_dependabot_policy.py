@@ -9,13 +9,14 @@ import yaml
 
 DEPENDABOT = Path(__file__).parents[3] / ".github" / "dependabot.yml"
 MIN_COOLDOWN_DAYS = 14
-ECOSYSTEMS = {"github-actions", "uv", "docker", "docker-compose"}
+ECOSYSTEMS = {"github-actions", "uv", "docker", "docker-compose", "npm"}
 # Where each ecosystem's manifests live (the demo image and its compose project, spec 019).
 DIRECTORIES = {
     "github-actions": "/",
     "uv": "/",
     "docker": "/",
     "docker-compose": "/deploy/demo",
+    "npm": "/plugins/fde-harness/ci",  # the pinned Claude Code CLI of the CI plugin job (spec 021)
 }
 
 
@@ -42,6 +43,12 @@ def test_docker_manifests_exist_where_dependabot_looks() -> None:
     root = DEPENDABOT.parents[1]
     assert (root / "Dockerfile").is_file()
     assert (root / "deploy" / "demo" / "compose.yaml").is_file()
+
+
+def test_npm_lockfile_exists_where_dependabot_looks() -> None:
+    ci = DEPENDABOT.parents[1] / "plugins" / "fde-harness" / "ci"
+    assert (ci / "package.json").is_file()
+    assert (ci / "package-lock.json").is_file()
 
 
 def test_updates_run_weekly() -> None:

@@ -86,3 +86,38 @@ jobs:
       - name: Stop the demo
         if: always()
         run: make demo-down
+
+  # A stranger can install the harness (spec 021): validate the marketplace and the plugin with
+  # the pinned Claude Code CLI, then run the portability tests. No secrets, never logs in.
+  plugin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      DISABLE_AUTOUPDATER: "1"
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.14.0
+          cache: npm
+          cache-dependency-path: plugins/fde-harness/ci/package-lock.json
+      - name: Install the pinned Claude Code CLI
+        working-directory: plugins/fde-harness/ci
+        # Lifecycle scripts stay off; the CLI's own install.cjs only links the native binary
+        # from its platform package (already in the lockfile), so it is run explicitly.
+        run: |
+          npm ci --ignore-scripts
+          node node_modules/@anthropic-ai/claude-code/install.cjs
+      - name: Validate the marketplace
+        run: npx --prefix plugins/fde-harness/ci --no-install claude plugin validate . --strict
+      - name: Validate the plugin
+        run: npx --prefix plugins/fde-harness/ci --no-install claude plugin validate ./plugins/fde-harness --strict
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked
+      - name: Portability and marketplace tests
+        run: uv run pytest -q plugins/fde-harness/tests/test_portability.py plugins/fde-harness/tests/test_marketplace.py

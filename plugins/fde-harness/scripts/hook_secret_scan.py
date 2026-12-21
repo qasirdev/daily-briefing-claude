@@ -2,7 +2,9 @@
 """PreToolUse hook: guard `git commit` so the git pre-commit secret scan cannot be bypassed.
 
 This hook never runs gitleaks (it runs before the command executes, so it cannot know what
-will be committed). The scan lives in plugins/fde-harness/githooks/pre-commit.
+will be committed). The scan lives in the plugin's githooks/pre-commit; core.hooksPath must point
+at that directory (`make setup` here) or at a directory holding an exact, executable copy of that
+file (`/fde-harness:setup` in any other repo).
 
 Only tokens that are plausibly executed as code are re-scanned: the argument after `-c` of a
 shell, the arguments of `eval`, and `$(git ...)` / backtick substitutions. Text arguments
@@ -72,7 +74,7 @@ FORWARDS_ARGS = re.compile(r"\$(?:[@*1-9]|\{[@*1-9]\})")
 SECTION_OPS = {"--rename-section", "--remove-section", "rename-section", "remove-section"}
 PROTECTED_SECTIONS = {"alias", "include", "includeif", "core"}
 SHORT_CLUSTER = re.compile(r"^-[A-Za-z]+$")
-SETUP_HINT = "Run `make setup`."
+SETUP_HINT = "Run `/fde-harness:setup` (in the plugin's own repo: `make setup`)."
 INTERP_FED = "piping code into an interpreter is not allowed with git commit."
 UNPARSEABLE = "could not parse git command; run it in a simpler form."
 
@@ -433,8 +435,19 @@ def _expand_alias(call: GitCall, exp: str) -> Parsed:
     return Parsed([merged])
 
 
+def _is_plugin_hook(hook: Path) -> bool:
+    """True when hook is an executable, byte-identical copy of this plugin's pre-commit."""
+    try:
+        return (
+            os.access(hook, os.X_OK)
+            and hook.read_bytes() == (HOOKS_DIR / "pre-commit").read_bytes()
+        )
+    except OSError:
+        return False
+
+
 def _hooks_configured(repo: Path, runner: Runner) -> str | None:
-    """None when core.hooksPath points at this plugin's githooks dir and its pre-commit runs."""
+    """None when core.hooksPath runs this plugin's pre-commit: its githooks dir, or a copy."""
     cfg = runner(["git", "-C", str(repo), "config", "--get", "core.hooksPath"], repo, GIT_TIMEOUT_S)
     value = cfg.stdout.strip()
     if cfg.returncode != 0 or not value:
@@ -446,7 +459,12 @@ def _hooks_configured(repo: Path, runner: Runner) -> str | None:
             return f"cannot determine repository root of {repo}."
         path = Path(top.stdout.strip()) / path
     if path.resolve() != HOOKS_DIR.resolve():
-        return f"core.hooksPath ({value}) is not {HOOKS_DIR}."
+        if _is_plugin_hook(path / "pre-commit"):
+            return None
+        return (
+            f"core.hooksPath ({value}) is neither {HOOKS_DIR} nor a directory holding an exact,"
+            " executable copy of its pre-commit."
+        )
     hook = HOOKS_DIR / "pre-commit"
     if not hook.is_file() or not os.access(hook, os.X_OK):
         return f"{hook} is missing or not executable."

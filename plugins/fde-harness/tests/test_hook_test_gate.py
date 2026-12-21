@@ -10,9 +10,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hook_test_gate import load_test_command, main
+from hook_test_gate import NO_COMMAND, load_test_command, main
 
 TEST_CMD = ["make", "check"]
+PROBE = ["make", "-n", "check"]
 
 
 @pytest.fixture(autouse=True)
@@ -44,12 +45,15 @@ def make_runner(
     inside: bool = True,
     status: str = " M x.py\n",
     test: Callable[[list[str]], subprocess.CompletedProcess[str]] | None = None,
+    make_target: int = 0,
 ) -> FakeRunner:
     def handler(argv: list[str]) -> subprocess.CompletedProcess[str]:
         if argv[:2] == ["git", "rev-parse"]:
             return cp(argv, 0 if inside else 128, f"{root}\n" if inside else "")
         if argv[:2] == ["git", "status"]:
             return cp(argv, 0, status)
+        if argv == PROBE:
+            return cp(argv, make_target)
         if test is not None:
             return test(argv)
         return cp(argv)
@@ -147,16 +151,16 @@ def test_config_overrides_command(tmp_path: Path) -> None:
     assert load_test_command(tmp_path) == ["uv", "run", "pytest", "-q"]
 
 
-def test_bad_config_json_uses_default(tmp_path: Path) -> None:
+def test_bad_config_json_has_no_command(tmp_path: Path) -> None:
     write_config(tmp_path, "{not json")
-    assert load_test_command(tmp_path) == TEST_CMD
+    assert load_test_command(tmp_path) is None
 
 
-def test_missing_config_uses_default(tmp_path: Path) -> None:
-    assert load_test_command(tmp_path) == TEST_CMD
+def test_missing_config_has_no_command(tmp_path: Path) -> None:
+    assert load_test_command(tmp_path) is None
 
 
-def test_odd_config_values_use_default(tmp_path: Path) -> None:
+def test_odd_config_values_have_no_command(tmp_path: Path) -> None:
     for text in (
         "[1]",
         "{}",
@@ -165,7 +169,7 @@ def test_odd_config_values_use_default(tmp_path: Path) -> None:
         '{"test_command": "a \'b"}',
     ):
         write_config(tmp_path, text)
-        assert load_test_command(tmp_path) == TEST_CMD
+        assert load_test_command(tmp_path) is None
         (tmp_path / ".claude" / "fde-harness.json").unlink()
         (tmp_path / ".claude").rmdir()
 
@@ -207,3 +211,41 @@ def test_timeout_message_names_configured_command(tmp_path: Path) -> None:
     code, err = run(tmp_path, make_runner(root=tmp_path, test=boom))
     assert code == 1
     assert "test gate timed out; run uv run pytest -q manually" in err
+
+
+def test_no_config_probes_make_check_then_runs_it(tmp_path: Path) -> None:
+    runner = make_runner(root=tmp_path)
+    assert run(tmp_path, runner)[0] == 0
+    commands = [c[0] for c in runner.calls]
+    assert commands[-2:] == [PROBE, TEST_CMD]
+    assert runner.calls[-2][1:] == (tmp_path, 10)
+
+
+def test_no_config_and_no_check_target_skips(tmp_path: Path) -> None:
+    runner = make_runner(root=tmp_path, make_target=2, test=lambda a: cp(a, 1, "boom"))
+    code, err = run(tmp_path, runner)
+    assert (code, err) == (0, NO_COMMAND + "\n")
+    assert NO_COMMAND == "fde-harness: no test command configured"
+    assert TEST_CMD not in [c[0] for c in runner.calls]
+
+
+def test_probe_failures_skip(tmp_path: Path) -> None:
+    def broken(exc: Exception) -> FakeRunner:
+        def handler(argv: list[str]) -> subprocess.CompletedProcess[str]:
+            if argv[0] == "git":
+                return cp(argv, 0, f"{tmp_path}\n" if argv[1] == "rev-parse" else " M x\n")
+            raise exc
+
+        return FakeRunner(handler)
+
+    for exc in (FileNotFoundError("make"), subprocess.TimeoutExpired(PROBE, 10)):
+        runner = broken(exc)
+        assert run(tmp_path, runner) == (0, NO_COMMAND + "\n")
+        assert [c[0] for c in runner.calls][-1] == PROBE
+
+
+def test_configured_command_skips_the_probe(tmp_path: Path) -> None:
+    write_config(tmp_path, json.dumps({"test_command": "uv run pytest -q"}))
+    runner = make_runner(root=tmp_path)
+    assert run(tmp_path, runner)[0] == 0
+    assert PROBE not in [c[0] for c in runner.calls]

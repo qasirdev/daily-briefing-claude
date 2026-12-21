@@ -1,0 +1,12 @@
+{
+  "name": "qasirdev-tools",
+  "owner": {"name": "qasirdev"},
+  "description": "Claude Code plugins from qasirdev for building reliable agents.",
+  "plugins": [
+    {
+      "name": "fde-harness",
+      "source": "./plugins/fde-harness",
+      "description": "Guarded agent workflow: secret-scan and .env guards, format-on-edit, a Stop test gate, fresh-context reviewer agents, and spec, scaffold, ADR and release skills."
+    }
+  ]
+}

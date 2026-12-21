@@ -21,3 +21,9 @@ sbom.*.json
 # Dev Postgres cluster
 .devdb/
 eval-report.json
+
+# Node (the pinned Claude Code CLI of the CI plugin job lives in plugins/fde-harness/ci)
+node_modules/
+
+# eval-writer drafts: unfinished, never loaded; the human moves a finished one into golden/
+backend/app/features/evals/drafts/

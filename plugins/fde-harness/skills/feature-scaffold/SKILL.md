@@ -1,6 +1,6 @@
 ---
 name: feature-scaffold
-description: Create a new backend feature folder (AGENTS.md, CLAUDE.md, package files, tests) with the scaffold script, then fill in AGENTS.md from the feature's spec.
+description: Create a new feature folder (AGENTS.md, CLAUDE.md, package files, tests) with the scaffold script, then fill in AGENTS.md from the feature's spec.
 ---
 
 # Feature scaffold
@@ -13,8 +13,8 @@ Arguments: the feature name (lowercase letters, digits and underscores, starting
 
    `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/scaffold.py" feature . <name>`
 
-   It prints the four created paths under `backend/app/features/<name>/`. If it exits with an error (bad name, or the folder exists), report the message to the user and stop. Do not create files by hand to work around it.
-2. Read the spec (ask for its path if unknown). Edit `backend/app/features/<name>/AGENTS.md` only:
+   It creates the folder under the repo's `features_dir` (from `.claude/fde-harness.json`, default `backend/app/features`) and prints the four created paths. If it exits with an error (bad name, the folder exists, or a `features_dir` outside the repo), report the message to the user and stop. Do not create files by hand to work around it.
+2. Read the spec (ask for its path if unknown). Edit only the `AGENTS.md` the script printed:
    - **Purpose**: one or two sentences from the spec's What.
    - **Owns**: the modules, tables and endpoints this feature will hold.
    - **Contracts**: the public functions, routes and schemas other code may rely on.

@@ -1,6 +1,8 @@
 """Acceptance checks for the golden set in specs/012-evals.md."""
 
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 from backend.app.features.evals.cases import load_cases
@@ -75,3 +77,26 @@ def test_events_carry_offsets_and_empty_day_is_capped() -> None:
             assert event.start.utcoffset() is not None, case.id
     assert cases["empty-day"].expect.max_items == 1
     assert cases["clock-change-monday"].events[0].start.utcoffset() is not None
+
+
+def test_malformed_draft_does_not_affect_case_loading(tmp_path: Path) -> None:
+    # eval-writer drafts go to the git-ignored evals/drafts/ (spec 021, carry E2); the loader
+    # reads only `golden/*.yaml`, so a half-written draft cannot break `make check` or `make eval`.
+    golden = tmp_path / "evals" / "golden"
+    shutil.copytree(GOLDEN, golden)
+    drafts = tmp_path / "evals" / "drafts"
+    drafts.mkdir()
+    (drafts / "broken.yaml").write_text("# draft: human to finish\nid: [unclosed\n")
+    (drafts / "wrong-schema.yaml").write_text("id: x\nunknown: 1\n")
+    (golden / "nested").mkdir()
+    (golden / "nested" / "broken.yaml").write_text("id: [unclosed\n")
+    assert [c.id for c in load_cases(golden)] == [c.id for c in load_cases(GOLDEN)]
+
+
+def test_drafts_dir_is_git_ignored() -> None:
+    root = Path(__file__).parents[5]
+    draft = "backend/app/features/evals/drafts/example.yaml"
+    result = subprocess.run(
+        ["git", "-C", str(root), "check-ignore", "-q", draft], capture_output=True, timeout=10
+    )
+    assert result.returncode == 0

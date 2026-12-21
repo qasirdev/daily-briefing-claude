@@ -44,7 +44,7 @@ def all_hook_commands() -> list[str]:
 def test_manifest() -> None:
     m = json.loads(MANIFEST.read_text())
     assert m["name"] == "fde-harness"
-    assert m["version"] == "0.1.0"
+    assert m["version"] == "0.2.0"
 
 
 def test_hook_commands_point_to_existing_scripts() -> None:

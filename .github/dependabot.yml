@@ -52,3 +52,15 @@ updates:
     cooldown:
       default-days: 14
     open-pull-requests-limit: 5
+
+  # The pinned Claude Code CLI of the CI plugin job (package-lock.json, spec 021).
+  - package-ecosystem: npm
+    directory: /plugins/fde-harness/ci
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/London
+    cooldown:
+      default-days: 14
+    open-pull-requests-limit: 5
