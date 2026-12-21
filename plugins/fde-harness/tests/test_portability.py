@@ -317,6 +317,54 @@ def test_commit_guard_matches_the_repo_relative_name_of_an_absolute_hooks_dir(
         assert (allowed.returncode, allowed.stderr) == (0, ""), ordinary
 
 
+def _assert_swaps_blocked_and_commits_allowed(repo: Path) -> None:
+    script = SCRIPTS / "hook_secret_scan.py"
+    for swap in (
+        "cp ../evil .githooks/pre-commit && git commit -m x",
+        "cp ../evil .GitHooks/pre-commit && git commit -m x",
+    ):
+        blocked = run_hook(script, repo, bash(swap))
+        assert blocked.returncode == 2, (swap, blocked.stderr)
+        assert "must not mention the hooks directory" in blocked.stderr
+    for ordinary in ("git add -A && git commit -m x", "git commit -am 'fix: y'"):
+        allowed = run_hook(script, repo, bash(ordinary))
+        assert (allowed.returncode, allowed.stderr) == (0, ""), ordinary
+
+
+def test_commit_guard_matches_a_githooks_symlink_with_an_absolute_hooks_path(
+    foreign: Path,
+) -> None:
+    real = foreign / "hooks-real"
+    real.mkdir()
+    shutil.copy2(PRE_COMMIT, real / "pre-commit")
+    (foreign / ".githooks").symlink_to("hooks-real")
+    git(foreign, "config", "core.hooksPath", str(foreign / ".githooks"))
+    _assert_swaps_blocked_and_commits_allowed(foreign)
+
+
+def test_commit_guard_matches_a_hooks_path_that_differs_only_in_case(foreign: Path) -> None:
+    install_copy(foreign)
+    other_case = foreign.parent / foreign.name.upper()
+    if not (other_case / ".githooks" / "pre-commit").exists():
+        pytest.skip("case-sensitive file system")
+    git(foreign, "config", "core.hooksPath", str(other_case / ".githooks"))
+    _assert_swaps_blocked_and_commits_allowed(foreign)
+
+
+def test_commit_guard_matches_a_githooks_symlink_to_a_sibling_dir(foreign: Path) -> None:
+    sibling = foreign.parent / "sibling-hooks"
+    sibling.mkdir()
+    shutil.copy2(PRE_COMMIT, sibling / "pre-commit")
+    (foreign / ".githooks").symlink_to(sibling)
+    script = SCRIPTS / "hook_secret_scan.py"
+    for hooks_path in (".githooks", str(foreign / ".githooks")):
+        git(foreign, "config", "core.hooksPath", hooks_path)
+        _assert_swaps_blocked_and_commits_allowed(foreign)
+        # The resolved sibling is named too (relative to the repo), never a bare `..`.
+        blocked = run_hook(script, foreign, bash("cp x ../sibling-hooks/pre-commit && git commit"))
+        assert blocked.returncode == 2, hooks_path
+
+
 def test_scaffold_uses_configured_features_dir(tmp_path: Path) -> None:
     script = [sys.executable, str(SCRIPTS / "scaffold.py"), "feature", str(tmp_path)]
     (tmp_path / ".claude").mkdir()
