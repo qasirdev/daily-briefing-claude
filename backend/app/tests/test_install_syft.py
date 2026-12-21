@@ -2,6 +2,7 @@
 
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -66,6 +67,29 @@ def test_install_syft_fails_closed_on_checksum_mismatch(tmp_path: Path) -> None:
     assert "checksum mismatch" in result.stderr
     assert result.stdout == ""
     assert not (tmp_path / "runner" / "bin" / "syft").exists()
+
+
+def test_install_syft_needs_a_sha256_tool(tmp_path: Path) -> None:
+    """With neither sha256sum nor shasum on PATH it stops, and says why, before downloading."""
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    _stub(stubs, "uname", 'case "$1" in -s) echo Linux;; -m) echo x86_64;; esac')
+    _stub(stubs, "curl", f'touch "{tmp_path}/curl-called"; exit 1')
+    bash = shutil.which("bash")
+    assert bash is not None
+    result = subprocess.run(
+        [bash, str(SCRIPT)],
+        env={"PATH": str(stubs), "RUNNER_TEMP": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "no sha256 tool" in result.stderr
+    assert "checksum mismatch" not in result.stderr
+    assert result.stdout == ""
+    assert not (tmp_path / "curl-called").exists()
 
 
 def test_ci_supply_chain_uses_install_script() -> None:

@@ -1,6 +1,6 @@
 ---
 name: release-check
-description: Walk the human through the checklist to run before pushing a release tag (main green, CHANGELOG entry, plugin version, public repo and GHCR package, tag commit on main), then the attestation checks to run after the release.
+description: Walk the human through the checklist to run before pushing a release tag (main green, CHANGELOG entry, plugin version, public repo, tag commit on main), then the GHCR visibility and attestation checks to run after the release.
 ---
 
 # Release check
@@ -13,16 +13,16 @@ This is a checklist for the human. Run only the read-only commands below, show e
 
 - [ ] `main` is green: `git fetch origin main`, then `gh run list --repo qasirdev/daily-briefing-claude --branch main --workflow ci --limit 1 --json headSha,status,conclusion` shows `completed` and `success` for the commit `git rev-parse origin/main` prints.
 - [ ] The CHANGELOG entry exists: `CHANGELOG.md` on `origin/main` has a `## <tag>` section (the `## Unreleased` notes, renamed) that lists what the release changes.
-- [ ] The plugin version matches: that entry's `Plugin: fde-harness <version>` line equals `version` in `plugins/fde-harness/.claude-plugin/plugin.json` (`jq -r .version plugins/fde-harness/.claude-plugin/plugin.json`).
+- [ ] The plugin version matches: that entry's `Plugin: fde-harness <version>` line equals the plugin version in the commit being tagged, `git show <commit>:plugins/fde-harness/.claude-plugin/plugin.json | jq -r .version` (not the working tree).
 - [ ] The repository is public: `gh repo view qasirdev/daily-briefing-claude --json visibility` says `PUBLIC`. Artifact attestations need a public repository (or GitHub Enterprise Cloud).
-- [ ] The GHCR package `ghcr.io/qasirdev/daily-briefing-demo` is public: `gh api /users/qasirdev/packages/container/daily-briefing-demo --jq .visibility` says `public`. Before the first release the package does not exist yet; the human makes it public in the package settings right after the workflow first pushes it, then re-runs the image checks below.
-- [ ] The tag's commit is on `main`: `git merge-base --is-ancestor <commit> origin/main` exits 0.
+- [ ] The tag's commit is on `main`: `git merge-base --is-ancestor <commit> origin/main` exits 0. (`release.yml` refuses a tag off `main` too, as defence in depth; check it here so a bad tag is never pushed.)
 
 When every item is ticked, tell the human the checklist passed. The human creates and pushes the tag; that starts `.github/workflows/release.yml`.
 
 ## After the release
 
 - [ ] The `release` run for the tag is green: `gh run list --repo qasirdev/daily-briefing-claude --workflow release --limit 1`.
+- [ ] The GHCR package `ghcr.io/qasirdev/daily-briefing-demo` is public: `gh api /users/qasirdev/packages/container/daily-briefing-demo --jq .visibility` says `public`. The workflow creates the package on the first release, private by default; the human makes it public in the package settings, then you re-run the image checks below.
 - [ ] Every artifact verifies. Download the release into a new empty temporary directory with `gh release download <tag> --repo qasirdev/daily-briefing-claude --dir <tmp>`, then run:
 
   ```bash

@@ -24,7 +24,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+      # Defence in depth beside the release-check skill: release only commits already on main.
+      - name: Check the tag's commit is on main
+        shell: bash
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "release: the tagged commit is not on main" >&2
+            exit 1
+          fi
       - name: Read and check the versions
         id: version
         shell: bash
@@ -204,6 +214,7 @@ jobs:
           name: release-files
           path: dist
       - name: Create the GitHub release
+        shell: bash
         run: |
           cat > "$RUNNER_TEMP/notes.md" <<EOF
           Demo image: ghcr.io/qasirdev/daily-briefing-demo:${VERSION}. Source and plugin
@@ -216,8 +227,11 @@ jobs:
 
           Changes: see CHANGELOG.md.
           EOF
-          gh release create "$GITHUB_REF_NAME" --verify-tag --notes-file "$RUNNER_TEMP/notes.md" \
-            --title "$VERSION" \
+          args=(--verify-tag --notes-file "$RUNNER_TEMP/notes.md" --title "$VERSION")
+          if [[ "$VERSION" == *-* ]]; then
+            args+=(--prerelease)  # vX.Y.Z-PRE never becomes the latest release
+          fi
+          gh release create "$GITHUB_REF_NAME" "${args[@]}" \
             "dist/daily-briefing-claude-${VERSION}-src.tar.gz" \
             "dist/fde-harness-${PLUGIN_VERSION}.tar.gz" \
             "dist/daily-briefing-claude-${VERSION}-src.cdx.json" \

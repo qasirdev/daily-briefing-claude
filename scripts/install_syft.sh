@@ -22,6 +22,15 @@ if [[ "$os" != "Linux" || "$arch" != "x86_64" ]]; then
   exit 2
 fi
 
+if command -v sha256sum >/dev/null 2>&1; then
+  hash_check=(sha256sum -c -)
+elif command -v shasum >/dev/null 2>&1; then
+  hash_check=(shasum -a 256 -c -)
+else
+  echo "install_syft: no sha256 tool (need sha256sum or shasum)" >&2
+  exit 1
+fi
+
 dest="${RUNNER_TEMP:-$(mktemp -d)}/bin"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -32,14 +41,7 @@ echo "install_syft: downloading syft ${SYFT_VERSION}" >&2
 curl --fail --silent --show-error --location --retry 5 --retry-all-errors --retry-delay 3 \
   --connect-timeout 20 --max-time 300 -o "${work}/${tarball}" "$url"
 
-verify() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    echo "${SYFT_SHA256}  ${tarball}" | sha256sum -c -
-  else
-    echo "${SYFT_SHA256}  ${tarball}" | shasum -a 256 -c -
-  fi
-}
-if ! (cd "$work" && verify >&2); then
+if ! (cd "$work" && echo "${SYFT_SHA256}  ${tarball}" | "${hash_check[@]}" >&2); then
   echo "install_syft: checksum mismatch for ${tarball}; nothing installed" >&2
   exit 1
 fi

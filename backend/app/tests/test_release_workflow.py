@@ -142,10 +142,37 @@ def test_build_makes_the_three_artifacts() -> None:
 
 def test_publish_attaches_archives_and_sboms_to_the_verified_tag() -> None:
     runs = _run_text("publish")
-    assert 'gh release create "$GITHUB_REF_NAME" --verify-tag --notes-file' in runs
+    assert 'gh release create "$GITHUB_REF_NAME" "${args[@]}"' in runs
+    assert 'args=(--verify-tag --notes-file "$RUNNER_TEMP/notes.md"' in runs
     assert SOURCE_ARCHIVE in runs and PLUGIN_ARCHIVE in runs
     assert runs.count(".cdx.json") == 3
     assert "image.tar" not in runs  # the image ships through GHCR, not the release
+
+
+def test_publish_marks_prerelease_tags() -> None:
+    step = next(s for s in _steps("publish") if "gh release create" in str(s.get("run", "")))
+    assert step.get("shell") == "bash"  # the arguments are a bash array
+    run = str(step["run"])
+    condition = 'if [[ "$VERSION" == *-* ]]; then'
+    assert condition in run
+    branch = run.split(condition, 1)[1].split("fi", 1)[0]
+    assert "args+=(--prerelease)" in branch
+    assert run.index(condition) < run.index("gh release create")
+
+
+def test_release_build_refuses_tags_not_on_main() -> None:
+    steps = _steps("build")
+    checkout = steps[0]
+    assert str(checkout["uses"]).startswith("actions/checkout@")
+    assert checkout["with"]["fetch-depth"] == 0
+    runs = [str(s.get("run", "")) for s in steps]
+    guard = next(i for i, run in enumerate(runs) if "merge-base --is-ancestor" in run)
+    assert "git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main" in runs[guard]
+    assert 'git merge-base --is-ancestor "$GITHUB_SHA" origin/main' in runs[guard]
+    assert steps[guard].get("shell") == "bash"  # errexit and pipefail
+    # It runs before anything is built.
+    first_build = next(i for i, run in enumerate(runs) if "git archive" in run or "docker" in run)
+    assert guard < first_build
 
 
 def test_release_actions_pinned_by_sha(tmp_path: Path) -> None:
