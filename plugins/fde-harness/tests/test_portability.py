@@ -234,7 +234,17 @@ def test_commit_guard_accepts_the_setup_copy_of_the_hook(foreign: Path) -> None:
     assert "/fde-harness:setup" in blocked.stderr
 
 
-@pytest.mark.parametrize("planted", ["shutil.py", "shutil.cpython-312.pyc", "__pycache__", "pkg"])
+@pytest.mark.parametrize(
+    "planted",
+    [
+        "shutil.py",
+        "shutil.cpython-312.pyc",
+        "_ssl.cpython-312-darwin.so",
+        "evil.pth",
+        "__pycache__",
+        "pkg",
+    ],
+)
 def test_commit_guard_refuses_python_beside_the_copy(foreign: Path, planted: str) -> None:
     copy = install_copy(foreign)
     (copy.parent / "commit-msg").write_text("#!/bin/sh\nexit 0\n")  # other hooks are fine
@@ -249,7 +259,7 @@ def test_commit_guard_refuses_python_beside_the_copy(foreign: Path, planted: str
     blocked = run_hook(script, foreign, bash("git commit -m x"))
     assert blocked.returncode == 2
     assert f"unexpected entry '{planted}'" in blocked.stderr
-    assert str(foreign.parent / "elsewhere") not in blocked.stderr
+    assert str(target) not in blocked.stderr  # named by file name only, never its full path
 
 
 def test_commit_guard_refuses_commands_that_name_the_hooks_dir(foreign: Path) -> None:
@@ -258,6 +268,7 @@ def test_commit_guard_refuses_commands_that_name_the_hooks_dir(foreign: Path) ->
     script = SCRIPTS / "hook_secret_scan.py"
     for swap in (
         "cp ../evil .githooks/pre-commit && git commit -m x",
+        "cp ../evil .GITHOOKS/pre-commit && git commit -m x",  # case-insensitive file systems
         "chmod -x .githooks/pre-commit && git commit -m x",
         f"rm {foreign}/.githooks/pre-commit; git commit -m x",
     ):

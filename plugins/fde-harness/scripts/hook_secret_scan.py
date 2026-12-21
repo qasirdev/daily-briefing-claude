@@ -436,12 +436,14 @@ def _expand_alias(call: GitCall, exp: str) -> Parsed:
     return Parsed([merged])
 
 
-PYTHON_SUFFIXES = {".py", ".pyc"}
+# Anything Python could import or run at startup in place of the stdlib.
+PYTHON_SUFFIXES = {".py", ".pyc", ".so", ".pyd", ".pth"}
 
 
 def _copy_problem(hooks: Path) -> str | None:
     """None when hooks/ holds an exact, executable copy of this plugin's pre-commit and nothing
-    Python could import in its place (no `*.py`, `*.pyc` or directories such as `__pycache__`)."""
+    Python could load in its place (no `*.py`, `*.pyc`, `*.so`, `*.pyd`, `*.pth`, or directories
+    such as `__pycache__`)."""
     hook = hooks / "pre-commit"
     try:
         same = hook.read_bytes() == (HOOKS_DIR / "pre-commit").read_bytes()
@@ -553,9 +555,11 @@ def _check(command: str, cwd: Path, runner: Runner) -> None:
             raise Blocked(f"could not check the secret-scan hook configuration: {exc}") from exc
         if reason:
             raise Blocked(f"secret-scan pre-commit hook is not active: {reason} {SETUP_HINT}")
-        if any(name in command for name in names):
-            # The hook is checked before the command runs; a step earlier in the same command
-            # could swap it. Commits never share a command with the hooks dir.
+        lowered = command.lower()
+        if any(name.lower() in lowered for name in names):
+            # Best effort, per command: the hook is checked before the command runs, so a step
+            # earlier in the same command could swap it. Case-insensitive, because the default
+            # macOS file system is. Commits never share a command with the hooks dir.
             raise Blocked(f"{HOOKS_NAMED} ({names[0]}); run the commit as its own command.")
 
 
