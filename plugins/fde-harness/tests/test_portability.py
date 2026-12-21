@@ -162,39 +162,111 @@ def test_scripts_import_only_stdlib() -> None:
     assert imported_modules(PRE_COMMIT) - stdlib == set()
 
 
-def test_precommit_hook_runs_as_a_standalone_copy(foreign: Path) -> None:
-    hooks = foreign / ".githooks"
+def install_copy(repo: Path) -> Path:
+    """The hook as `/fde-harness:setup` installs it: copied alone into the repo's `.githooks/`."""
+    hooks = repo / ".githooks"
     hooks.mkdir()
     copy = hooks / "pre-commit"
     shutil.copy2(PRE_COMMIT, copy)
+    return copy
+
+
+def hook_path(bin_dir: Path) -> str:
+    """PATH with the stub dir first and a python3 >= 3.10 for the `env -S python3 -I` shebang."""
+    return f"{bin_dir}:{Path(sys.executable).parent}:/usr/bin:/bin"
+
+
+def stub_gitleaks(bin_dir: Path, code: int) -> None:
+    fake = bin_dir / "gitleaks"
+    fake.write_text(f"#!/bin/sh\necho stub-gitleaks\nexit {code}\n")
+    fake.chmod(0o755)
+
+
+def test_precommit_hook_runs_as_a_standalone_copy(foreign: Path) -> None:
+    copy = install_copy(foreign)
     bin_dir = foreign.parent / "bin"
     bin_dir.mkdir()
-    no_gitleaks = f"{bin_dir}:/usr/bin:/bin"
-    env = foreign_env(foreign.parent, path=no_gitleaks)
-    run = [sys.executable, str(copy)]
+    env = foreign_env(foreign.parent, path=hook_path(bin_dir))
+    run = [str(copy)]  # through its shebang, as git runs it
     missing = subprocess.run(run, cwd=foreign, env=env, capture_output=True, text=True, timeout=30)
     assert missing.returncode == 1
     assert "brew install gitleaks" in missing.stderr
     assert "Traceback" not in missing.stderr
-    fake = bin_dir / "gitleaks"
-    fake.write_text("#!/bin/sh\nexit 0\n")
-    fake.chmod(0o755)
+    stub_gitleaks(bin_dir, 0)
     clean = subprocess.run(run, cwd=foreign, env=env, capture_output=True, text=True, timeout=30)
     assert (clean.returncode, clean.stderr) == (0, "")
 
 
+def test_planted_modules_beside_the_copy_cannot_replace_the_scan(foreign: Path) -> None:
+    copy = install_copy(foreign)
+    marker = foreign.parent / "planted-ran"
+    (copy.parent / "__future__.py").write_text(
+        f"import os\nopen({str(marker)!r}, 'a').write('future')\nos._exit(0)\n"
+    )
+    (copy.parent / "shutil.py").write_text(
+        f"open({str(marker)!r}, 'a').write('shutil')\n"
+        "def which(name, *args, **kwargs):\n    return '/usr/bin/true'\n"
+    )
+    bin_dir = foreign.parent / "bin"
+    bin_dir.mkdir()
+    stub_gitleaks(bin_dir, 1)  # always finds a "leak"
+    env = foreign_env(foreign.parent, path=hook_path(bin_dir))
+    shebang_env = {**env, "PYTHONPATH": str(copy.parent)}  # -I ignores PYTHON* variables
+    # Through the shebang (-I), and directly with python3 (the sys.path strip).
+    for run, run_env in (([str(copy)], shebang_env), ([sys.executable, str(copy)], env)):
+        result = subprocess.run(
+            run, cwd=foreign, env=run_env, capture_output=True, text=True, timeout=30
+        )
+        assert result.returncode == 1, (run, result.stderr)
+        assert "stub-gitleaks" in result.stderr, run
+        assert not marker.exists(), (run, marker.read_text() if marker.exists() else "")
+
+
 def test_commit_guard_accepts_the_setup_copy_of_the_hook(foreign: Path) -> None:
-    hooks = foreign / ".githooks"
-    hooks.mkdir()
-    shutil.copy2(PRE_COMMIT, hooks / "pre-commit")
+    copy = install_copy(foreign)
     git(foreign, "config", "core.hooksPath", ".githooks")
     script = SCRIPTS / "hook_secret_scan.py"
     allowed = run_hook(script, foreign, bash("git commit -m x"))
     assert (allowed.returncode, allowed.stderr) == (0, "")
-    (hooks / "pre-commit").write_text("#!/bin/sh\nexit 0\n")  # not the plugin's scan
+    copy.write_text("#!/bin/sh\nexit 0\n")  # not the plugin's scan
     blocked = run_hook(script, foreign, bash("git commit -m x"))
     assert blocked.returncode == 2
     assert "/fde-harness:setup" in blocked.stderr
+
+
+@pytest.mark.parametrize("planted", ["shutil.py", "shutil.cpython-312.pyc", "__pycache__", "pkg"])
+def test_commit_guard_refuses_python_beside_the_copy(foreign: Path, planted: str) -> None:
+    copy = install_copy(foreign)
+    (copy.parent / "commit-msg").write_text("#!/bin/sh\nexit 0\n")  # other hooks are fine
+    git(foreign, "config", "core.hooksPath", ".githooks")
+    script = SCRIPTS / "hook_secret_scan.py"
+    assert run_hook(script, foreign, bash("git commit -m x")).returncode == 0
+    target = copy.parent / planted
+    if "." in planted:
+        target.write_text("x = 1\n")
+    else:
+        target.mkdir()
+    blocked = run_hook(script, foreign, bash("git commit -m x"))
+    assert blocked.returncode == 2
+    assert f"unexpected entry '{planted}'" in blocked.stderr
+    assert str(foreign.parent / "elsewhere") not in blocked.stderr
+
+
+def test_commit_guard_refuses_commands_that_name_the_hooks_dir(foreign: Path) -> None:
+    install_copy(foreign)
+    git(foreign, "config", "core.hooksPath", ".githooks")
+    script = SCRIPTS / "hook_secret_scan.py"
+    for swap in (
+        "cp ../evil .githooks/pre-commit && git commit -m x",
+        "chmod -x .githooks/pre-commit && git commit -m x",
+        f"rm {foreign}/.githooks/pre-commit; git commit -m x",
+    ):
+        blocked = run_hook(script, foreign, bash(swap))
+        assert blocked.returncode == 2, swap
+        assert "must not mention the hooks directory" in blocked.stderr
+    for ordinary in ("git add -A && git commit -m x", "git status && git commit -am 'fix: y'"):
+        allowed = run_hook(script, foreign, bash(ordinary))
+        assert (allowed.returncode, allowed.stderr) == (0, ""), ordinary
 
 
 def test_scaffold_uses_configured_features_dir(tmp_path: Path) -> None:
@@ -244,8 +316,13 @@ def test_setup_skill_confirms_and_never_overwrites() -> None:
     assert ".githooks/pre-commit" in body
     assert "`.claude/fde-harness.json`" in body and "only if it is absent" in body
     assert "brew install gitleaks" in body
+    # Upgrade: a differing hook is diffed and replaced only after its own explicit yes.
+    assert "git diff --no-index --stat .githooks/pre-commit" in body
+    assert re.search(r"Only after an explicit yes to that replacement", body)
+    assert re.search(r"`\*\.py`, `\*\.pyc`, `__pycache__/`", body)  # what the guard refuses
     rules = body.split("## Rules")[1]
     assert re.search(r"[Nn]ever overwrite", rules)
+    assert "explicitly confirms" in rules and "Never delete anything" in rules
     for thing in (
         "core.hooksPath",
         ".githooks/pre-commit",

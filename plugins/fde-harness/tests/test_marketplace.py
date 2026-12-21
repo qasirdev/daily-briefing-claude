@@ -45,7 +45,14 @@ def test_marketplace_lists_plugin_with_matching_name_and_source() -> None:
 def test_plugin_manifest_fields_and_version() -> None:
     m = manifest()
     assert m["version"] == "0.2.0"
-    assert m["license"] == ("MIT" if (ROOT / "LICENSE").is_file() else "UNLICENSED")
+    if any(ROOT.glob("LICEN[CS]E*")):
+        # Any SPDX expression the owner picks, e.g. `MIT` or `Apache-2.0 OR MIT`.
+        assert re.fullmatch(
+            r"[A-Za-z0-9.+()\-]+(?: (?:AND|OR|WITH) [A-Za-z0-9.+()\-]+)*", m["license"]
+        )
+        assert m["license"] != "UNLICENSED"
+    else:
+        assert m["license"] == "UNLICENSED"
     assert m["repository"] == f"https://github.com/{REPO}"
     assert m["homepage"] == f"https://github.com/{REPO}"
     assert isinstance(m["keywords"], list) and m["keywords"]

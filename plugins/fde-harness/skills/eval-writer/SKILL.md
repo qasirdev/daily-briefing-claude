@@ -1,6 +1,6 @@
 ---
 name: eval-writer
-description: Draft a golden eval case from the shape of item feedback (a `*.shape.jsonl` export file or text the human types), using invented data only.
+description: Write a draft eval case into the git-ignored evals drafts dir from the shape of item feedback (a `*.shape.jsonl` export file or text the human types), using invented data only; the human finishes it and moves it into the golden set.
 ---
 
 # Eval writer

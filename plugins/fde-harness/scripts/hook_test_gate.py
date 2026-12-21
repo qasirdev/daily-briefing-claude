@@ -6,8 +6,9 @@ The command is `test_command` from `.claude/fde-harness.json`; without one, `mak
 
 Exit 2 (stderr shown to Claude) when the checks fail, so Claude goes back once and fixes them.
 Everything else lets Claude stop: already continuing from a Stop hook, not a git repo, nothing
-changed, no test command, checks pass, or the gate itself could not run (exit 1, shown to the
-user only). This is a convenience gate; CI is the real one.
+changed, no test command, or checks pass (exit 0). When the gate itself cannot run (a timeout,
+a missing tool, or a present but invalid `test_command`), it exits 1: the message is shown to the
+user, and Claude is not blocked. This is a convenience gate; CI is the real one.
 """
 
 from __future__ import annotations
@@ -26,22 +27,36 @@ from hooklib import Runner, default_runner, load_config, payload_cwd, read_paylo
 DEFAULT_COMMAND = ["make", "check"]
 PROBE_COMMAND = ["make", "-n", "check"]
 NO_COMMAND = "fde-harness: no test command configured"
+INVALID_COMMAND = "fde-harness: invalid test_command in .claude/fde-harness.json"
 GIT_TIMEOUT = 10
 PROBE_TIMEOUT = 10
 TEST_TIMEOUT = 840
 TAIL_LINES = 60
 
 
+class InvalidTestCommand(ValueError):
+    """`test_command` is present but not a non-empty, shell-parseable string."""
+
+
 def load_test_command(cwd: Path) -> list[str] | None:
-    """`test_command` from `.claude/fde-harness.json`; None when absent or unusable."""
-    value = load_config(cwd).get("test_command")
-    if not isinstance(value, str) or not value.strip():
+    """`test_command` from `.claude/fde-harness.json`; None when the key is absent.
+
+    Raises InvalidTestCommand when the key is present but unusable, so a typo is reported
+    instead of silently turning the gate off.
+    """
+    config = load_config(cwd)
+    if "test_command" not in config:
         return None
+    value = config["test_command"]
+    if not isinstance(value, str):
+        raise InvalidTestCommand(INVALID_COMMAND)
     try:
         argv = shlex.split(value)
-    except ValueError:
-        return None
-    return argv or None
+    except ValueError as exc:
+        raise InvalidTestCommand(INVALID_COMMAND) from exc
+    if not argv:
+        raise InvalidTestCommand(INVALID_COMMAND)
+    return argv
 
 
 def resolve_test_command(cwd: Path, runner: Runner) -> list[str] | None:
@@ -85,7 +100,11 @@ def main(stdin: TextIO, err: TextIO, runner: Runner = default_runner) -> int:
     if root is None or not has_changes(root, runner):
         return 0
     cwd = root
-    command = resolve_test_command(cwd, runner)
+    try:
+        command = resolve_test_command(cwd, runner)
+    except InvalidTestCommand:
+        err.write(INVALID_COMMAND + "\n")
+        return 1
     if command is None:
         err.write(NO_COMMAND + "\n")
         return 0

@@ -10,7 +10,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hook_test_gate import NO_COMMAND, load_test_command, main
+from hook_test_gate import (
+    INVALID_COMMAND,
+    NO_COMMAND,
+    InvalidTestCommand,
+    load_test_command,
+    main,
+)
 
 TEST_CMD = ["make", "check"]
 PROBE = ["make", "-n", "check"]
@@ -160,18 +166,33 @@ def test_missing_config_has_no_command(tmp_path: Path) -> None:
     assert load_test_command(tmp_path) is None
 
 
-def test_odd_config_values_have_no_command(tmp_path: Path) -> None:
-    for text in (
-        "[1]",
-        "{}",
-        '{"test_command": 5}',
-        '{"test_command": "  "}',
-        '{"test_command": "a \'b"}',
-    ):
+def test_config_without_the_key_has_no_command(tmp_path: Path) -> None:
+    for text in ("[1]", "{}", '{"features_dir": "src"}'):
         write_config(tmp_path, text)
         assert load_test_command(tmp_path) is None
         (tmp_path / ".claude" / "fde-harness.json").unlink()
         (tmp_path / ".claude").rmdir()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"test_command": 5}',
+        '{"test_command": null}',
+        '{"test_command": "  "}',
+        '{"test_command": "a \'b"}',
+    ],
+)
+def test_invalid_test_command_is_reported_not_skipped(tmp_path: Path, text: str) -> None:
+    write_config(tmp_path, text)
+    with pytest.raises(InvalidTestCommand):
+        load_test_command(tmp_path)
+    runner = make_runner(root=tmp_path)
+    code, err = run(tmp_path, runner)
+    # Exit 1: shown to the user, does not block Claude; distinct from the skip (exit 0).
+    assert (code, err) == (1, INVALID_COMMAND + "\n")
+    assert INVALID_COMMAND == "fde-harness: invalid test_command in .claude/fde-harness.json"
+    assert all(c[0][0] == "git" for c in runner.calls)  # neither the probe nor make check
 
 
 def test_subdirectory_cwd_uses_repo_root(tmp_path: Path) -> None:

@@ -4,11 +4,15 @@
 
 ## 0.2.0
 
+**Upgrading from an earlier copy of the hook:** the commit guard trusts `.githooks/pre-commit` only while it equals the installed plugin's `githooks/pre-commit`. After a plugin update that changes the hook, agent commits are blocked until you run `/fde-harness:setup` again and confirm the replacement it offers (it shows the diff first).
+
+
 - Installable from the `qasirdev-tools` marketplace (`.claude-plugin/marketplace.json` at the repo root) and usable in any git repo: no `backend/`, `specs/` or `make check` needed.
-- New `/fde-harness:setup` skill (human-started, asks first): installs the pre-commit secret scan into `.githooks/`, sets `core.hooksPath` only if it is unset, and creates a starter standing-rules file and `.claude/fde-harness.json` only when they are missing. It never overwrites anything.
-- Stop gate: runs `test_command` from `.claude/fde-harness.json`, else `make check` when `make -n check` succeeds, else skips with `fde-harness: no test command configured`.
+- New `/fde-harness:setup` skill (human-started, asks first): copies the pre-commit secret scan into `.githooks/`, asks you to run `git config core.hooksPath .githooks` yourself when it is unset (the commit guard never lets an agent change it), and creates a starter standing-rules file and `.claude/fde-harness.json` only when they are missing. It overwrites nothing, except replacing an outdated `.githooks/pre-commit` after you explicitly confirm (the upgrade step).
+- Stop gate: runs `test_command` from `.claude/fde-harness.json`, else `make check` when `make -n check` succeeds, else skips with `fde-harness: no test command configured`. A present but invalid `test_command` exits 1 with `fde-harness: invalid test_command in .claude/fde-harness.json` (shown to you, never blocks Claude).
 - New optional config keys, read with defaults: `features_dir` (default `backend/app/features`, used by `scaffold.py` and `feature-scaffold`) and `rules_file` (default `specs/000-standing-rules.md`, used by both reviewer agents).
-- The git pre-commit hook is standalone (stdlib only), so a copy works outside the plugin. The commit guard accepts a `core.hooksPath` directory holding an exact copy of it.
+- The git pre-commit hook is standalone (stdlib only), so a copy works outside the plugin. It runs as `python3 -I` (shebang `#!/usr/bin/env -S python3 -I`) and strips its own directory from `sys.path`, so a planted `shutil.py` or `.pyc` beside it cannot replace the scan.
+- The commit guard accepts a `core.hooksPath` directory holding an exact copy of the hook and no `*.py`, `*.pyc` or subdirectories, and refuses a commit whose command also mentions the hooks directory (a swap earlier in the same command).
 - `eval-writer` lists exactly what it reads, bans the export command, the database and the app, and writes drafts to the git-ignored evals drafts dir instead of the golden set.
 - Manifest gains `license`, `repository`, `homepage` and `keywords`. CI validates the marketplace and the plugin with a pinned Claude Code CLI (`claude plugin validate --strict`).
 

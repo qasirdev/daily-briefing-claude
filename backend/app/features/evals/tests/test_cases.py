@@ -5,6 +5,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from backend.app.features.evals.cases import load_cases
 
 GOLDEN = Path(__file__).parents[1] / "golden"
@@ -93,8 +95,12 @@ def test_malformed_draft_does_not_affect_case_loading(tmp_path: Path) -> None:
     assert [c.id for c in load_cases(golden)] == [c.id for c in load_cases(GOLDEN)]
 
 
+ROOT = Path(__file__).parents[5]
+
+
+@pytest.mark.skipif(not (ROOT / ".git").exists(), reason="needs a git checkout, not a tarball")
 def test_drafts_dir_is_git_ignored() -> None:
-    root = Path(__file__).parents[5]
+    root = ROOT
     draft = "backend/app/features/evals/drafts/example.yaml"
     result = subprocess.run(
         ["git", "-C", str(root), "check-ignore", "-q", draft], capture_output=True, timeout=10

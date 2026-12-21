@@ -24,12 +24,13 @@ Show the user a short plan: each item below as "will create" or "already there, 
 
 ## 3. Pre-commit secret scan
 
-- If `core.hooksPath` is already set: when it is `.githooks` and `.githooks/pre-commit` matches the plugin's copy (`cmp -s` above), this step is done. Otherwise stop here and show the current value. Explain that the commit guard blocks agent commits until `core.hooksPath` points at a directory holding an exact copy of `${CLAUDE_PLUGIN_ROOT}/githooks/pre-commit`, and that the user decides how to combine it with their current hooks. Do not run the later steps until the user says how to go on.
-- If `.githooks/pre-commit` exists but differs from the plugin's copy, stop and show both paths. Do not replace it.
-- Otherwise copy it without clobbering, then make it executable:
+- If `core.hooksPath` is already set to anything but `.githooks`, stop here and show the current value. Explain that the commit guard blocks agent commits until `core.hooksPath` points at a directory holding an exact copy of `${CLAUDE_PLUGIN_ROOT}/githooks/pre-commit`, and that the user decides how to combine it with their current hooks. Do not run the later steps until the user says how to go on.
+- If `.githooks/` holds any `*.py`, `*.pyc`, `__pycache__/` or other directory, list them and stop: Python could import them in place of the stdlib, so the commit guard refuses that directory. Never delete them; the user decides.
+- If `.githooks/pre-commit` matches the plugin's copy (`cmp -s` above), the copy is done.
+- If `.githooks/pre-commit` differs (an older fde-harness hook after a plugin upgrade, or the user's own hook), show a diff summary: `git diff --no-index --stat .githooks/pre-commit "${CLAUDE_PLUGIN_ROOT}/githooks/pre-commit"`, then the first lines of the full diff. Ask, as its own question, whether to replace it with the installed plugin's copy. Only after an explicit yes to that replacement: `cp "${CLAUDE_PLUGIN_ROOT}/githooks/pre-commit" .githooks/pre-commit && chmod +x .githooks/pre-commit`. On anything else, leave it and say that agent commits stay blocked until it matches.
+- If `.githooks/pre-commit` is missing, copy it without clobbering, then make it executable:
   `mkdir -p .githooks && cp -n "${CLAUDE_PLUGIN_ROOT}/githooks/pre-commit" .githooks/pre-commit && chmod +x .githooks/pre-commit`
-- Ask the user to run this one command themselves, in a terminal or as `! git config core.hooksPath .githooks` in Claude Code. The commit guard never lets an agent change `core.hooksPath`, by design.
-- After they have run it, check: `git config --get core.hooksPath` prints `.githooks`.
+- If `core.hooksPath` is unset, ask the user to run this one command themselves, in a terminal or as `! git config core.hooksPath .githooks` in Claude Code. The commit guard never lets an agent change `core.hooksPath`, by design. Afterwards check that `git config --get core.hooksPath` prints `.githooks`.
 
 ## 4. Standing rules
 
@@ -56,6 +57,7 @@ List what was created and what was left alone, with paths.
 
 ## Rules
 
-- Never overwrite: not `core.hooksPath`, not an existing `.githooks/pre-commit`, not the `rules_file`, not `.claude/fde-harness.json`.
+- Never overwrite: not `core.hooksPath`, not the `rules_file`, not `.claude/fde-harness.json`, and not an existing `.githooks/pre-commit`, except the upgrade replace in step 3 after the user explicitly confirms that replacement.
+- Never delete anything.
 - Change nothing before the user confirms in step 2.
 - Never commit, push, or use `--no-verify`.

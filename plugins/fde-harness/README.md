@@ -16,10 +16,12 @@ On Claude Code 2.1.275 or later the first two lines can be one: `/plugin install
 
 `/fde-harness:setup` asks before it changes anything and never overwrites: it copies the pre-commit secret scan into `.githooks/`, asks you to run `git config core.hooksPath .githooks` yourself (only if `core.hooksPath` is unset), and creates a starter standing-rules file and `.claude/fde-harness.json` only when they are missing.
 
+**Upgrading.** The commit guard trusts `.githooks/pre-commit` only while it is byte-identical to the installed plugin's hook, and only while `.githooks/` holds no `*.py`, `*.pyc` or subdirectories. After a plugin update changes the hook, agent commits are blocked: run `/fde-harness:setup` again, read the diff it shows, and confirm the replacement.
+
 What it assumes:
 - git, and Python 3 on `PATH` (the hooks are stdlib-only Python scripts);
 - `gitleaks` for the pre-commit scan (`brew install gitleaks`, or your platform's package);
-- `make` is optional: the Stop gate runs `test_command` from `.claude/fde-harness.json`, else `make check` when that target exists, else it skips with `fde-harness: no test command configured`.
+- `make` is optional: the Stop gate runs `test_command` from `.claude/fde-harness.json`, else `make check` when that target exists, else it skips with `fde-harness: no test command configured`. A present but invalid `test_command` is reported (`fde-harness: invalid test_command in .claude/fde-harness.json`, exit 1: shown to you, Claude is not blocked).
 
 Optional keys in `.claude/fde-harness.json` (each read with a default):
 
@@ -95,6 +97,8 @@ Commit guard (a miss only lets an agent skip the local hook, not get a secret pa
 - A quoted `;` in commit args (`git commit -m x ';' -n`) cannot be told from a real one, and a spoofed heredoc can hide text as data.
 - False positives (it blocks, never allows): `-mnice`-style flag clusters, `'$(git commit -n)'` in single quotes, piping anything mentioning "git" and "commit" to an interpreter, `git config core.hooksPath` read without a flag, and aliases for a `-C` directory that does not exist yet.
 - Piping commit text into a shell through wrappers with options (`timeout 5 bash`, `sudo -u x bash`, `env -i bash`, `nice bash`) is not caught.
+- A step earlier in the same command can swap the hook after the guard checked it (`cp evil .githooks/pre-commit && git commit`). The guard refuses a commit whose command mentions the hooks directory (`core.hooksPath` or its resolved path), but a swap spelled without that name (`cd .git''hooks`, a variable, a script) is not caught. A swap in an earlier, separate command is caught, because the guard re-checks the hook on every commit.
+- False positive: any commit command that mentions the hooks directory is blocked, for example `git add plugins/fde-harness/githooks/pre-commit && git commit` in this repo, or a `-m` message naming it. Run `git add` separately, or use `-F <file>`.
 - The hook's worst case is 45 s against a 60 s timeout; if Claude Code killed it, it would fail open.
 
 Env guard:
