@@ -57,6 +57,7 @@ Reading of standing rule 5 (design §3.1): the destination is fixed by the owner
 29. `test_smtp_errors_before_send_are_not_handed_over` (with `login` raising `SMTPNotSupportedError` -> `smtp_auth_unsupported`, terminal) and `test_smtp_error_after_send_is_handed_over`: after an error the client is closed with no `QUIT`.
 30. `test_retry_conflict_has_its_own_heading`: a refused Retry is headed `Retry not applied`; `test_publish_schedules_briefing_delivery` asserts a review 409 still reads `Review not applied`.
 31. `test_run_page_leaves_claimed_pending_row_unchanged` (db): `GET /runs/<id>` leaves a `pending` row with `attempts > 0` as it is, with Retry shown and nothing sent.
+32. `test_retry_render_failure_claims_nothing` (db): Retry renders before its reclaim, so a render error leaves the row's status and attempts unchanged and sends nothing.
 
 ## Out of scope
 - More than one recipient or webhook, HTML email, Slack bot apps or interactive buttons (design §4).

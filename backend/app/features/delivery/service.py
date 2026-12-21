@@ -309,10 +309,11 @@ class DeliveryService:
         state, view = await _current_view(self._maker, row.run_id)
         if state != "current" or view is None or view.status != REQUIRED_STATUS[kind]:
             return RetryStart("replaced", row.run_id)
+        # Render before the reclaim, as the automatic path does: a render error claims nothing.
+        payload = render_for(channel, view, kind)
         reclaimed = await store.reclaim_for_retry(self._maker, delivery_id)
         if reclaimed != "claimed":
             return RetryStart(reclaimed, row.run_id)
-        payload = render_for(channel, view, kind)
         return RetryStart("claimed", row.run_id, delivery_id, channel, payload)
 
     async def finish_retry(self, start: RetryStart) -> None:

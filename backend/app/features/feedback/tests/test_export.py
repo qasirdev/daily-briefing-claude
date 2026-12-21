@@ -1,6 +1,7 @@
 """Acceptance checks for the local feedback export (spec 018)."""
 
 import json
+import os
 import stat
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -13,7 +14,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from backend.app import cli
 from backend.app.features.config.settings import Settings
 from backend.app.features.db.models import Briefing, BriefingItem
-from backend.app.features.feedback.export import export, start_offset_min
+from backend.app.features.feedback import export as export_module
+from backend.app.features.feedback.export import (
+    _write_jsonl,
+    export,
+    shape_kinds,
+    start_offset_min,
+)
 from backend.app.features.feedback.store import set_vote
 from backend.app.features.runs.repo import RunStore
 
@@ -153,8 +160,10 @@ def test_cli_export_uses_the_date_and_out_options(
         return 0
 
     def fake_load(**kwargs: Any) -> Any:
-        resolved.append(kwargs["resolve"])
-        return Settings(_env_file=None)  # type: ignore[call-arg]
+        settings = Settings(_env_file=None)  # type: ignore[call-arg]
+        resolve = kwargs["resolve"]  # refuses demo mode, then names the secrets
+        resolved.append(tuple(resolve(settings)) if callable(resolve) else resolve)
+        return settings
 
     monkeypatch.setattr(cli, "_feedback_export", fake_export)
     monkeypatch.setattr(cli, "load_settings", fake_load)
@@ -162,3 +171,59 @@ def test_cli_export_uses_the_date_and_out_options(
     assert code == 0
     assert seen == {"day": DAY, "out": tmp_path}
     assert resolved == [("database_url",)]  # least privilege: no model or Google secret
+
+
+def test_export_tightens_a_loose_existing_file_before_writing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    target = tmp_path / "2026-12-14.jsonl"
+    target.write_text("old")
+    target.chmod(0o644)
+    modes_at_write: list[int] = []
+    real_fdopen = os.fdopen
+
+    def watching_fdopen(fd: int, *args: Any, **kwargs: Any) -> Any:
+        modes_at_write.append(stat.S_IMODE(os.fstat(fd).st_mode))
+        return real_fdopen(fd, *args, **kwargs)
+
+    monkeypatch.setattr(os, "fdopen", watching_fdopen)
+    _write_jsonl(target, [{"text": MARKER}])
+    assert modes_at_write == [0o600]  # already 0600 before the writer exists
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert _read(target) == [{"text": MARKER}]
+
+
+def test_shape_kinds_codes_unknown_source_kinds() -> None:
+    assert shape_kinds(["task", "event", "task"]) == ["event", "task"]
+    assert shape_kinds(["evt-1-no-colon-id", "task"]) == ["other", "task"]
+    assert shape_kinds([]) == []
+
+
+def test_cli_export_defaults_to_today_in_briefing_tz_and_default_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    seen: dict[str, Any] = {}
+    default_dir = tmp_path / "default-feedback"  # stands in for ~/.daily-briefing/feedback
+
+    async def fake_export(settings: Any, day: date, out_dir: Path) -> int:
+        seen.update(day=day, out=out_dir)
+        return 0
+
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> Any:  # 23:30 UTC on the 14th is the 15th in Tokyo
+            return datetime(2026, 12, 14, 23, 30, tzinfo=UTC).astimezone(tz)
+
+    parsed = cli._parser().parse_args(["feedback", "export"])
+    assert parsed.out == export_module.DEFAULT_OUT_DIR  # the parser default, unpatched
+    monkeypatch.setattr(cli, "DEFAULT_OUT_DIR", default_dir)
+    monkeypatch.setattr(cli, "datetime", FixedClock)
+    monkeypatch.setattr(cli, "_feedback_export", fake_export)
+    monkeypatch.setattr(
+        cli,
+        "load_settings",
+        lambda **_: Settings(_env_file=None, briefing_tz="Asia/Tokyo"),  # type: ignore[call-arg]
+    )
+    assert cli.main(["feedback", "export"]) == 0
+    assert seen == {"day": date(2026, 12, 15), "out": default_dir}
+    assert not default_dir.exists()  # the fake export writes nothing

@@ -24,6 +24,8 @@ from backend.app.features.web.pages import (
 router = APIRouter(dependencies=[Depends(require_user), Depends(same_origin)])
 
 VALUES = ("up", "down", "clear")
+# Longer segments are never a real position, and int() refuses very long digit strings.
+MAX_POSITION_DIGITS = 6
 CHANGED_MESSAGE = "This briefing changed; reload the page."
 
 
@@ -70,7 +72,8 @@ async def vote(
             {"message": CHANGED_MESSAGE, "heading": "Review not applied"},
             status_code=409,
         )
-    index = int(position) if position.isascii() and position.isdigit() else -1
+    digits = position.isascii() and position.isdigit() and len(position) <= MAX_POSITION_DIGITS
+    index = int(position) if digits else -1
     if index not in {item.position for item in current.items}:
         return _not_found(request, "Item")
     vote_value: Vote = "up" if value == "up" else "down" if value == "down" else "clear"

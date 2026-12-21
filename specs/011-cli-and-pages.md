@@ -91,15 +91,20 @@ The scheduled `run` command that produces the day's briefing exactly once, the l
 60. `test_runs_page_requires_login`: anonymous gets 303 to `/login`.
 61. `test_list_runs_orders_and_limits` (db): `RunStore.list_runs(before, *, before_id=None, limit=20)` orders by `started_at DESC, id DESC` (tie-break on equal `started_at` by id), and with `before_id` filters `(started_at, id) < (before, before_id)` so tied runs are not skipped; `before` alone filters `started_at < before`; page sizes are exact.
 62. `test_runs_page_cursor_that_overflows_utc_is_400`: a `before` such as `0001-01-01T00:00:00+01:00` (it overflows when converted to UTC) returns 400, never 500.
-63. `test_vote_route_redirects_and_marks_pressed`, `test_vote_on_replaced_run_is_409`, `test_vote_validation_order_and_unchanged_state`, `test_vote_requires_login_and_same_origin`, `test_controls_hidden_unless_current_published_briefing` (spec 018, checks 1 to 5): the vote route and the controls on `/`.
-64. `test_run_pages_show_feedback_counts` (spec 018, check 6): `/runs` has a Feedback column, `/runs/<id>` shows the counts and each voted position, never item text.
-65. `test_cli_export_uses_the_date_and_out_options` (spec 018, check 11): `feedback export [--date D] [--out DIR]` resolves only `database_url`.
-66. `test_pages_have_lang_landmarks_and_one_h1` and the other accessibility tests also render the 400 (`bad_request.html`), 503 (`unavailable.html`), login error and tasks error pages; `--focus` on `--surface` is checked at 3:1.
-67. `test_cli_delivers_by_verdict_after_persist`, `test_cli_delivery_failure_never_changes_exit_code`, `test_publish_schedules_briefing_delivery`, `test_run_page_lists_deliveries_with_retry_and_warning`, `test_runs_page_shows_delivery_summary`, `test_retry_requires_login_and_same_origin` (spec 017, checks 21 to 24); the accessibility tests also render the run page with failed and unknown deliveries.
-68. `test_deliver_steps_never_become_last_confirmed_step`: a `deliver` step is listed with the run but `last_confirmed_step` stays the last confirmed graph step (or none).
-69. `test_serve_refuses_non_loopback_host_outside_demo`: `serve --host 0.0.0.0` outside demo mode exits 2 with `serve refused: non_loopback_host`, resolves no secret and never starts uvicorn; a loader that ignores `resolve` is refused too.
-70. `test_serve_binds_any_host_in_demo_mode`: with `DEMO_MODE=true`, `serve --host 0.0.0.0` reaches uvicorn with that host.
-71. `test_demo_commands_resolve_no_secrets` and `test_demo_commands_refuse_without_demo_mode` (spec 019, checks 4 and 5): demo commands resolve nothing and refuse a `keychain:` reference before any work.
+63. `test_vote_route_redirects_and_marks_pressed` (spec 018, check 1): a vote redirects to the item and the pressed button posts `clear`.
+64. `test_vote_on_replaced_run_is_409` (spec 018, check 2): a vote on a run that is not the current published run gives 409.
+65. `test_vote_validation_order_and_unchanged_state` (spec 018, check 3): 400, 404, 409 and 404 in that order, nothing stored.
+66. `test_vote_requires_login_and_same_origin` (spec 018, check 4): anonymous gives 303 to `/login`, a missing or foreign Origin 403.
+67. `test_controls_hidden_unless_current_published_briefing` (spec 018, check 5): the vote controls on `/` show only on today's published briefing.
+68. `test_run_pages_show_feedback_counts` (spec 018, check 6): `/runs` has a Feedback column, `/runs/<id>` shows the counts and each voted position, never item text.
+69. `test_cli_export_uses_the_date_and_out_options` (spec 018, check 15): `feedback export [--date D] [--out DIR]` resolves only `database_url`.
+70. `test_cli_export_defaults_to_today_in_briefing_tz_and_default_dir` (spec 018, check 21): with no options the date is today in `BRIEFING_TZ` and the directory `~/.daily-briefing/feedback`.
+71. `test_pages_have_lang_landmarks_and_one_h1` and the other accessibility tests also render the 400 (`bad_request.html`), 503 (`unavailable.html`), login error and tasks error pages; `--focus` on `--surface` is checked at 3:1.
+72. `test_cli_delivers_by_verdict_after_persist`, `test_cli_delivery_failure_never_changes_exit_code`, `test_publish_schedules_briefing_delivery`, `test_run_page_lists_deliveries_with_retry_and_warning`, `test_runs_page_shows_delivery_summary`, `test_retry_requires_login_and_same_origin` (spec 017, checks 21 to 24); the accessibility tests also render the run page with failed and unknown deliveries.
+73. `test_deliver_steps_never_become_last_confirmed_step`: a `deliver` step is listed with the run but `last_confirmed_step` stays the last confirmed graph step (or none).
+74. `test_serve_refuses_non_loopback_host_outside_demo`: `serve --host 0.0.0.0` outside demo mode exits 2 with `serve refused: non_loopback_host`, resolves no secret and never starts uvicorn; a loader that ignores `resolve` is refused too.
+75. `test_serve_binds_any_host_in_demo_mode`: with `DEMO_MODE=true`, `serve --host 0.0.0.0` reaches uvicorn with that host.
+76. `test_demo_commands_resolve_no_secrets` and `test_demo_commands_refuse_without_demo_mode` (spec 019, checks 4 and 5): demo commands resolve nothing and refuse a `keychain:` reference before any work.
 
 ## Out of scope
 - The eval command (Task 13), scheduling the job (launchd), HTTPS, multi-user.
